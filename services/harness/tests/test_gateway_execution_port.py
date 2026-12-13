@@ -563,3 +563,40 @@ def test_unqualified_owner_error_never_becomes_recovery_evidence(changed):
         GatewayExecutionPort(client).execute(request())
     assert captured.value.runtime_error is None
     assert [name for name, _ in client.calls] == ["execution.submit", "execution.resolve"]
+
+
+class OutcomeGateway(FakeGateway):
+    def __init__(self, **outcome):
+        super().__init__()
+        self.outcome = outcome
+
+    def call_tool(self, name, arguments):
+        error, payload = super().call_tool(name, arguments)
+        if name == 'execution.get':
+            payload.update(self.outcome)
+        return error, payload
+
+
+@pytest.mark.parametrize('outcome', [
+    {'execution_disposition': 'failed'},
+    {'execution_disposition': None},
+    {'execution_disposition': 'lost', 'state': 'lost'},
+    {'execution_disposition': 'orphaned', 'state': 'orphaned'},
+    {'exit_code': None},
+    {'exit_code': 7},
+    {'exitCode': False},
+    {'executionDisposition': 'cancelled'},
+    {'recoveryRequired': 0},
+])
+def test_committed_inventory_cannot_certify_an_incoherent_outcome(outcome):
+    client = OutcomeGateway(**outcome)
+    with pytest.raises(GatewayExecutionError):
+        GatewayExecutionPort(client, max_observations=1).execute(request())
+    assert [name for name, _ in client.calls] == ['execution.submit', 'execution.get']
+
+
+@pytest.mark.parametrize('state', ['failed', 'timed_out', 'cancelled'])
+def test_committed_failure_without_process_exit_is_still_a_receipt(state):
+    client = OutcomeGateway(state=state, execution_disposition=state, exit_code=None)
+    result = GatewayExecutionPort(client).execute(request())
+    assert (result.state, result.exit_code) == (state, None)

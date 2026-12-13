@@ -5,6 +5,7 @@ import time
 
 from anc_canonical import JsonValue, validate_json_value
 
+from .gateway_observation import gateway_field, validate_job_outcome
 from .mcp_http_client import HarnessMcpClient
 from .runtime_port import HarnessRuntimeErrorDetail
 
@@ -31,7 +32,7 @@ class GatewayExecutionAmbiguous(GatewayExecutionError):
 
 
 def _field(payload: dict[str, JsonValue], snake: str, camel: str):
-    return payload[snake] if snake in payload else payload.get(camel)
+    return gateway_field(payload, snake, camel, error=GatewayExecutionError)
 
 
 def _required_text(value: object, label: str) -> str:
@@ -231,6 +232,14 @@ class GatewayExecutionPort:
                 raise GatewayExecutionError('Gateway observation changed native execution identity')
             terminal = _field(last, 'terminal', 'terminal')
             delivery = _field(last, 'delivery_disposition', 'deliveryDisposition')
+            if type(terminal) is not bool:
+                raise GatewayExecutionError('Gateway observation omitted terminal')
+            state = _required_text(last.get('state'), 'execution state')
+            exit_code = _field(last, 'exit_code', 'exitCode')
+            validate_job_outcome(
+                state, _field(last, 'execution_disposition', 'executionDisposition'), exit_code,
+                terminal=terminal, committed=delivery == 'committed', error=GatewayExecutionError,
+            )
             if terminal is True:
                 # The physical Runner can finish before durable Gateway
                 # delivery. Process completion alone is not consumer evidence.
@@ -275,23 +284,16 @@ class GatewayExecutionPort:
                     raise GatewayExecutionError(
                         'Gateway complete artifact count disagrees with exact ids'
                     )
-                exit_code = _field(last, 'exit_code', 'exitCode')
-                if exit_code is not None and type(exit_code) is not int:
-                    raise GatewayExecutionError('Gateway observation exit code is invalid')
                 return GatewayExecutionResult(
                     operation_ref=operation_ref,
                     native_id=native_id,
-                    state=_required_text(last.get('state'), 'execution state'),
+                    state=state,
                     exit_code=exit_code,
                     artifact_ids=tuple(artifact_ids),
                     recovery_required=recovery,
                     request_id=request.request_id,
                     capability=request.capability,
                 )
-            if terminal is not False:
-                raise GatewayExecutionError('Gateway observation omitted terminal')
-            if delivery == 'committed':
-                raise GatewayExecutionError('Gateway non-terminal observation contradicts committed delivery')
             if delivery not in {None, 'reconciliation_required', 'unknown', 'in_progress'}:
                 raise GatewayExecutionError('Gateway observation has invalid delivery disposition')
             if not pace_retry():

@@ -71,24 +71,23 @@ def _next_read(observation: dict[str, Any], expected_operation_ref: str) -> str:
     exit_code = observation.get("exit_code")
     if exit_code is not None and type(exit_code) is not int:
         raise CircuitContractError("Gateway exit_code must be integer")
+    state = observation["state"]
+    if recovery is not False or state in {"reconcile_required", "lost", "orphaned"}:
+        return "RECONCILE_ORIGINAL_OPERATION"
+    if not observation["terminal"]:
+        # Job status may summarize multiple Attempt states. Only a pending
+        # JobResolution with in-progress delivery supports ordinary polling.
+        if delivery == "in_progress" and disposition is None:
+            return "OBSERVE_ORIGINAL_OPERATION"
+        return "RECONCILE_ORIGINAL_OPERATION"
     if (
-        recovery is True
-        or delivery in {None, "unknown", "reconciliation_required"}
-        or (observation["terminal"] and delivery == "in_progress")
-        # An older installed PG owner may still project a durable LOST
-        # control record as committed despite having no Runner result.
-        # Trust neither the label nor exit code as a domain effect witness.
-        or observation["state"] in {"reconcile_required", "lost", "orphaned"}
-        or disposition in {"lost", "orphaned"}
+        delivery == "committed"
+        and disposition == state
+        and state in {"succeeded", "failed", "timed_out", "cancelled"}
+        and (state != "succeeded" or exit_code == 0)
     ):
-        next_read = "RECONCILE_ORIGINAL_OPERATION"
-    elif not observation["terminal"]:
-        next_read = "OBSERVE_ORIGINAL_OPERATION"
-    else:
-        # A terminal process with exit code zero and committed delivery
-        # is still NOT evidence of a successful external effect.
-        next_read = "VERIFY_DOMAIN_EFFECT_WITH_OWNER"
-    return next_read
+        return "VERIFY_DOMAIN_EFFECT_WITH_OWNER"
+    return "RECONCILE_ORIGINAL_OPERATION"
 
 
 def qualify_execution_effect_frontier(
