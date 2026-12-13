@@ -6,7 +6,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 SCRIPT = (
     Path(__file__).resolve().parents[1]
@@ -119,6 +119,11 @@ class EnvironmentRuntime:
             "attemptId": "attempt-env",
             "status": "failed" if self.failed else "succeeded",
             "executionTerminal": True,
+            "executionDisposition": "failed" if self.failed else "succeeded",
+            "attemptState": "failed" if self.failed else "succeeded",
+            "deliveryDisposition": "committed",
+            "recoveryRequired": False,
+            "resultAvailable": True,
             "exitCode": 2 if self.failed else 0,
             "semanticCompletionEvaluated": False,
         }
@@ -173,6 +178,31 @@ class DiscoveryTests(unittest.TestCase):
         return module._complete_owner_stdout(
             self.client, self.job, owner="fixture", operation="probe", **options
         )
+
+    def test_compact_selection_is_explicit_and_cannot_downgrade(self):
+        compact = {
+            "effectMatches": [self.row], "effectCeiling": ["read"],
+            "inputKeySelection": {"kind": "unique_key_match", "tool": "artifact.read"},
+        }
+        for field in ("inputKeySelection", "effectCeiling", "effectMatches", None):
+            with self.subTest(field=field):
+                self.client.reset_mock()
+                self.client.call_tool.side_effect = [
+                    {k: v for k, v in compact.items() if k != field}, page(self.job, 0, "abc", True)
+                ]
+                policy = module.PagePolicy("selection")
+                if field:
+                    with self.assertRaises(module.StdoutEvidenceError) as exc:
+                        self.read(policy=policy)
+                    self.assertEqual(exc.exception.reason, "MISSING")
+                    self.assertEqual(self.client.call_tool.call_count, 1)
+                else:
+                    result = self.read(policy=policy)
+                    self.assertEqual(result.ref.selection, "selection")
+                    self.assertEqual(result.text, "abc")
+                query = self.client.call_tool.call_args_list[0]
+                self.assertEqual(query.args[1]["projection"], "selection")
+                self.assertEqual(query.args[1]["effectBudget"], ["read"])
 
     def test_default_uses_one_private_shape_query_and_two_bound_reads(self):
         self.client.call_tool.side_effect = [
@@ -401,6 +431,187 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(result.ref.selection, "bound")
         self.assertEqual([c.args[1]["maxBytes"] for c in self.client.call_tool.call_args_list],
                          [3, 1])
+
+
+class ReadRecoveryTests(unittest.TestCase):
+    transient = {
+        "code": "REGISTRY_BUSY", "origin": "runtime_core", "commitState": "not_started",
+        "retryClass": "safe_same_request", "retryable": True, "retryAfterMs": 250,
+        "message": "private",
+    }
+    catalog = {"effectMatches": [DiscoveryTests.row]}
+
+    def setUp(self):
+        self.job = completed("abc")
+        self.job.pop("stdoutTail")
+        self.client = Mock()
+
+    def read(self, extra=1, delay=250):
+        return module._complete_owner_stdout(
+            self.client, self.job, owner="fixture", operation="probe",
+            policy=module.PagePolicy("discover", 4, 3, extra, delay),
+        )
+
+    def test_repeated_read_retains_the_prefix_and_binding(self):
+        seen = []
+
+        def send(name, args):
+            seen.append((name, args.copy()))
+            if name == "runtime.describe":
+                return self.catalog
+            if len(seen) == 2:
+                return page(self.job, 0, "a", False)
+            if len(seen) == 3:
+                args.update(offset=0, jobId="changed")
+                return {"error": {**self.transient, "nextChecks": [{"tool": "workspace.exec"}]}}
+            return page(self.job, 1, "bc", True)
+
+        self.client.call_tool.side_effect = send
+        with patch.object(module.time, "sleep") as sleep:
+            result = self.read()
+        sleep.assert_called_once_with(0.25)
+        self.assertEqual(result.text, "abc")
+        self.assertEqual([c[0] for c in seen], ["runtime.describe"] + ["artifact.read"] * 3)
+        self.assertEqual(seen[-1], seen[-2])
+        self.assertEqual(seen[-1][1]["offset"], 1)
+        self.assertEqual(len(result.ref.retries), 1)
+        self.assertEqual(result.ref.retries[0].offset, 1)
+
+    def test_discovery_and_all_pages_share_retry_and_wait_budgets(self):
+        for extra, wait, decision in ((1, 500, "budget_exhausted"), (2, 499, "defer")):
+            with self.subTest(extra=extra, wait=wait):
+                self.client.reset_mock()
+                self.client.call_tool.side_effect = [
+                    {"error": self.transient}, self.catalog, page(self.job, 0, "a", False),
+                    {"error": self.transient},
+                ]
+                with patch.object(module.time, "sleep") as sleep:
+                    with self.assertRaises(module.StdoutEvidenceError) as err:
+                        self.read(extra, wait)
+                data = err.exception.as_dict()
+                self.assertEqual(data["readDecision"], decision)
+                self.assertEqual(data["expectedPage"]["arguments"]["offset"], 1)
+                self.assertEqual(data["readRetries"], [
+                    {"tool": "runtime.describe", "offset": None,
+                     "code": "REGISTRY_BUSY", "delayMs": 250},
+                ])
+                self.assertNotIn("private", json.dumps(data))
+                self.assertEqual(self.client.call_tool.call_count, 4)
+                sleep.assert_called_once_with(0.25)
+
+    def test_untrusted_and_uncertain_evidence_cannot_authorize_repetition(self):
+        for patch_data, decision in (
+            ({"code": "AUTHORIZATION_DENIED"}, "stop"),
+            ({"code": "ACCESS_DENIED"}, "stop"),
+            ({"code": "UNKNOWN_CODE"}, "stop"),
+            ({"code": "INVALID_REQUEST"}, "stop"),
+            ({"origin": "mcp_adapter"}, "stop"),
+            ({"retryable": 1}, "stop"),
+            ({"retryAfterMs": False}, "stop"),
+            ({"retryAfterMs": -1}, "stop"),
+            ({"retryClass": "never"}, "stop"),
+            ({"retryable": False}, "stop"),
+            ({"operationId": "private-id"}, "reconcile"),
+            ({"commitState": "unknown"}, "reconcile"),
+            ({"commitState": "committed"}, "reconcile"),
+            ({"retryClass": "reconcile_first"}, "reconcile"),
+            ({"retryClass": "observe_then_reassess"}, "reassess"),
+            ({"retryClass": "wait_then_retry"}, "defer"),
+        ):
+            with self.subTest(case=patch_data):
+                self.client.reset_mock()
+                self.client.call_tool.side_effect = [{"error": {**self.transient, **patch_data}}]
+                with self.assertRaises(module.StdoutEvidenceError) as err:
+                    self.read()
+                data = err.exception.as_dict()
+                self.assertEqual(data["readDecision"], decision)
+                self.assertNotIn("private", json.dumps(data))
+                self.assertEqual(self.client.call_tool.call_count, 1)
+
+    def test_default_zero_retry_and_incomplete_owner_evidence(self):
+        for native, decision in (
+            (self.transient, "budget_exhausted"),
+            ({"code": "IO_ERROR"}, "obtain_evidence"),
+        ):
+            steps = module.StdoutGoal("fixture", "probe").actions(self.job)
+            next(steps)
+            with self.assertRaises(module.StdoutEvidenceError) as err:
+                steps.send({"error": native})
+            self.assertEqual(err.exception.as_dict()["readDecision"], decision)
+            self.assertIsNone(next(steps, None))
+
+    def test_transport_loss_mixed_or_legacy_error_never_repeats(self):
+        failure = RuntimeError("private")
+        failure.tool_name = "artifact.read"
+        failure.error = self.transient
+        for fault in ({"error": self.transient, "content": "partial"}, TimeoutError(), failure):
+            self.client.reset_mock()
+            self.client.call_tool.side_effect = [self.catalog, fault]
+            with self.assertRaises(module.StdoutEvidenceError):
+                self.read()
+            self.assertEqual(self.client.call_tool.call_count, 2)
+
+    def test_pure_generator_proposes_repeat_before_any_sleep(self):
+        policy = module.PagePolicy(max_retries=1, max_retry_wait_ms=250)
+        steps = module.StdoutGoal("fixture", "probe", policy).actions(self.job)
+        action = next(steps)
+        with patch.object(module.time, "sleep") as sleep:
+            repeat = steps.send({"error": self.transient})
+        sleep.assert_not_called()
+        self.assertEqual(action.arguments(), repeat.arguments())
+        self.assertEqual(repeat.retry.delay_ms, 250)
+        self.assertEqual(action.ref, repeat.ref)
+        self.assertIsInstance(steps.send(self.catalog), module.ReadPage)
+
+    def test_stop_reasons_project_to_distinct_next_decisions(self):
+        for change, decision in (
+            ({"artifacts": []}, "obtain_evidence"),
+            ({"recoveryRequired": True}, "reassess"),
+            ({"stdoutTruncated": True}, "stop"),
+        ):
+            with self.subTest(change=change):
+                with self.assertRaises(module.StdoutEvidenceError) as e:
+                    next(module.StdoutGoal("fixture", "probe").actions({**self.job, **change}))
+                self.assertEqual(e.exception.as_dict()["readDecision"], decision)
+        for policy, response, decision in (
+            (module.PagePolicy("manifest_only"), None, "budget_exhausted"),
+            (module.PagePolicy(), {"effectMatches": [DiscoveryTests.row] * 2}, "refine"),
+        ):
+            steps = module.StdoutGoal("fixture", "probe", policy).actions(self.job)
+            with self.assertRaises(module.StdoutEvidenceError) as e:
+                next(steps)
+                steps.send(response)
+            self.assertEqual(e.exception.as_dict()["readDecision"], decision)
+
+    def test_all_successful_retry_distributions_preserve_the_original_action(self):
+        from itertools import product
+
+        for mode, expected in (("bound", [0, 1, 2]), ("discover", [None, 0, 1, 2])):
+            for failures in product(range(4), repeat=len(expected)):
+                if sum(failures) > 3:
+                    continue
+                policy = module.PagePolicy(mode, 4, 3, 3, 750)
+                steps = module.StdoutGoal("fixture", "probe", policy).actions(self.job)
+                step = next(steps)
+                for pos, count in zip(expected, failures, strict=True):
+                    self.assertIsNone(step.retry)
+                    self.assertEqual(getattr(step, "offset", None), pos)
+                    original = (step.tool, step.ref, step.arguments())
+                    for _ in range(count):
+                        step = steps.send({"error": self.transient})
+                        self.assertEqual((step.tool, step.ref, step.arguments()), original)
+                        self.assertEqual(step.retry.offset, pos)
+                    success = self.catalog if pos is None else page(self.job, pos, "abc"[pos], pos == 2)
+                    step = steps.send(success)
+                self.assertEqual(step.text, "abc")
+                self.assertEqual(len(step.ref.retries), sum(failures))
+                self.assertIsNone(next(steps, None))
+
+    def test_budgets_require_integers(self):
+        for field in ("max_retries", "max_retry_wait_ms"):
+            for n in (True, -1, 1.5):
+                with self.assertRaises(ValueError):
+                    module.PagePolicy(**{field: n})
 
 
 class BoundStdoutTests(unittest.TestCase):
@@ -752,16 +963,20 @@ class FinanceReadonlyObservationTests(unittest.TestCase):
         self.assertEqual(arguments["execution"]["executable"], "/bin/bash")
         self.assertIn("mise which uv", arguments["execution"]["args"][-1])
         self.assertIn("sync --locked --offline", arguments["execution"]["args"][-1])
-        self.assertEqual(arguments["execution"]["env"]["MISE_OFFLINE"], "1")
+        self.assertNotIn("/usr/bin/uv", arguments["execution"]["args"][-1])
+        self.assertEqual(arguments["execution"]["env"], {
+            "MISE_OFFLINE": "1", "UV_OFFLINE": "1", "MISE_AUTO_INSTALL": "false",
+        })
 
     def test_project_environment_preparation_fails_closed_when_python_offline_closure_is_unavailable(self):
         fake = EnvironmentRuntime(failed=True)
-        with self.assertRaisesRegex(RuntimeError, "Python project environment.*locked offline closure"):
+        with self.assertRaises(module.StdoutEvidenceError) as blocked:
             module._prepare_finance_project_environment(
                 fake,
                 finance_workspace_id="finance-ws",
                 client_request_id="fixture-finance-project-environment-python-failed",
             )
+        self.assertEqual(blocked.exception.reason, "REJECTED")
 
     def test_finance_env_omits_cross_checkout_interpreter_when_no_expert_override_is_supplied(self):
         env = module._finance_env("/tmp/finance-state", None)
@@ -861,50 +1076,54 @@ class FinanceReadonlyObservationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "externalFinancialWrite"):
             run(fake)
 
-    def test_finance_observe_response_loss_replays_same_runtime_request_without_second_dispatch(self):
-        class ResponseLossRuntime:
-            def __init__(self):
-                self.calls = []
-                self.completed_by_request = {}
-                self.physical_dispatches = 0
-                self.lose_finance_observe_once = True
-
-            def call_tool(self, name, arguments):
-                if name != "workspace.exec":
-                    raise AssertionError(name)
-                self.calls.append((name, arguments))
-                request_id = arguments.get("clientRequestId")
-                if not isinstance(request_id, str):
-                    raise AssertionError("workspace.exec request omitted clientRequestId")
-                if request_id in self.completed_by_request:
-                    return dict(self.completed_by_request[request_id])
-                operation = arguments["execution"]["args"][3]
-                if operation == "finance.observe":
-                    envelope = owner(
-                        True,
-                        operation,
-                        result={"status": "refreshed"},
-                        effect=FINANCE_EFFECT,
-                    )
-                else:
-                    raise AssertionError(operation)
-                self.physical_dispatches += 1
-                result = completed(json.dumps(envelope), self.physical_dispatches)
-                self.completed_by_request[request_id] = dict(result)
-                if operation == "finance.observe" and self.lose_finance_observe_once:
-                    self.lose_finance_observe_once = False
-                    raise RuntimeError("injected Finance observe response loss after durable Runtime completion")
-                return result
-
-        runtime = ResponseLossRuntime()
-        with self.assertRaisesRegex(RuntimeError, "response loss"):
+    def test_finance_observe_lost_response_is_not_replayed(self):
+        runtime = Mock()
+        runtime.call_tool.side_effect = [TimeoutError("private"), {"jobs": [], "nextCursor": None}]
+        with self.assertRaises(module.ReattachmentError) as raised:
             run(runtime)
-        replayed = run(runtime)
-        self.assertEqual(replayed["status"], "completed")
-        self.assertEqual(runtime.physical_dispatches, 1)
-        self.assertEqual(len(runtime.calls), 2)
-        request_ids = [arguments["clientRequestId"] for _, arguments in runtime.calls]
-        self.assertEqual(request_ids[0], request_ids[1])
+        self.assertEqual([c.args[0] for c in runtime.call_tool.call_args_list],
+                         ["workspace.exec", "job.list"])
+        failure = raised.exception.as_dict()
+        self.assertEqual(failure["reason"], "missing")
+        self.assertEqual(failure["request"], {
+            "workspaceId": "finance-ws", "clientRequestId": "fixture-finance-observe",
+        })
+        self.assertNotIn("private", json.dumps(failure))
+
+    def test_unsettled_and_unrenderable_submissions_retain_the_original_ref(self):
+        runtime = Mock()
+        for changes in ({"executionTerminal": False}, {"stdoutTail": ""}):
+            runtime.call_tool.side_effect = [
+                {**completed("private"), "operationDigest": "sha256:"+"a"*64, **changes},
+                TimeoutError("private"),
+            ]
+            with self.assertRaises(module.StdoutEvidenceError) as caught:
+                run(runtime)
+            self.assertEqual(caught.exception.as_dict()["submission"], {
+                "workspaceId": "finance-ws", "clientRequestId": "fixture-finance-observe",
+                "jobId": "job-1", "operationDigest": "sha256:"+"a"*64,
+            })
+
+    def test_preparation_requires_success_and_committed_delivery(self):
+        for changes in ({"exitCode": False}, {"recoveryRequired": True}, {"resultAvailable": False},
+                        {"deliveryDisposition": "uncertain"}, {"executionDisposition": "failed"},
+                        {"attemptState": "running"}, {"jobId": None}):
+            runtime = Mock()
+            runtime.call_tool.return_value = {**EnvironmentRuntime().call_tool("", {}), **changes}
+            with self.subTest(changes=changes), self.assertRaises(module.StdoutEvidenceError):
+                module._prepare_finance_project_environment(
+                    runtime, finance_workspace_id="ws", client_request_id="r")
+            self.assertEqual(runtime.call_tool.call_count, 1)
+
+    def test_observed_original_binding_round_trips_for_explicit_rejoin(self):
+        payload = json.dumps(owner(True, "finance.observe", effect=FINANCE_EFFECT, result={}))
+        runtime = Mock()
+        runtime.call_tool.return_value = {**completed(payload), "operationDigest": "sha256:" + "a"*64}
+        receipt = run(runtime)["ownerCalls"][0]["submission"]
+        self.assertEqual(module.SubmissionRef.parse(receipt).as_dict(), {
+            "workspaceId": "finance-ws", "clientRequestId": "fixture-finance-observe",
+            "jobId": "job-1", "operationDigest": "sha256:" + "a"*64,
+        })
 
     def test_egress_not_current_fails_closed_at_finance_owner_without_workstation_fallback(self):
         fake = FakeRuntime([owner(False, "finance.observe", error={"code": "EGRESS_NOT_CURRENT"})])

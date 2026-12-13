@@ -126,6 +126,7 @@ class FakeComposition:
         self.domain_calls.append(kwargs)
         return SimpleNamespace(
             envelope={"ok": True, "result": context_result()},
+            stdout=None,
             runtime_job_id="job-current-context",
             runtime_attempt_id="attempt-current-context",
         )
@@ -156,11 +157,13 @@ class FinanceCurrentStateApplicationTests(unittest.TestCase):
             "--finance-app-python", "/tmp/fixture", "--request-prefix", "fixture",
             "--consumer-class", "test", "--consumer-episode-ref", "episode",
             "--stdout-mode", "discover", "--stdout-page-bytes", "137",
+            "--stdout-max-retries", "1", "--stdout-max-retry-wait-ms", "0",
         ]
         for deny in (False, True):
             client = Mock()
             job = None
             queries = 0
+            faults = set()
 
             def respond(name, args):
                 nonlocal job, queries, payload
@@ -182,6 +185,12 @@ class FinanceCurrentStateApplicationTests(unittest.TestCase):
                     }
                 self.assertEqual(name, "artifact.read")
                 self.assertEqual(args["jobId"], f"job-{queries}")
+                if queries not in faults:
+                    faults.add(queries)
+                    return {"error": {
+                        "code": "IO_ERROR", "origin": "runtime_core", "retryable": True,
+                        "commitState": "not_committed", "retryClass": "safe_same_request",
+                    }}
                 pos = args["offset"]
                 self.assertEqual(args["maxBytes"], min(137, len(payload) - pos))
                 chunk = payload[pos:pos + 137]
@@ -199,6 +208,7 @@ class FinanceCurrentStateApplicationTests(unittest.TestCase):
             ):
                 self.assertEqual(module.main(), 2 if deny else 0)
                 self.assertEqual(queries, 2)
+                self.assertEqual(sum(c.args[0] == "workspace.exec" for c in client.call_tool.call_args_list), 2)
                 if deny:
                     self.assertEqual(out.getvalue(), "")
                     self.assertEqual(json.loads(err.getvalue())["ownerCode"], "ACCESS_DENIED")
@@ -208,7 +218,50 @@ class FinanceCurrentStateApplicationTests(unittest.TestCase):
                     receipt = json.loads(out.getvalue())
                     self.assertEqual(receipt["status"], "completed_current_state")
                     self.assertEqual(receipt["currentContextRuntimeJobId"], "job-2")
+                    for evidence in (receipt["currentContextStdoutEvidence"],
+                                     receipt["composition"]["ownerCalls"][0]["stdoutEvidence"]):
+                        self.assertEqual(evidence["readRetries"], [
+                            {"tool": "artifact.read", "offset": 0, "code": "IO_ERROR", "delayMs": 0}
+                        ])
+                    self.assertNotIn("readRetries", json.dumps(receipt["modelView"]))
                     self.assertNotIn("stdoutEvidence", receipt["modelView"])
+
+    def test_cli_preparation_loss_and_resume_never_fall_through_to_new_work(self):
+        from test_runtime_reattachment import BINDING, Native
+
+        comp = module._load_composition(SCRIPT.with_name("finance_readonly_observation.py"))
+        for mode in ("lookup", "stop", "resume", "invalid"):
+            client = Native()
+            resume = mode in ("resume", "invalid")
+            args = ["--resume-stdout", json.dumps(BINDING if mode == "resume" else {})] if resume else [
+                "--request-prefix", "p", "--finance-state-root", "/tmp/state",
+                "--finance-workspace", "ws", "--consumer-class", "test",
+                "--consumer-episode-ref", "episode", "--on-response-loss", mode,
+            ]
+            with (
+                self.subTest(mode=mode),
+                patch.object(module, "_load_composition", return_value=comp),
+                patch.object(comp, "_runtime_client", return_value=client),
+                patch.object(sys, "argv", [str(SCRIPT), *args]),
+                patch.object(sys, "stdout", StringIO()) as out,
+                patch.object(sys, "stderr", StringIO()) as err,
+            ):
+                self.assertEqual(module.main(), 0 if mode == "resume" else 2)
+                if resume:
+                    self.assertNotIn("workspace.exec", client.calls)
+                    if mode == "invalid":
+                        self.assertEqual(client.calls, [])
+                    else:
+                        evidence = json.loads(out.getvalue())
+                        self.assertEqual(evidence["kind"], "ordivon.harness.verified-stdout")
+                        self.assertEqual(evidence["submission"], BINDING)
+                        self.assertIs(evidence["semanticCompletionEvaluated"], False)
+                        self.assertNotIn("modelView", evidence)
+                        self.assertNotIn("private", out.getvalue())
+                else:
+                    self.assertEqual(client.calls, ["workspace.exec"] + (["job.list"] if mode == "lookup" else []))
+                    self.assertEqual(json.loads(err.getvalue())["operation"], "finance.project.prepare")
+                    self.assertNotIn("private", err.getvalue())
 
     def test_projection_exposes_only_obligation_backed_current_affordance(self):
         value = module.compact_current_finance_context(context_result())
