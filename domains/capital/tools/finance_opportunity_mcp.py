@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from time import time_ns
-from typing import Annotated, Literal, NotRequired, TypedDict
+from typing import Annotated, Literal, NotRequired, TypedDict, get_args
 
 import finance_lab_mcp
 from finance_goal_mcp import Again, Experiment, Inspect, Query, Resume, SyncArgs
@@ -178,13 +178,20 @@ class Projection(TypedDict):
     financialWrites: Literal[False]
 
 
+ProjectionAbsence = Literal[
+    "UNAVAILABLE_WINDOW",
+    "SYNC_OPPORTUNITIES_REQUIRED",
+    "TEST_REQUIRED",
+    "UNKNOWN_EXPERIMENT",
+    "UNKNOWN_EXECUTION_EXPERIMENT",
+]
+
+
 class ProjectionGap(BaseModel, extra="forbid"):
     experiment: Key
     window: Window | None
     state: Literal["UNAVAILABLE"] = "UNAVAILABLE"
-    reason: Literal[
-        "UNAVAILABLE_WINDOW", "SYNC_OPPORTUNITIES_REQUIRED", "TEST_REQUIRED", "UNKNOWN_EXPERIMENT"
-    ]
+    reason: ProjectionAbsence
     resume: Resume | Inspect | None
     syncPreview: SyncPreview | None
     automaticRetryAdmissible: Literal[False] = False
@@ -228,12 +235,7 @@ def register_opportunities(server, request: Callable[..., dict]) -> None:
             )
         except ValueError as exc:
             reason = str(exc)
-            if reason not in {
-                "UNAVAILABLE_WINDOW",
-                "SYNC_OPPORTUNITIES_REQUIRED",
-                "TEST_REQUIRED",
-                "UNKNOWN_EXPERIMENT",
-            }:
+            if reason not in get_args(ProjectionAbsence):
                 raise
             resume = None
             preview = None

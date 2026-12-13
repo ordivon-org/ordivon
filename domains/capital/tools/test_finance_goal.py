@@ -155,6 +155,8 @@ class GoalTests(TestCase):
 
         eid = "3" * 64
         for reason, window, link in [
+            ("UNKNOWN_EXECUTION_EXPERIMENT", "executionPaper", None),
+            ("UNKNOWN_EXPERIMENT", None, None),
             ("UNAVAILABLE_WINDOW", "forwardPaper", "finance_goal"),
             ("SYNC_OPPORTUNITIES_REQUIRED", "historicalOOS", "finance_lab_status"),
         ]:
@@ -174,6 +176,11 @@ class GoalTests(TestCase):
             Draft202012Validator(schema).validate(d)
             assert d["state"] == "UNAVAILABLE" and d["reason"] == reason and d["experiment"] == eid
             assert query.call_count == 1 and d["financialWrites"] is False
+            if link is None:
+                assert d["resume"] is None and d["syncPreview"] is None
+                assert not inspect.called and not d["automaticRetryAdmissible"]
+                assert "ledgerDigest" not in d and "distribution" not in d
+                continue
             assert d["resume"]["effects"] == ["READ"] and d["resume"]["tool"] == link
             assert "ledgerDigest" not in d and "distribution" not in d
             if window == "forwardPaper":
