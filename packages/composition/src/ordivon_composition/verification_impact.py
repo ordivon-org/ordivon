@@ -475,6 +475,15 @@ def classify_observed_environment_delta(
     }
 
 
+# Single wire vocabulary for the selector and its read-only consumers.
+_IMPACT_ACTIONS = {
+    "OBSERVATION_UNRESOLVED": "REOBSERVE_EXACT_REFERENCES",
+    "DEPENDENCY_READSET_INCOMPLETE": "QUALIFY_DEPENDENCY_READSET",
+    "RECURSIVE_ASSUMPTION": "DISCHARGE_RECURSIVE_OBLIGATIONS",
+    "UNINDEXED_REFERENCE": "QUALIFY_REFERENCE_MEMBERSHIP",
+}
+
+
 def select_impacted_obligations(
     *,
     authority_refs: list[str],
@@ -662,26 +671,20 @@ def select_impacted_obligations(
     # Preserve unresolved causes even when a stronger standing dominates.
     # Factor paths into edges rather than duplicating transitive cause sets.
     causes = []
-    for kind, refs, action in (
-        ("OBSERVATION_UNRESOLVED", unknown - set(unindexed), "REOBSERVE_EXACT_REFERENCES"),
+    for kind, refs in (
+        ("OBSERVATION_UNRESOLVED", unknown - set(unindexed)),
         (
             "DEPENDENCY_READSET_INCOMPLETE",
             {identity for identity, claim in claims.items() if not claim["dependenciesComplete"]},
-            "QUALIFY_DEPENDENCY_READSET",
         ),
-        ("RECURSIVE_ASSUMPTION", cyclic, "DISCHARGE_RECURSIVE_OBLIGATIONS"),
+        ("RECURSIVE_ASSUMPTION", cyclic),
+        ("UNINDEXED_REFERENCE", unindexed),
     ):
         if refs:
-            causes.append({"kind": kind, "refs": sorted(refs), "nextAction": action})
-    if unindexed:
-        causes.append(
-            {
-                "kind": "UNINDEXED_REFERENCE",
-                "refs": unindexed,
-                "nextAction": "QUALIFY_REFERENCE_MEMBERSHIP",
-                "scope": "ALL_OBLIGATIONS",
-            }
-        )
+            cause = {"kind": kind, "refs": sorted(refs), "nextAction": _IMPACT_ACTIONS[kind]}
+            if kind == "UNINDEXED_REFERENCE":
+                cause["scope"] = "ALL_OBLIGATIONS"
+            causes.append(cause)
 
     projection = {
         "kind": "ordivon.task-local-obligation-impact",

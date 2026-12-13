@@ -219,3 +219,67 @@ def test_shared_sample_does_not_invent_cross_work_dependency():
     assert result["readbackComparison"]["withdrawnSamples"] == []
     assert standings(result)[S] == "REUSE_CANDIDATE"
     assert standings(result)[Q] == "RECHECK_REQUIRED"
+
+
+@pytest.mark.parametrize("side", ["previous", "current"])
+@pytest.mark.parametrize("fault", ["sample", "duplicate", "revision"])
+def test_impact_error_path_resolves_in_original_request(side, fault, tmp_path, capsys, monkeypatch):
+    request = {"previous": cut(), "current": cut()}
+    item = request[side]
+    if fault == "sample":
+        item["readbacks"]["observations"][ROOT_A]["values"]["extra"] = True
+        path = [side, "readbacks", "observations", ROOT_A]
+    elif fault == "duplicate":
+        item["works"][WORK_B]["members"].append(ROOT_A)
+        path = [side, "works", WORK_B, "members", 3]
+    else:
+        item["works"][WORK_A]["revision"] = 0
+        path = [side, "works", WORK_A, "revision"]
+    p = tmp_path / "input.json"
+    p.write_text(json.dumps(request))
+    monkeypatch.setattr(sys, "argv", ["ordivon-interface-contract", "impact-readbacks", str(p)])
+    assert main() == 2
+    err = json.loads(capsys.readouterr().out)
+    schema = work_impact_schema()
+    Draft202012Validator({**schema, "$ref": "#/$defs/qualificationError"}).validate(err)
+    assert err["path"] == path
+    assert (
+        err["reason"]
+        == {
+            "sample": "invalid_sample",
+            "duplicate": "invalid_input",
+            "revision": "schema_violation",
+        }[fault]
+    )
+
+
+def test_impact_schema_types_read_only_frontier_and_source():
+    old = cut()
+    del old["readbacks"]["observations"][ROOT_A]
+    old["graph"]["obligations"][0]["dependsOn"].append(Q)
+    old["graph"]["obligations"][2]["dependenciesComplete"] = False
+    out = select_work_readback_impacts(old, old)
+    schema = work_impact_schema()
+    validator = Draft202012Validator({**schema, "$ref": "#/$defs/workImpactResult"})
+    validator.validate(out)
+    # Machine-only consumer: no prose is needed to distinguish these actions.
+    actions = {c["kind"]: c["nextAction"] for c in out["selection"]["resolutionFrontier"]["causes"]}
+    assert actions == {
+        "OBSERVATION_UNRESOLVED": "REOBSERVE_EXACT_REFERENCES",
+        "RECURSIVE_ASSUMPTION": "DISCHARGE_RECURSIVE_OBLIGATIONS",
+        "DEPENDENCY_READSET_INCOMPLETE": "QUALIFY_DEPENDENCY_READSET",
+    }
+    for mutate in (
+        lambda s: s.pop("resolutionFrontier"),
+        lambda s: s.pop("truthRole"),
+        lambda s: s.update(executionAuthorityGranted=True),
+        lambda s: s.update(dependencyQualification="OWNER_CERTIFIED"),
+        lambda s: s["resolutionFrontier"]["causes"][0].update(refs=[]),
+        lambda s: s["resolutionFrontier"]["causes"][0].update(scope="ALL_OBLIGATIONS"),
+        lambda s: s["resolutionFrontier"]["causes"][0].update(
+            nextAction="DISCHARGE_RECURSIVE_OBLIGATIONS"
+        ),
+    ):
+        bad = copy.deepcopy(out)
+        mutate(bad["selection"])
+        assert not validator.is_valid(bad)

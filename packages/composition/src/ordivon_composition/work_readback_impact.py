@@ -4,9 +4,13 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from .json_evidence import CircuitContractError, canonical_digest
-from .readback_qualification import _compare_readback_products, comparison_schema
-from .verification_impact import select_impacted_obligations
+from .json_evidence import canonical_digest
+from .readback_qualification import (
+    QualificationError,
+    _compare_readback_products,
+    comparison_schema,
+)
+from .verification_impact import _IMPACT_ACTIONS, select_impacted_obligations
 
 type Document = dict[str, Any]
 
@@ -50,25 +54,37 @@ def work_impact_schema() -> Document:
     defs["workImpactRequest"] = record(previous=ref("workImpactCut"), current=ref("workImpactCut"))
     groups = dict(type="object", propertyNames=work, additionalProperties=refs)
     standings = {"enum": ["RECHECK_REQUIRED", "UNKNOWN", "REUSE_CANDIDATE"]}
-    selection = {
-        "type": "object",
-        "required": [
-            "kind",
-            "standingByObligation",
-            "basisDigest",
-            "projectionDigest",
-            "proofReuseAdmissible",
-            "proofAcceptanceEstablished",
-        ],
-        "properties": {
-            "kind": {"const": "ordivon.task-local-obligation-impact"},
-            "standingByObligation": array(record(id=typed, standing=standings)),
-            "basisDigest": digest,
-            "projectionDigest": digest,
-            "proofReuseAdmissible": {"const": False},
-            "proofAcceptanceEstablished": {"const": False},
+    causes = []
+    for kind, action in _IMPACT_ACTIONS.items():
+        fields = dict(
+            kind={"const": kind}, refs={**refs, "minItems": 1}, nextAction={"const": action}
+        )
+        if kind == "UNINDEXED_REFERENCE":
+            fields["scope"] = {"const": "ALL_OBLIGATIONS"}
+        causes.append(record(**fields))
+    selection = record(
+        kind={"const": "ordivon.task-local-obligation-impact"},
+        truthRole={"const": "rebuildable-non-authoritative-selection"},
+        standingByObligation=array(record(id=typed, standing=standings)),
+        resolutionFrontier=record(
+            causes=array({"oneOf": causes}),
+            affectedDependencyEdges=array(record(dependency=typed, consumer=typed)),
+        ),
+        unindexedChangeRefs=refs,
+        cyclicObligationIds=refs,
+        derivedRelationChangedRefs=refs,
+        derivedContractChangedRefs=refs,
+        derivedChangedRefs=refs,
+        relationComparisonQualification={
+            "const": "CALLER_SUPPLIED_PRIOR_AND_CURRENT_NOT_OWNER_CERTIFIED"
         },
-    }
+        dependencyQualification={"const": "CALLER_DECLARED_NOT_OWNER_CERTIFIED"},
+        basisDigest=digest,
+        projectionDigest=digest,
+        proofReuseAdmissible={"const": False},
+        proofAcceptanceEstablished={"const": False},
+    )
+    selection["properties"]["nonClaims"] = {"type": "array", "items": {"type": "string"}}
     defs["workImpactResult"] = record(
         kind={"const": "ordivon.work-readback-impact"},
         schemaVersion={"const": 1},
@@ -113,27 +129,30 @@ def work_impact_schema() -> Document:
     return schema
 
 
-def _members(cut: Document) -> dict[str, str]:
+def _members(cut: Document, side: str) -> dict[str, str]:
     graph = cut["graph"]
     roots = set(graph["authorityRefs"])
     obligations = {row["id"] for row in graph["obligations"]}
     if roots & obligations or len(obligations) != len(graph["obligations"]):
-        raise CircuitContractError("ambiguous graph identity")
+        raise QualificationError("invalid_input", [side, "graph", "obligations"])
     memberships = {}
     for work, pin in cut["works"].items():
-        if work != work.strip() or not work.isprintable() or type(pin["revision"]) is not int:
-            raise CircuitContractError("invalid Work cut")
-        for member in pin["members"]:
-            if member in memberships:
-                raise CircuitContractError("ambiguous Work membership")
+        path = [side, "works", work]
+        if work != work.strip() or not work.isprintable():
+            raise QualificationError("invalid_input", path)
+        if type(pin["revision"]) is not int:
+            raise QualificationError("schema_violation", [*path, "revision"])
+        for index, member in enumerate(pin["members"]):
+            if member in memberships or (
+                member in roots and member.startswith("work:") and member != work
+            ):
+                raise QualificationError("invalid_input", [*path, "members", index])
             memberships[member] = work
     if set(memberships) != roots | obligations:
-        raise CircuitContractError("Work membership must partition the declared graph")
-    if any(root.startswith("work:") and memberships[root] != root for root in roots):
-        raise CircuitContractError("Work snapshot dependency must bind its own Work")
-    roles = set(cut["readbacks"]["demand"]["roles"])
-    if not roles <= roots or any(not role.startswith("readback:") for role in roles):
-        raise CircuitContractError("readback roles must be explicit readback authority refs")
+        raise QualificationError("invalid_input", [side, "works"])
+    for role in sorted(cut["readbacks"]["demand"]["roles"]):
+        if role not in roots or not role.startswith("readback:"):
+            raise QualificationError("invalid_input", [side, "readbacks", "demand", "roles", role])
     return memberships
 
 
@@ -143,13 +162,13 @@ def select_work_readback_impacts(previous: Document, current: Document) -> Docum
     request = dict(previous=previous, current=current)
     error = next(Draft202012Validator(work_impact_schema()).iter_errors(request), None)
     if error:
-        raise CircuitContractError(f"Work impact schema violation: {error.json_path}")
-    old_members, new_members = _members(previous), _members(current)
+        raise QualificationError("schema_violation", list(error.absolute_path))
+    old_members, new_members = _members(previous, "previous"), _members(current, "current")
     old_works, new_works = previous["works"], current["works"]
-    for work in old_works.keys() & new_works.keys():
+    for work in sorted(old_works.keys() & new_works.keys()):
         old, new = old_works[work], new_works[work]
         if old["revision"] == new["revision"] and old["snapshotDigest"] != new["snapshotDigest"]:
-            raise CircuitContractError("same Work revision has conflicting snapshot digests")
+            raise QualificationError("invalid_input", ["current", "works", work, "snapshotDigest"])
     work_changes = sorted(
         work
         for work in old_works.keys() | new_works.keys()
@@ -163,9 +182,13 @@ def select_work_readback_impacts(previous: Document, current: Document) -> Docum
         for ref in old_members.keys() & new_members.keys()
         if old_members[ref] != new_members[ref]
     )
-    comparison, current_roles = _compare_readback_products(
-        previous["readbacks"], current["readbacks"]
-    )
+    try:
+        comparison, current_roles = _compare_readback_products(
+            previous["readbacks"], current["readbacks"]
+        )
+    except QualificationError as exc:
+        side, *tail = exc.path
+        raise QualificationError(exc.reason, [side, "readbacks", *tail]) from exc
     graph = current["graph"]
     roots = set(graph["authorityRefs"])
     changed_readbacks = sorted(comparison["changes"])
