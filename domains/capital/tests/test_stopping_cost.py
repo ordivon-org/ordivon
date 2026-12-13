@@ -227,3 +227,21 @@ def test_fault_inside_prefix_cannot_manufacture_a_mark(tmp_path, kind):
     spec, e = market_sample(tmp_path, change=damage, expected="INCOMPLETE")
     assert e["entry"] is not None and e["exit"] is None
     assert cost.mark_at(tmp_path, spec, e) is None
+
+
+@pytest.mark.parametrize("delta,valid", [(401, True), (400, False), (350, False)])
+def test_hour_witness_is_causal_per_actual_fill(delta, valid, monkeypatch):
+    from ordivon_capital.markets import stopping_funding as sf
+
+    spec, e = sample()
+    # Rebase the hour boundary to the synthetic clock. Fill occurs at +400 ms.
+    monkeypatch.setattr(sf, "HOUR_MS", T0 + delta)
+    monkeypatch.setattr(sf, "_history", lambda *args: [])
+    p = sf.settle(SYM, T0, T0 + 1000, T0 + 5000)
+    assert p["state"] == "PREFIX" and p["reasons"] == ["FUNDING_UNCONFIRMED"]
+    v = cost.point(spec, e, p, 1)
+    assert bool(v) == valid
+    if valid:
+        assert v["fundingUSDT"] == "0" and v["exitReceivedMs"] == T0 + 400
+        assert v["netUSDT"] == cost.point(spec, e, proof(), 1)["netUSDT"]
+    assert cost.point(spec, e, p | dict(state="UNKNOWN"), 1) is None

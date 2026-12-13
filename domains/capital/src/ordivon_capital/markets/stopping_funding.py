@@ -31,7 +31,7 @@ class Event(TypedDict):
 
 
 class Proof(TypedDict):
-    state: Literal["OBSERVED", "UNKNOWN"]
+    state: Literal["OBSERVED", "PREFIX", "UNKNOWN"]
     symbol: str
     startMs: int
     endMs: int
@@ -41,6 +41,22 @@ class Proof(TypedDict):
     events: list[Event]
     reasons: list[Reason]
     digest: str
+
+
+def covers(proof: Proof, closed_ms: int) -> bool:
+    start, end = proof["startMs"], proof["endMs"]
+    if type(closed_ms) is not int or not start <= closed_ms <= end:
+        return False
+    if proof["state"] == "OBSERVED":
+        return not proof["reasons"]
+    boundary = end // HOUR_MS * HOUR_MS
+    return (
+        proof["state"] == "PREFIX"
+        and proof["reasons"] == ["FUNDING_UNCONFIRMED"]
+        and not proof["events"]
+        and closed_ms < boundary
+        and end + LAG_MS <= proof["asOfMs"] < boundary + PUBLICATION_GUARD_MS
+    )
 
 
 class _OnePage(BinancePerpPublic):
@@ -123,6 +139,8 @@ def settle(
         pool.shutdown(wait=False, cancel_futures=True)
     boundary = end_ms // HOUR_MS * HOUR_MS
     if not events and start_ms <= boundary and asof_ms < boundary + PUBLICATION_GUARD_MS:
+        if start_ms < boundary:
+            result["state"] = "PREFIX"
         return finish("FUNDING_UNCONFIRMED")
     result["events"] = events
     return finish()

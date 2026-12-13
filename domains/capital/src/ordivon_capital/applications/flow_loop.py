@@ -368,7 +368,10 @@ def project(db, root, q, revision):
     if "stopping" in run.config:
         selected = study.actual(labels, len(ids), run.config)
     stopping = study.ledger(run.panels, labels)
-    complete = complete and stopping["entered"] == stopping["settledEntries"]
+    strategy_complete = (
+        stopping["entered"] == stopping["settledEntries"] if "stopping" in run.config else complete
+    )
+    complete = complete and strategy_complete
     learning_state = learning.summary(run, labels)
     pending = []
     if any(h["state"] == "REGISTERED" for h in heads):
@@ -432,7 +435,7 @@ def project(db, root, q, revision):
         else "LEGACY_IOC",
         residuals=residuals,
         pendingWork=pending,
-        eligibility=selected["state"] if complete else "INCOMPLETE",
+        eligibility=selected["state"] if strategy_complete else "INCOMPLETE",
         measuredSymbols=sorted(run.measured),
         rotationAttempts=sorted(run.attempts),
         serviceEffects=list(run.allowed)

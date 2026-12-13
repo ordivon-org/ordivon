@@ -144,7 +144,9 @@ def test_queue_restart_separate_ledger(tmp_path, monkeypatch, agg, outcome):
         assert not end["executionLedger"] and not ledger._heads(db, eid=eid)
         assert end["strategyCredibility"]["sampleCount"] == 0
         assert end["history"]["queue"]["state"] == outcome
-        assert (end["eligibility"] == "INCOMPLETE") == (agg == "MISSING")
+        assert end["evidenceComplete"] == (agg != "MISSING")
+        assert end["eligibilityBasis"] == "STOP_ENTER_ONLY"
+        assert end["eligibility"] == "INSUFFICIENT"
         if agg == "ALL":
             x = end["queueLedger"]
             assert (

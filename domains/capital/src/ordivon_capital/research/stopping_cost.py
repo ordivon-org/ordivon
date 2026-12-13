@@ -5,11 +5,11 @@ from contextlib import closing
 from decimal import Context, DecimalException, localcontext
 from decimal import Decimal as D
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from ordivon_capital.markets import flow_window
 from ordivon_capital.markets import usdm_tape as tape
-from ordivon_capital.markets.stopping_funding import LAG_MS, Event, Proof
+from ordivon_capital.markets.stopping_funding import LAG_MS, Event, Proof, covers
 from ordivon_capital.research import execution_realism as ioc
 from ordivon_capital.research.opportunity import amount
 from ordivon_capital.research.opportunity_execution import Plan, evidence_trip, plan, validate_leg
@@ -22,6 +22,7 @@ INVALID = (ValueError, TypeError, LookupError, AttributeError, DecimalException,
 
 
 class Point(TypedDict):
+    exitReceivedMs: NotRequired[int]
     state: Literal["CLOSED", "NO_ENTRY"]
     holdMs: int
     markBps: str
@@ -95,7 +96,7 @@ def _carry(spec, e, proof: Proof):
     closed = e["exit"]["receivedNs"] if e["exit"] else spec["exit_ms"] * MS
     require(
         proof.keys() == Proof.__required_keys__
-        and proof["state"] == "OBSERVED"
+        and covers(proof, closed // MS)
         and proof["source"] == "BINANCE_USDM_PUBLIC_FUNDING_HISTORY"
         and proof["venueCompleteness"] == "UNKNOWN"
         and proof["symbol"] == spec["symbol"]
@@ -103,7 +104,6 @@ def _carry(spec, e, proof: Proof):
         and 0 < start <= spec["entry_ms"]
         and closed // MS <= end
         and end + LAG_MS <= asof < 2**63
-        and proof["reasons"] == []
         and type(proof["events"]) is list
         and proof["digest"] == digest({k: v for k, v in proof.items() if k != "digest"}),
         "INVALID_FUNDING_BINDING",
@@ -162,7 +162,7 @@ def point(spec: Plan, e: dict, funding: Proof, miss_penalty_bps: int) -> Point |
                 max(decimal(e[k]), 0) for k in ("impactUSDT", "timingUSDT", "spreadUSDT")
             )
             stress = gross - fees + debit - extra - misses
-            return Point(
+            result = Point(
                 state=e["state"],
                 holdMs=spec["exit_ms"] - spec["entry_ms"],
                 markBps=mark,
@@ -174,6 +174,11 @@ def point(spec: Plan, e: dict, funding: Proof, miss_penalty_bps: int) -> Point |
                 fundingUSDT=_cash(carry),
                 stressUSDT=_cash(stress),
             )
+            if funding["state"] == "PREFIX":
+                result["exitReceivedMs"] = (
+                    e["exit"]["receivedNs"] // MS if e["exit"] else spec["exit_ms"]
+                )
+            return result
     except INVALID:
         return None
 

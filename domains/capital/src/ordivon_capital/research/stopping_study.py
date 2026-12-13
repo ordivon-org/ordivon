@@ -326,6 +326,7 @@ class Ledger(TypedDict):
     netUSDT: str
     shadowNetUSDT: str
     unobservedFunding: int
+    partialFunding: int
     digest: str
     financialWrites: Literal[False]
 
@@ -369,8 +370,8 @@ def reconcile(label: Label, decision: Decision) -> bool:
             if not v:
                 continue
             if not (
-                proof["state"] == "OBSERVED"
-                and not proof["reasons"]
+                funding.covers(proof, v.get("exitReceivedMs", proof["endMs"]))
+                and v.get("exitReceivedMs", proof["endMs"]) >= path["startMs"] + h
                 and v["markBps"] == m
                 and v["holdMs"] == h
                 and D(v["feesUSDT"]) >= 0
@@ -423,6 +424,7 @@ def ledger(panels, labels):
                 ),
                 "f",
             ),
+            partialFunding=sum(r["funding"]["state"] == "PREFIX" for r in rows),
             unobservedFunding=sum(r["funding"]["state"] == "UNKNOWN" for r in rows),
             digest=digest([[d["digest"] for d in decisions], [digest(r) for r in rows]]),
             financialWrites=False,
