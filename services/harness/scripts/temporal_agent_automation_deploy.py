@@ -232,6 +232,10 @@ def apply() -> dict:
         raise RuntimeError("Temporal CLI exact binary is unavailable")
     if not current["temporalSdkPresent"]:
         raise RuntimeError("Temporal SDK venv is unavailable")
+    if current["worker"]["active"] and current["worker"].get("runtimeBinding", {}).get("kind") != "bound":
+        raise RuntimeError(
+            "active Temporal worker uses another interpreter; require quiescent release activation"
+        )
     # Never mutate importable packages under a currently polling Worker.
     # Stop and drain via the existing release admission fence first; otherwise
     # an in-place pip install can corrupt the live process and its recovery.

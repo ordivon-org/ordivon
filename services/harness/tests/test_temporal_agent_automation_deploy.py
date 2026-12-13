@@ -28,6 +28,24 @@ class TemporalDeployTests(unittest.TestCase):
                 deploy.apply()
             provision.assert_not_called()
 
+    def test_staged_exact_dependencies_do_not_authorize_restarting_old_live_worker(self):
+        from scripts import temporal_agent_automation_deploy as deploy
+        current = {
+            "worker": {"active": True, "runtimeBinding": {"kind": "mismatch"}},
+            "runtimeVersionsExact": True,
+            "temporalBinaryValid": True,
+            "temporalSdkPresent": True,
+        }
+        with (
+            patch.object(deploy, "plan", return_value=current),
+            patch.object(deploy, "provision_runtime_dependencies") as provision,
+            patch.object(deploy.subprocess, "run") as invoke,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "active.*worker|quiescent"):
+                deploy.apply()
+            provision.assert_not_called()
+            invoke.assert_not_called()
+
     def test_worker_packages_derive_exclusively_from_qualified_freeze(self):
         import tempfile
         sys.path.insert(0, str(ROOT / "scripts"))
