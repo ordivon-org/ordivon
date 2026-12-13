@@ -18,7 +18,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 from .cognitive_circuit_r1 import (
     CircuitContractError,
@@ -350,12 +350,84 @@ def resolve_verifier_bindings(
     return projection
 
 
+type _BindingStanding = Literal[
+    "NOT_COMPARED", "CALLER_BOUND", "MISSING_REQUIRED", "UNBOUND_OPTIONAL"
+]
+
+
+class _GateWitness(TypedDict):
+    directGateChange: Literal["ADDED", "EDITED", "UNCHANGED"]
+    bindingStanding: _BindingStanding
+    gateId: str
+    obligationDigest: str
+    verifierOwnerId: str
+    supportScope: str
+    standing: Literal["UNKNOWN", "RECHECK_REQUIRED"]
+    changedDependencyRefs: list[str]
+
+
+def _manifest_goal_navigation(
+    obligations: list[dict[str, Any]],
+    selection: dict[str, Any],
+    alternatives: list[list[str]],
+    *,
+    previous: dict[str, Any],
+    gates: dict[str, dict[str, Any]],
+    changed: set[str],
+    resolution: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Explain the selected OR branches without weakening the global validation."""
+    nav = project_goal_navigation(obligations, selection, alternatives)
+    requested = {ref for branch in nav["alternatives"] for ref in branch["goalRefs"]}
+    old = {g["gateId"]: g["sourceGateDigest"] for g in previous["obligations"]}
+    bindings: dict[str, _BindingStanding] = {}
+    if resolution is not None:
+        bindings.update(dict.fromkeys(resolution["missingRequiredGateIds"], "MISSING_REQUIRED"))
+        bindings.update(dict.fromkeys(resolution["unboundOptionalGateIds"], "UNBOUND_OPTIONAL"))
+        for row in resolution["resolvedBindings"]:
+            bindings[row["gateId"]] = "CALLER_BOUND"
+
+    standings = {r["id"]: r["standing"] for r in selection["standingByObligation"]}
+    witnesses: dict[str, _GateWitness] = {}
+    for proof in obligations:
+        ref = proof["id"]
+        if ref not in requested:
+            continue
+        gate = gates[ref]
+        gid = gate["gateId"]
+        # A changed upstream scope does not imply an edit to the gate itself.
+        # These are exact gate digests from the same two validated projections.
+        witnesses[ref] = {
+            "gateId": gid,
+            "directGateChange": (
+                "ADDED"
+                if gid not in old
+                else "EDITED"
+                if old[gid] != gate["sourceGateDigest"]
+                else "UNCHANGED"
+            ),
+            "bindingStanding": bindings[gid] if resolution is not None else "NOT_COMPARED",
+            "obligationDigest": gate["obligationDigest"],
+            "verifierOwnerId": gate["verifierOwnerId"],
+            "supportScope": gate["supportScope"],
+            "standing": standings[ref],
+            "changedDependencyRefs": sorted(changed.intersection(proof["dependsOn"])),
+        }
+    return {
+        **nav,
+        "gateWitnesses": witnesses,
+        "executionAuthorityGranted": False,
+        "domainAcceptanceEstablished": False,
+    }
+
+
 def select_manifest_gate_impacts(
     *,
     previous_manifest: dict[str, Any],
     current_manifest: dict[str, Any],
     previous_binding_set: dict[str, Any] | None = None,
     current_binding_set: dict[str, Any] | None = None,
+    goal_alternatives: list[list[str]] | None = None,
 ) -> dict[str, Any]:
     """Compare exact task-local manifest property inputs through the existing selector.
 
@@ -451,16 +523,17 @@ def select_manifest_gate_impacts(
     authority_refs = [shared_ref] + [gate_ref(key) for key in sorted(all_current)]
     if binding_pair:
         authority_refs.extend(verifier_ref(key) for key in sorted(all_current))
+    proof_gates = {f"proof:gate:{g['gateId']}": g for g in current["obligations"]}
     obligations = [
         {
-            "id": f"proof:gate:{gate_id}",
-            "dependsOn": [shared_ref, gate_ref(gate_id)]
-            + ([verifier_ref(gate_id)] if binding_pair else []),
+            "id": ref,
+            "dependsOn": [shared_ref, gate_ref(gate["gateId"])]
+            + ([verifier_ref(gate["gateId"])] if binding_pair else []),
             # A syntactically complete manifest does NOT account for verifier,
             # installed code, authorization, environment or dynamic consumer reads.
             "dependenciesComplete": False,
         }
-        for gate_id in sorted(all_current)
+        for ref, gate in proof_gates.items()
     ]
     changed_refs = [gate_ref(gate_id) for gate_id in local_changed]
     changed_refs.extend(verifier_ref(gate_id) for gate_id in changed_verifier_gates)
@@ -502,6 +575,16 @@ def select_manifest_gate_impacts(
         projection["nonClaims"].append(
             "Verifier/artifact/native specification references are caller-authored; "
             "their digest equality or binding resolution is not a verified runtime readset."
+        )
+    if goal_alternatives is not None:
+        projection["goalNavigation"] = _manifest_goal_navigation(
+            obligations,
+            selection,
+            goal_alternatives,
+            previous=previous,
+            gates=proof_gates,
+            changed=set(changed_refs),
+            resolution=current_resolution,
         )
     return projection
 
@@ -649,6 +732,15 @@ def action_view(result: dict[str, Any]) -> dict[str, Any]:
                 "automaticRetryAdmissible",
                 "providerEffectEstablished",
                 "navigationComparison",
+                # Equal changed refs need not have equal source or verifier identities.
+                "previousObligationSetDigest",
+                "currentObligationSetDigest",
+                "previousVerifierResolutionDigest",
+                "currentVerifierResolutionDigest",
+                "verifierBindingComparisonQualification",
+                "gitSourceCuts",
+                "addedGateIds",
+                "removedGateIds",
             )
             if k in result
         },
@@ -797,16 +889,6 @@ def _parser() -> argparse.ArgumentParser:
     # against the exact immutable source cuts before using it for scheduling.
     impact_parser.add_argument("--repo", type=Path, required=True)
     impact_parser.add_argument("--unknown-refs", type=Path)
-    for command in (impact_parser, observed_parser):
-        command.add_argument(
-            "--actions-only",
-            action="store_true",
-            help="Show only goal actions, never proof acceptance",
-        )
-        command.add_argument(
-            "--goal-alternatives", type=Path, help="OR of AND groups of obligation IDs"
-        )
-
     readset_parser = sub.add_parser("impact-readsets")
     readset_parser.add_argument("git_source_delta", type=Path)
     readset_parser.add_argument("source_readset_evidence", type=Path)
@@ -820,6 +902,16 @@ def _parser() -> argparse.ArgumentParser:
     manifest_parser.add_argument("--git-repo", type=Path)
     manifest_parser.add_argument("--previous-sourcecut")
     manifest_parser.add_argument("--current-sourcecut")
+    for command in (impact_parser, observed_parser, manifest_parser):
+        command.add_argument(
+            "--actions-only",
+            action="store_true",
+            help="Show only goal actions, never proof acceptance",
+        )
+        command.add_argument(
+            "--goal-alternatives", type=Path, help="OR of AND groups of obligation IDs"
+        )
+
     return parser
 
 
@@ -866,6 +958,11 @@ def main() -> int:
                 ),
                 current_binding_set=(
                     None if args.current_bindings is None else _load_json(args.current_bindings)
+                ),
+                goal_alternatives=(
+                    load_goal_alternatives(args.goal_alternatives)
+                    if args.goal_alternatives
+                    else None
                 ),
             )
             if all(requested):
