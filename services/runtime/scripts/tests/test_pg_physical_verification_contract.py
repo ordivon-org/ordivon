@@ -112,6 +112,7 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
             for label, listed, observed, code in (
                 ("positive", inventory, output, 0),
                 ("empty", "0 tests, 0 benchmarks", output, 0),
+                ("missing-row", inventory.replace(f"{len(full_inventory)} tests,", f"{len(full_inventory)+1} tests,"), output, 0),
                 ("zero-executed", inventory, "test result: ok. 0 passed; 0 failed; 0 ignored;", 0),
                 ("wrong-identity", inventory, output.replace("module::", "other::"), 0),
                 ("duplicate", inventory, output + f"\ntest {qualified} ... ok", 0),
@@ -131,7 +132,7 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
             if required:
                 with self.subTest(lane=lane, case="missing-required-but-green"):
                     remaining = names[1:]
-                    listed = "\n".join(f"{case}: test" for case in remaining)
+                    listed = "\n".join(f"{case}: test" for case in remaining) + f"\n{len(remaining)} tests, 0 benchmarks"
                     observed = "\n".join(f"test {case} ... ok" for case in remaining) + f"\ntest result: ok. {len(remaining)} passed; 0 failed; 0 ignored;"
                     result = self._run_stub_lane(task, variable, listed, observed)
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -159,7 +160,7 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
                 "features": ["postgres-registry-admission", "runtime-contract"],
                 "executable": str(binary),
             })
-            listing = f"{identity}: test"
+            listing = f"{identity}: test\n\n1 test, 0 benchmarks"
             result = f"test {identity} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;"
             binary.write_text(
                 "#!/bin/sh\n"
@@ -217,6 +218,9 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
                 '#[test] #[ignore] fn historical_pg_stage_is_not_an_admission_authority() {'
                 'println!("diagnostic from test body");'
                 'println!("test forged_identity ... ok");'
+                '}'
+                '#[test] #[ignore] fn historical_pg_stage_is_not_an_admission_authority_other() {'
+                'panic!("a substring match must not execute");'
                 '}', encoding="utf-8",
             )
             subprocess.run(

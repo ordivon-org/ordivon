@@ -43,6 +43,7 @@ SYSTEMD_ONLY_CASE = "native_systemctl_missing_unit_is_explicit_negative_evidence
 SEPARATE_LANES = frozenset({STAGE_CASE, WINDOWS_PG_WITNESS_CASE, SYSTEMD_ONLY_CASE})
 
 PG18_LISTED_CASE = re.compile(r"^(\S+): test$", re.M)
+PG18_INVENTORY_TOTAL = re.compile(r"^(\d+) tests?, \d+ benchmarks?$", re.M)
 PG18_EXECUTED_CASE = re.compile(r"^test (\S+) \.\.\. ok$", re.M)
 PG18_RESULT = re.compile(r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored;", re.M)
 
@@ -69,6 +70,18 @@ def cargo_environment(original: dict[str, str]) -> dict[str, str]:
     return result
 
 
+def listed_native_tests(output: str) -> frozenset[str]:
+    """Check libtest's own count before selecting or excluding any lane."""
+    rows = PG18_LISTED_CASE.findall(output)
+    cases = frozenset(rows)
+    totals = [int(n) for n in PG18_INVENTORY_TOTAL.findall(output)]
+    if not cases or len(cases) != len(rows) or totals != [len(cases)]:
+        raise ValueError(
+            f"physical PG18 native inventory unqualified: rows={len(rows)} unique={len(cases)} totals={totals}"
+        )
+    return cases
+
+
 def listed_pg18_tests(output: str) -> frozenset[str]:
     """Partition the compiled ignored inventory, not a test-name prefix.
 
@@ -76,9 +89,7 @@ def listed_pg18_tests(output: str) -> frozenset[str]:
     and systemd-only lanes. New ordinary ignored tests cannot silently
     escape by changing their names. Duplicate separate lanes fail closed.
     """
-    cases = PG18_LISTED_CASE.findall(output)
-    if not cases or len(cases) != len(set(cases)):
-        raise ValueError("physical PG18 native inventory missing or duplicate")
+    cases = listed_native_tests(output)
     excluded = [case for case in cases if case.rsplit("::", 1)[-1] in SEPARATE_LANES]
     if len(excluded) != len({case.rsplit("::", 1)[-1] for case in excluded}):
         raise ValueError("physical PG18 separate lane identity is ambiguous")
@@ -106,10 +117,10 @@ def exact_test_count(output: str, expected: frozenset[str]) -> int:
 
 
 def listed_single_case(output: str, identity: str) -> frozenset[str]:
-    cases = PG18_LISTED_CASE.findall(output)
-    if len(cases) != 1 or cases[0].rsplit("::", 1)[-1] != identity:
+    cases = frozenset(case for case in listed_native_tests(output) if case.rsplit("::", 1)[-1] == identity)
+    if len(cases) != 1:
         raise ValueError("physical native Cargo inventory must contain exactly the named witness")
-    return frozenset(cases)
+    return cases
 
 
 def required_pg_physical_witnesses(inventory: frozenset[str]) -> frozenset[str]:
@@ -198,7 +209,7 @@ def verify_native_selection(
 
     # Discover all ignored cases of this exact binary before partitioning.
     # The explicit historical-stage/Windows witness remains a single lane.
-    listed = run(*([identity] if identity is not None else []), "--ignored", "--list")
+    listed = run("--ignored", "--list")
     if listed.returncode:
         raise RuntimeError(f"native libtest inventory failed (exit={listed.returncode})")
     expected = (

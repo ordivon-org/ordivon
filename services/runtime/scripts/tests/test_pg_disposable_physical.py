@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+from itertools import permutations
 import os
 import tempfile
 import sys
@@ -16,6 +17,12 @@ assert spec and spec.loader
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
 spec.loader.exec_module(module)
+
+
+def inventory(*names: str) -> str:
+    rows = [f"{name}: test" for name in names]
+    unit = "test" if len(names) == 1 else "tests"
+    return "\n".join([*rows, "", f"{len(names)} {unit}, 0 benchmarks", ""])
 
 
 class DisposablePg18Contract(unittest.TestCase):
@@ -139,10 +146,10 @@ class DisposablePg18Contract(unittest.TestCase):
                     module.exact_test_count(false_green, expected)
 
     def test_single_witness_accepts_moved_module_but_not_changed_execution(self) -> None:
-        for identity in (module.WINDOWS_PG_WITNESS_CASE, module.STAGE_CASE):
+        for identity in (module.WINDOWS_PG_WITNESS_CASE, module.STAGE_CASE, module.QUINT_CASE):
             for namespace in ("old_module", "new_pg_core::physical"):
                 name = f"{namespace}::{identity}"
-                expected = module.listed_single_case(f"{name}: test", identity)
+                expected = module.listed_single_case(inventory(name), identity)
                 evidence = f"test {name} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;"
                 self.assertEqual(module.exact_test_count(evidence, expected), 1)
                 for bad in (
@@ -154,24 +161,43 @@ class DisposablePg18Contract(unittest.TestCase):
                     with self.subTest(identity=identity, output=bad):
                         with self.assertRaises(ValueError):
                             module.exact_test_count(bad, expected)
-            for invalid in ("0 tests, 0 benchmarks", f"{identity}_suffix: test",
-                            f"a::{identity}: test\nb::{identity}: test"):
+            for invalid in (inventory(), inventory(f"{identity}_suffix"),
+                            inventory(f"a::{identity}", f"b::{identity}")):
                 with self.subTest(identity=identity, inventory=invalid):
                     with self.assertRaises(ValueError):
                         module.listed_single_case(invalid, identity)
+
+    def test_inventory_partition_is_order_independent_and_requires_complete_listing(self) -> None:
+        stage = f"moved::{module.STAGE_CASE}"
+        ordinary = (f"{stage}_extended", f"{module.STAGE_CASE}::other")
+        for order in permutations((stage, *ordinary)):
+            listing = inventory(*order)
+            with self.subTest(order=order):
+                self.assertEqual(module.listed_pg18_tests(listing), set(ordinary))
+                self.assertEqual(module.listed_single_case(listing, module.STAGE_CASE), {stage})
+                for incomplete in (
+                    listing.split("\n\n")[0],
+                    listing.replace(f"{ordinary[0]}: test\n", ""),
+                    listing + "3 tests, 0 benchmarks\n",
+                    listing.replace(ordinary[0], ordinary[1]),
+                ):
+                    with self.assertRaises(ValueError):
+                        module.listed_pg18_tests(incomplete)
+                    with self.assertRaises(ValueError):
+                        module.listed_single_case(incomplete, module.STAGE_CASE)
 
     def test_inventory_admits_renamed_and_new_native_cases_but_separates_other_lanes(self) -> None:
         original = "pg_admission::live_pg_tests::pg18_existing"
         renamed = "runtime::recovery::native_postgres_current_identity"
         new = "new_module::native_claim_consumer"
         excluded = [f"moved_module::{name}" for name in module.SEPARATE_LANES]
-        listing = "\n".join(f"{name}: test" for name in [original, renamed, new, *excluded])
+        listing = inventory(original, renamed, new, *excluded)
         self.assertEqual(module.listed_pg18_tests(listing), {original, renamed, new})
         for source in (
-            "0 tests, 0 benchmarks\n",
-            f"{original}: test\n{original}: test\n",
-            "\n".join(f"{name}: test" for name in excluded),
-            listing + f"\nother::{module.STAGE_CASE}: test",
+            inventory(),
+            inventory(original, original),
+            inventory(*excluded),
+            inventory(original, *excluded, f"other::{module.STAGE_CASE}"),
         ):
             with self.subTest(source=source):
                 with self.assertRaises(ValueError):
