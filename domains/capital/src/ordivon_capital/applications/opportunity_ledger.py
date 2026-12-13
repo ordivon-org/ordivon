@@ -138,12 +138,20 @@ def _projection(db, eid, window, receipt):
 def query(
     db: Connection,
     experiment: str,
-    window: Window = "historicalOOS",
+    window: Window | None = None,
     symbol: str | None = None,
     side: Side | None = None,
     limit: int = 10,
     offset: int = 0,
 ) -> dict:
+    if window is None:
+        has_lab, has_ioc = db.execute(
+            """SELECT EXISTS (SELECT 1 FROM public.research_events WHERE experiment=%s),
+                      EXISTS (SELECT 1 FROM public.research_ioc_events WHERE experiment=%s)""",
+            (experiment, experiment),
+        ).fetchone()
+        require(has_lab or has_ioc, "UNKNOWN_EXPERIMENT")
+        window = "historicalOOS" if has_lab else "executionPaper"
     if window == "executionPaper":
         doc = _execution_projection(db, experiment)
     else:
@@ -151,7 +159,10 @@ def query(
         require(window in refs, "UNAVAILABLE_WINDOW")
         doc = _projection(db, experiment, window, rows[refs[window][0]][1])
     groups = doc.pop("groups")
-    return dict(**doc, **page(groups, symbol, side, limit, offset))
+    result = page(groups, symbol, side, limit, offset)
+    if window == "executionPaper" and result["distribution"]["groupCount"] == 0:
+        result["distribution"]["netUSDT"] = None
+    return dict(**doc, **result)
 
 
 def _clock(db):
@@ -322,6 +333,7 @@ def settle(db: Connection, opportunity: str, reader: Callable[[Plan], dict]) -> 
 
 def _execution_projection(db, experiment):
     heads = _heads(db, eid=experiment)
+    require(heads, "UNKNOWN_EXECUTION_EXPERIMENT")
     counts = Counter(row["state"] for row in heads)
     receipt = digest([row["receipt"] for row in heads])
     with localcontext(prec=72):

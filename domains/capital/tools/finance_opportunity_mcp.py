@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Annotated, Literal, NotRequired, TypedDict
 
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, ConfigDict, Field, with_config
+from pydantic import BaseModel, ConfigDict, Field, computed_field, with_config
 
 from ordivon_capital.research.execution_realism import Replay, State
 from ordivon_capital.research.opportunity import Side, Window
@@ -27,6 +27,7 @@ class IOCEvidence(Replay):
 
 
 class Registration(BaseModel, extra="allow"):
+    window: Literal["executionPaper"] = "executionPaper"
     experiment: Key
     opportunity: Key
     sequence: int
@@ -39,6 +40,32 @@ class Registration(BaseModel, extra="allow"):
     evidence: IOCEvidence | None
     receipt: Key
     financialWrites: Literal[False]
+
+    @computed_field
+    @property
+    def nextAction(
+        self,
+    ) -> Literal[
+        "WAIT_FOR_SWEEP",
+        "REVIEW_REMAINDER",
+        "CHECK_MISSING_BOOK",
+        "EXCLUDE_INTERVAL",
+        "REVIEW_RULES",
+        "COMPLETE",
+    ]:
+        if self.state == "REGISTERED":
+            return "WAIT_FOR_SWEEP"
+        if self.state == "OPEN":
+            return "REVIEW_REMAINDER"
+        if self.state == "INCOMPLETE":
+            return (
+                "CHECK_MISSING_BOOK"
+                if self.evidence and any("_MISSING_" in r for r in self.evidence["reasons"])
+                else "EXCLUDE_INTERVAL"
+            )
+        if self.state == "REJECTED":
+            return "REVIEW_RULES"
+        return "COMPLETE"
 
 
 class Registrations(BaseModel):
@@ -63,12 +90,15 @@ class Sync(BaseModel):
     financialWrites: Literal[False]
 
 
-class Cash(TypedDict):
+class Turnover(TypedDict):
     grossUSDT: str
     feesUSDT: str
     slippageUSDT: str
     fundingUSDT: str
     turnoverUSDT: str
+
+
+class Cash(Turnover):
     netUSDT: str
 
 
@@ -102,7 +132,8 @@ class DeletionStress(TypedDict):
 
 
 @with_config(ConfigDict(extra="allow"))
-class Distribution(Cash):
+class Distribution(Turnover):
+    netUSDT: str | None
     consecutiveDeletionStress: list[DeletionStress]
     groupCount: int
     tradeCount: int
@@ -160,13 +191,13 @@ def register_opportunities(server, request: Callable[..., dict]) -> None:
     @server.tool(annotations=read)
     def finance_opportunity_distribution(
         experiment: Key,
-        window: Window = "historicalOOS",
+        window: Window | None = None,
         symbol: Symbol | None = None,
         side: Side | None = None,
         limit: Annotated[int, Field(ge=0, le=100)] = 10,
         offset: NonNegative = 0,
     ) -> Projection:
-        """Study overlapping exposure groups. Filters keep entire matching groups. Set limit=0 for totals. executionPaper conditions on closed IOC simulations and excludes funding."""
+        """Default is historicalOOS for lab experiments and executionPaper for standalone registrations. Filters retain whole overlapping groups. executionPaper is conditional on closed simulations and excludes funding."""
         return request(
             "query",
             experiment=experiment,

@@ -206,6 +206,11 @@ def test_pg_precommit_no_backdating_pending_recovery_and_unfilled(monkeypatch, c
             store.register(db, **spec)
         now = CUT - 100
         initial = store.register(db, **spec)
+        empty = store.query(db, eid)
+        assert empty["window"] == "executionPaper" and empty["unresolved"] == 1
+        assert empty["distribution"]["netUSDT"] is None
+        with pytest.raises(ValueError, match="UNKNOWN_EXECUTION_EXPERIMENT"):
+            store.query(db, digest("not-an-experiment"), "executionPaper")
         oid = initial["opportunity"]
         with pytest.raises(ValueError, match="REGISTRATION_CONFLICT"):
             store.register(db, **{**spec, "quantity": "2"})
@@ -255,6 +260,7 @@ def test_pg_precommit_no_backdating_pending_recovery_and_unfilled(monkeypatch, c
         store.settle(db, others[1], lambda p: simulate(p, "OPEN"))
     with connect() as db:
         view = store.query(db, eid, "executionPaper")
+        assert store.query(db, eid) == view
         assert view["executionCounts"] == {"OPEN": 1, "CLOSED": 1, "NO_ENTRY": 1}
         assert view["unresolved"] == 1 and not view["fundingIncluded"]
         assert view["distribution"]["groupCount"] == 1
