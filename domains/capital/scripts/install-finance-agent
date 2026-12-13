@@ -8,10 +8,12 @@ unit=ordivon-capital-usdm-observe.service
 release="$prefix/releases/$rev"
 install -d -m 0755 "$prefix/releases"
 if [[ ! -e "$release" ]]; then
-    mkdir "$release"
+    stage="$(mktemp -d "$prefix/releases/.stage.XXXXXXXX")"
     git -C "$root" archive "$rev" -- domains/capital/{tools,scripts,src,config,contracts,pyproject.toml,uv.lock,infra/systemd/$unit} \
-        platform/network/consumers/finance/config | tar -xC "$release"
-    echo "$rev" > "$release/domains/capital/REVISION"
+        platform/network/consumers/finance/config | tar -xC "$stage"
+    echo "$rev" > "$stage/domains/capital/REVISION"
+    chmod 0755 "$stage"
+    mv -T "$stage" "$release"
 fi
 cd "$release/domains/capital"
 uv sync --locked --no-dev --group research --python "$(readlink -f "$capital/.venv/bin/python")"

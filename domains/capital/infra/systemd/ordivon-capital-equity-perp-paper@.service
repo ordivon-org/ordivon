@@ -15,6 +15,7 @@ EnvironmentFile=/etc/ordivon-capital-paper/service.conf
 ExecStart=/opt/ordivon/capital-equity-perp-paper/current/.venv/bin/python /opt/ordivon/capital-equity-perp-paper/current/domains/capital/tools/nautilus_rc9/equity_perp_paper_service.py --config /opt/ordivon/capital-equity-perp-paper/current/domains/capital/config/equity_perp_paper/%i.json
 Restart=on-failure
 RestartSec=30s
+KillMode=mixed
 TimeoutStopSec=45s
 NoNewPrivileges=yes
 PrivateTmp=yes

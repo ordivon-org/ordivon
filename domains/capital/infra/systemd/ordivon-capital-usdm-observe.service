@@ -13,6 +13,7 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/bash scripts/run-usdm-account-session --seconds 86400
 Restart=always
 RestartSec=30s
+SuccessExitStatus=143
 TimeoutStopSec=30s
 NoNewPrivileges=yes
 UMask=0077

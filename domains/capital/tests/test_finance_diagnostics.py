@@ -1,11 +1,18 @@
 import json
 from decimal import Decimal as D
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 
 import pytest
 
 from ordivon_capital.governance import session_clock
 from ordivon_capital.trading.usdm_protocol import Intent, check_rules
-from tools import finance_diagnostics as diag
+
+spec = spec_from_file_location(
+    "finance_diagnostics", Path(__file__).resolve().parents[1] / "tools/finance_diagnostics.py"
+)
+diag = module_from_spec(spec)
+spec.loader.exec_module(diag)
 
 Q = "QQQUSDT"
 
@@ -94,7 +101,7 @@ def test_clock_reserves_next_read_and_reconciliation(monkeypatch):
 
 def test_content_bound_snapshot_and_signed_hedge(monkeypatch, tmp_path):
     monkeypatch.setattr(diag, "STORE", tmp_path)
-    rows = [[i, str(1000 + (i * i + 17 * i) % 53)] for i in range(169)]
+    rows = [[i, str(1000 + (i % 84) ** 2 % 79)] for i in range(169)]
     monkeypatch.setattr(
         diag,
         "capture",
