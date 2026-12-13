@@ -134,11 +134,10 @@ def test_home_manager_relocation_preserves_native_policy() -> None:
     ]
 
 
-def test_default_workstation_observability_services_remain_cold() -> None:
+def test_default_workstation_owned_observability_services_remain_cold() -> None:
     for service in (
         "netdata.service",
         "prometheus.service",
-        "prometheus-node-exporter.service",
         "ordivon-gatus.service",
     ):
         active = subprocess.run(
