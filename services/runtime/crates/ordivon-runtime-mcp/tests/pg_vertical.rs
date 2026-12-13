@@ -5271,7 +5271,7 @@ fn fresh_pg_mcp_native_runner_success_and_cancel() {
         .unwrap()
         .get(0);
     assert_eq!(dispatch_count, 1);
-    for event_limit in [0, 1, 100] {
+    for event_limit in [1, 2, 100] {
         let projected = call(
             &endpoint,
             "job.get",

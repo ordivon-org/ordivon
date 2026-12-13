@@ -431,12 +431,16 @@ impl PgRuntime {
         job: &str,
         principal: &str,
     ) -> RuntimeResult<()> {
-        match db
+        let row = db
             .client
             .query_opt("SELECT principal FROM jobs WHERE job_id=$1", &[&job])
-            .map_err(io)?
-        {
-            Some(r) if r.get::<_, String>(0) == principal => Ok(()),
+            .map_err(io)?;
+        Self::owned_job(row, principal).map(|_| ())
+    }
+
+    fn owned_job(row: Option<postgres::Row>, principal: &str) -> RuntimeResult<postgres::Row> {
+        match row {
+            Some(r) if r.get::<_, &str>("principal") == principal => Ok(r),
             _ => Err(RuntimeError::new(
                 RuntimeErrorCode::JobNotFound,
                 "Job not found for principal",
