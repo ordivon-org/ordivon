@@ -164,6 +164,23 @@ class Funding:
 
 
 @dataclass(frozen=True)
+class CapitalFlow:
+    """One signed USDT TRANSFER in the wallet history, outside strategy returns."""
+
+    tid: str
+    ts: int
+    amount: str
+
+    def __post_init__(self):
+        require(
+            self.tid.isdigit() and int(self.tid) > 0 and type(self.ts) is int and self.ts > 0,
+            "invalid capital identity",
+        )
+        object.__setattr__(self, "amount", canonical(self.amount))
+        require(minor(self.amount) != 0, "empty capital flow")
+
+
+@dataclass(frozen=True)
 class Snapshot:
     ts: int
     cash: str

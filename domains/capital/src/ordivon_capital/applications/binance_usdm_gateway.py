@@ -24,6 +24,7 @@ from ordivon_capital.trading.binance_usdm_execution import query
 from ordivon_capital.trading.binance_usdm_private_capture import _open_observer, _order_trades
 from ordivon_capital.trading.usdm_protocol import (
     SYMBOLS,
+    CapitalFlow,
     Fill,
     Funding,
     Intent,
@@ -176,14 +177,20 @@ class BinanceGateway:
         return trades
 
     def funding(self, start, end):
+        return self._income(start, end, "FUNDING_FEE")
+
+    def capital_flows(self, start, end):
+        return self._income(start, end, "TRANSFER")
+
+    def _income(self, start, end, kind):
         require(end - start <= 90 * 86400000, "income retention exceeded")
-        rates = []
+        result = {}
         while start <= end:
             right = min(end, start + 6 * 86400000)
             for page in range(1, 101):
                 rows = data(
                     self.api.get_income_history(
-                        income_type="FUNDING_FEE",
+                        income_type=kind,
                         start_time=start,
                         end_time=right,
                         limit=1000,
@@ -194,20 +201,25 @@ class BinanceGateway:
                 require(isinstance(rows, list), "incomplete income page")
                 for row in rows:
                     require(
-                        row["asset"] == "USDT"
-                        and row["income_type"] == "FUNDING_FEE"
-                        and start <= row["time"] <= right,
-                        "unscoped funding",
+                        row["income_type"] == kind and start <= row["time"] <= right,
+                        "unscoped income",
                     )
-                    rates.append(
-                        Funding(row["symbol"], str(row["tran_id"]), row["time"], row["income"])
+                    if kind == "TRANSFER" and row["asset"] != "USDT":
+                        continue
+                    require(row["asset"] == "USDT", "unsupported income asset")
+                    fields = (str(row["tran_id"]), row["time"], row["income"])
+                    fact = (
+                        CapitalFlow(*fields)
+                        if kind == "TRANSFER"
+                        else Funding(row["symbol"], *fields)
                     )
+                    require(result.setdefault(fact.tid, fact) == fact, "conflicting income event")
                 if len(rows) < 1000:
                     break
             else:
                 raise ValueError("incomplete funding history")
             start = right + 1
-        return rates
+        return list(result.values())
 
     def lookup(self, order):
         row = query(self.api, symbol=order.symbol, client_id=order.cid)

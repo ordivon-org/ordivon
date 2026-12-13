@@ -111,6 +111,7 @@ class UsdmRecovery(BaseModel):
     feesMinor: int | None = None
     realizedMinor: int | None = None
     fundingMinor: int | None = None
+    capitalFlowMinor: int | None = None
     financialWrites: Literal[False] = False
     resume: Literal[
         "CONFIGURE_PG", "CHECK_PG", "BOOTSTRAP_FLAT", "RECONNECT_AND_RECONCILE", "OBSERVE_OWNER"

@@ -20,6 +20,7 @@ from ordivon_capital.risk.risk_limit_evaluation import opening_capacity, reinves
 from ordivon_capital.trading.usdm_protocol import (
     OPEN,
     TERMINAL,
+    CapitalFlow,
     Fill,
     Funding,
     Intent,
@@ -45,6 +46,12 @@ def plan_intent(config, plan, cid: str) -> Intent:
         format(decimal(config.lot) * plan.requested_lots, "f"),
         plan.book.ask if plan.side == 1 else plan.book.bid,
     )
+
+
+def fact_key(item):
+    if isinstance(item, CapitalFlow):
+        return "transfer:" + item.tid
+    return ("trade:" if isinstance(item, Fill) else "funding:") + item.symbol + ":" + item.tid
 
 
 def project(events):
@@ -219,6 +226,7 @@ def session_status(dsn):
             feesMinor=details.get("fees_minor"),
             realizedMinor=details.get("realized_minor"),
             fundingMinor=details.get("funding_minor"),
+            capitalFlowMinor=details.get("capital_minor"),
         )
 
 
@@ -337,7 +345,7 @@ class Session:
 
     def _fact(self, db, item, confirmed):
         trade = isinstance(item, Fill)
-        key = ("trade:" if trade else "funding:") + item.symbol + ":" + item.tid
+        key = fact_key(item)
         row = db.execute(
             "SELECT body,confirmed FROM ordivon_capital.usdm_facts WHERE scope=%s AND identity=%s FOR UPDATE",
             (self.scope, key),
@@ -389,16 +397,16 @@ class Session:
             "SELECT identity,body,confirmed FROM ordivon_capital.usdm_facts WHERE scope=%s",
             (self.scope,),
         ).fetchall()
-        events = [
-            (Fill if k.startswith("trade:") else Funding)(**body)
-            for k, body, confirmed in facts
-            if confirmed
-        ]
+        events = []
+        capital = []
+        classes = {"trade": Fill, "funding": Funding, "transfer": CapitalFlow}
         for k, body, confirmed in facts:
-            expected = (
-                ("trade:" if "oid" in body else "funding:") + body["symbol"] + ":" + body["tid"]
-            )
-            require(k == expected, "invalid event key")
+            kind = classes.get(k.partition(":")[0])
+            require(kind is not None, "invalid event key")
+            item = kind(**body)
+            require(fact_key(item) == k and (confirmed or kind is Fill), "invalid event key")
+            if confirmed:
+                (capital if kind is CapitalFlow else events).append(item)
         by_order = {}
         for event in events:
             if isinstance(event, Fill):
@@ -433,6 +441,8 @@ class Session:
                 )
 
         expect("opening", seed)
+        for flow in capital:
+            expect(fact_key(flow), minor(flow.amount))
         for item in events:
             if isinstance(item, Fill):
                 key = "trade:" + item.symbol + ":" + item.tid
@@ -452,7 +462,14 @@ class Session:
                 "unmatched account trades",
             )
         pos, view = project(events)
-        cash = seed + view["funding_minor"] + view["realized_minor"] - view["fees_minor"]
+        view["capital_minor"] = sum(minor(f.amount) for f in capital)
+        cash = (
+            seed
+            + view["capital_minor"]
+            + view["funding_minor"]
+            + view["realized_minor"]
+            - view["fees_minor"]
+        )
         w, c = (self.ledger._account_in_transaction(db, k) for k in (self.wallet, self.contra))
         require(
             not any((w.credits_pending, w.debits_pending, c.credits_pending, c.debits_pending))
@@ -469,6 +486,15 @@ class Session:
         )
 
     def recover(self, *, idle_refresh=False):
+        try:
+            return self._refresh(idle_refresh)
+        except Exception:
+            # A failed observation must never leave a reusable READY in this process or PG.
+            if self.phase != "RECONCILE":
+                self._phase("RECONCILE")
+            raise
+
+    def _refresh(self, idle_refresh):
         # A quiet observer tick publishes only on atomic replacement.
         # Event receipt, dispatch, restart and the read-side age bound invalidate it.
         if not idle_refresh or self.phase != "READY":
@@ -488,6 +514,13 @@ class Session:
         # An inclusive overlap catches late funding. Never advance a disputed interval.
         start = max(origin, last - 3600000)
         rates = self.venue.funding(start, snap.ts)
+        # Bootstrap already captured the wallet at origin. Income endpoints are inclusive.
+        first = max(start, origin + 1)
+        flows = (
+            self.venue.capital_flows(first, snap.ts)
+            if first <= snap.ts and (self.live or hasattr(self.venue, "capital_flows"))
+            else []
+        )
         history = (
             self.venue.history(start, snap.ts)
             if self.live or hasattr(self.venue, "history")
@@ -527,6 +560,12 @@ class Session:
                     "UPDATE ordivon_capital.usdm_orders SET status=%s,oid=%s,executed=%s WHERE scope=%s AND cid=%s",
                     (report.status, report.oid, report.executed, self.scope, order.cid),
                 )
+            for flow in flows:
+                require(
+                    isinstance(flow, CapitalFlow) and first <= flow.ts <= snap.ts,
+                    "foreign capital window",
+                )
+                self._fact(db, flow, True)
             for rate in rates:
                 require(origin <= rate.ts <= snap.ts, "foreign funding window")
                 self._fact(db, rate, True)
@@ -555,7 +594,14 @@ class Session:
             watermark = last if reasons else snap.ts
             details = {
                 k: view[k]
-                for k in ("positions", "fills", "fees_minor", "realized_minor", "funding_minor")
+                for k in (
+                    "positions",
+                    "fills",
+                    "fees_minor",
+                    "realized_minor",
+                    "funding_minor",
+                    "capital_minor",
+                )
             }
             details["reasons"] = reasons
             if self.live and phase == "READY":

@@ -95,16 +95,29 @@ class WireTest(unittest.TestCase):
                     else []
                 )
             elif route == "/fapi/v1/income":
-                payload = [
-                    dict(
-                        symbol=order.symbol,
-                        tranId=112,
-                        time=160,
-                        asset="USDT",
-                        income="0.002",
-                        incomeType="FUNDING_FEE",
-                    )
-                ]
+                payload = (
+                    [
+                        dict(
+                            symbol="",
+                            tranId=112,
+                            time=160,
+                            asset="USDT",
+                            income="12",
+                            incomeType="TRANSFER",
+                        )
+                    ]
+                    if params["incomeType"] == ["TRANSFER"]
+                    else [
+                        dict(
+                            symbol=order.symbol,
+                            tranId=112,
+                            time=160,
+                            asset="USDT",
+                            income="0.002",
+                            incomeType="FUNDING_FEE",
+                        )
+                    ]
+                )
             elif route == "/fapi/v1/premiumIndex":
                 payload = dict(symbol=order.symbol, markPrice="100.00", time=200)
             elif route == "/fapi/v1/exchangeInfo":
@@ -193,6 +206,7 @@ class WireTest(unittest.TestCase):
             self.assertEqual(report.status, "CANCELED")
             self.assertEqual(report.validate(order), g.history(100, 200))
             self.assertEqual(g.funding(100, 200)[0].amount, "0.002")
+            self.assertEqual(g.capital_flows(100, 200)[0].amount, "12")
 
 
 if __name__ == "__main__":

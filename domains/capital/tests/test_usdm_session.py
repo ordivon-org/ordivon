@@ -487,3 +487,61 @@ def test_only_realized_net_can_expand_across_symbols_after_partial_close_and_res
             s.submit(Intent("SPYUSDT", "excess", "BUY", "LONG", "1", "100.21032001"))
         s.submit(Intent("SPYUSDT", "reinvest", "BUY", "LONG", "1", "100.21032"))
         assert v.sent == ["go-1", "exit-1", "finish", "reinvest"]
+
+
+@pg
+def test_verified_wallet_flows_are_once_only_and_never_profit():
+    from ordivon_capital.trading.usdm_protocol import CapitalFlow
+
+    v = Paper()
+    key = uuid4().hex
+    deposit = CapitalFlow("900", START + 1, "50")
+    withdrawal = CapitalFlow("901", START + 2, "-20")
+    events = []
+    v.capital_flows = lambda start, end: [f for f in events if start <= f.ts <= end]
+    with Session(DSN, key, v) as s:
+        s.recover()
+        v.now += 1
+        v.cash = "150"
+        assert s.recover()["reasons"] == ["WALLET_DRIFT"]
+        events.extend([deposit, deposit])
+        view = s.recover()
+        assert view["phase"] == "READY" and view["capital_minor"] == 5000000000
+        assert view["wallet_minor"] == 15000000000 and view["reinvestable_minor"] == 0
+        assert view["fills"] == view["funding_minor"] == view["fees_minor"] == 0
+        with pytest.raises(ValueError, match="gross exposure"):
+            s.submit(Intent(Q, "too-big", "BUY", "LONG", "0.20", "600"))
+        events.append(withdrawal)
+        v.now += 1
+        v.cash = "130"
+        after = s.recover()
+        assert after["capital_minor"] == 3000000000 and after["reinvestable_minor"] == 0
+        assert after["phase"] == "READY"
+    with Session(DSN, key, v) as s:
+        assert s.recover() == after
+        events.append(CapitalFlow("900", START + 1, "51"))
+        with pytest.raises(ValueError, match="conflicting"):
+            s.recover(idle_refresh=True)
+        assert s.phase == "RECONCILE"
+        with pytest.raises(ValueError, match="reconciliation"):
+            s.submit(opening)
+        events.pop()
+        assert s.recover() == after
+        assert not v.sent
+
+
+@pg
+def test_failed_idle_read_invalidates_prior_ready_checkpoint():
+    v = Paper()
+    with Session(DSN, uuid4().hex, v) as s:
+        assert s.recover()["phase"] == "READY"
+
+        def timeout():
+            raise TimeoutError()
+
+        v.snapshot = timeout
+        with pytest.raises(TimeoutError):
+            s.recover(idle_refresh=True)
+        with pytest.raises(ValueError, match="reconciliation"):
+            s.submit(opening)
+        assert not v.sent

@@ -235,6 +235,8 @@ class Explanation(Diagnostic):
     unknownOrders: int | None
     pendingFills: int | None
     confirmedFills: int | None
+    capitalFlowMinor: int | None
+    walletChangeMinor: int | None
     ledgerDeltaMinor: int | None
     order: Receipt | None
     nextRead: str
@@ -430,7 +432,7 @@ def register(server, recovery, reachability):
     def finance_explain_reconciliation(
         client_order_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_:-]{1,36}$")] | None = None,
     ) -> Explanation:
-        """Inspect PG. Session delta includes funding, per-order delta is confirmed realized minus fees in 1e-8 USDT."""
+        """Inspect PG. Ledger delta excludes transfers. Wallet change includes them. Amounts in 1e-8 USDT."""
         view = recovery()
         order = Receipt(**worker("receipt", cid=client_order_id)) if client_order_id else None
         parts = [view.realizedMinor, view.fundingMinor, view.feesMinor]
@@ -444,6 +446,7 @@ def register(server, recovery, reachability):
                 action = "CHECK_ORDER"
             elif view.phase != "READY":
                 action = "VERIFY_SNAPSHOT_AND_HISTORY"
+        net = None if None in parts else parts[0] + parts[1] - parts[2]
         return Explanation(
             phase=view.phase,
             lastVerifiedCursor=view.cursorMs,
@@ -451,7 +454,11 @@ def register(server, recovery, reachability):
             unknownOrders=view.unknownOrders,
             pendingFills=view.pendingFills,
             confirmedFills=view.confirmedFills,
-            ledgerDeltaMinor=None if None in parts else parts[0] + parts[1] - parts[2],
+            capitalFlowMinor=view.capitalFlowMinor,
+            walletChangeMinor=net + view.capitalFlowMinor
+            if net is not None and view.capitalFlowMinor is not None
+            else None,
+            ledgerDeltaMinor=net,
             order=order,
             nextRead=order.nextRead if order and order.nextRead != "CHECK_SESSION" else action,
         )
