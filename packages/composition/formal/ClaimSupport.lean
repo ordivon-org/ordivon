@@ -76,4 +76,52 @@ theorem sharedSupport (a b c : Prop) :
     · exact combine (cp hc) (cq hc)
     · exact combine (ap ha) (bq hb)
 
+section Readback
+variable {R S A : Type}
+variable (demanded : R → A → Option Bool)
+variable (bound readOnly live : R × S → Prop)
+variable (observed : R × S → A → Option Bool)
+variable (r : R) (s : S) (a : A) (p : Bool)
+
+-- Only explicit signed facts enter this cut. No cross-role rules.
+def ReadSupport : Prop :=
+  Derives
+    (fun id (q : A × Bool) =>
+      id = (r, s) ∧ bound id ∧ readOnly id ∧
+      demanded r q.1 = some q.2 ∧ observed id q.1 = some q.2)
+    (fun _ _ => False) live (a, p)
+
+theorem readSupport_iff :
+    ReadSupport demanded bound readOnly live observed r s a p ↔
+      live (r, s) ∧ bound (r, s) ∧ readOnly (r, s) ∧
+        demanded r a = some p ∧ observed (r, s) a = some p := by
+  constructor
+  · intro h
+    unfold ReadSupport at h
+    cases h with
+    | fact id _ active src =>
+      obtain ⟨rfl, rest⟩ := src
+      exact ⟨active, rest⟩
+    | step _ _ impossible _ _ => exact False.elim impossible
+  · rintro ⟨active, rest⟩
+    exact Derives.fact (r, s) (a, p) active ⟨rfl, rest⟩
+
+theorem readSupport_isolated
+    (live' : R × S → Prop) (observed' : R × S → A → Option Bool)
+    (hl : live (r, s) ↔ live' (r, s))
+    (ho : observed (r, s) a = observed' (r, s) a) :
+    ReadSupport demanded bound readOnly live observed r s a p ↔
+      ReadSupport demanded bound readOnly live' observed' r s a p := by
+  rw [readSupport_iff, readSupport_iff, hl, ho]
+
+theorem readSupport_rejects_undeclared (mismatch : demanded r a ≠ some p) :
+    ¬ ReadSupport demanded bound readOnly live observed r s a p := by
+  simp [readSupport_iff, mismatch]
+
+theorem readSupport_revoked :
+    ¬ ReadSupport demanded bound readOnly (fun id => live id ∧ id.2 ≠ s) observed r s a p := by
+  simp [readSupport_iff]
+
+end Readback
+
 end ClaimSupport
