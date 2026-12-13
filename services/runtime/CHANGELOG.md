@@ -16,6 +16,9 @@ All user-visible changes to Ordivon Runtime are recorded here. The repository fo
 
 ## Unreleased
 
+- Runtime 0.3.1: Install the root and Runtime tools for Linux packaging without combining unrelated owners' Rust component requests. Retain release provenance and the no-cache policy.
+- This release keeps the canonical Linux artifact set. It is not the PostgreSQL-only server/runner pair and must not replace an installed PG service. No Tool, protocol, schema, or migration change; keep the previous receipted deployment for rollback.
+
 - Prepare Runtime 0.3.0 as an additive source candidate. PG scheduling readback now distinguishes `held_orphaned` and `reserved` from released capacity. Refresh pinned Tool catalogs and update clients with exhaustive scheduling enums before switching. No new Tool, protocol or database migration. Keep the previous receipted binary and its catalog together for rollback.
 - Stage the Windows PostgreSQL archive and its separate deployment manifest under the same protected release source. The manifest binds repository and Runtime revisions, owner tree and exact archive and builder-manifest hashes. Publication is not permission to change services or dispatch a ReleaseEffect.
 
