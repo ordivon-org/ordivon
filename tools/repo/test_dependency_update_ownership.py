@@ -120,6 +120,10 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
         entries = [item for item in config["updates"] if item["package-ecosystem"] == "uv"]
         self.assertEqual(len(entries), 1)
         native = entries[0]
+        # Omission restores GitHub's release-age delay. YAML false is not integer zero.
+        cooldown = native.get("cooldown", {})
+        self.assertEqual(cooldown, {"default-days": 0})
+        self.assertIs(type(cooldown["default-days"]), int)
         self.assertEqual(native["schedule"]["interval"], "weekly")
         self.assertEqual(native["groups"]["same-dependency"]["group-by"], "dependency-name")
 
