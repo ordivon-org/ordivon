@@ -143,3 +143,17 @@ def test_fresh_pg_reverse_gate_binds_operator_sid_and_attempt_artifact():
     assert "$descriptor.attemptId -cne $Observation.attemptId" in probe
     assert "$descriptor.artifactId -cne ($Observation.attemptId + '.stdout')" in probe
     assert "$replay.operationDigest -cne $result.operationDigest" in probe
+
+def test_paired_manual_cutover_and_interrupted_writer():
+    import os
+    import shutil
+    import subprocess
+
+    import pytest
+
+    shell = shutil.which("powershell.exe" if os.name == "nt" else "pwsh")
+    if not shell:
+        pytest.skip("PowerShell required for native PG pair tests")
+    for name in ("windows_pg_scm_config_binding.ps1", "windows_pg_pair_process.ps1"):
+        subprocess.run([shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+                        str(ROOT / "tests" / name)], check=True, cwd=ROOT, timeout=60)

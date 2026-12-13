@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 
@@ -104,3 +105,56 @@ Stage-OrdivonWindowsPgReleaseCandidate -PackageRoot $Package -CandidateRoot $Tar
     replay = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=30)
     assert replay.returncode == 0, replay.stderr
     assert json.loads(replay.stdout)["replayed"] is True
+
+
+    if case == "repo-vs-owner":
+        # Reuse the real producer on isolated bytes, not a made-up deployment
+        # manifest. These subjects have no signature or dispatch authority.
+        producer = HELPER.parents[2] / "scripts/prepare_windows_pg_release.py"
+        publish = runpy.run_path(str(producer))["publish_release_archive"]
+        release = tmp_path / "release"
+        _, archive = publish(release, selected, {k: package / k for k in FILES}, records,
+                             raw, owner_commit=owner, owner_tree=tree)
+        descriptor = release / "candidate-manifest.json"
+        descriptor_bytes = descriptor.read_bytes()
+        receipt = tmp_path / "receipt.json"
+        receipt.write_text(result.stdout, encoding="utf-8")
+        probe.write_text("""
+param($Helper,$Receipt,$Descriptor,$Digest,$Archive,$Builder)
+$ErrorActionPreference='Stop'
+. $Helper
+$binding = (Get-Content -LiteralPath $Receipt -Raw | ConvertFrom-Json).sourceBinding
+$inputArgs = @{ StagedSourceBinding=$binding; DescriptorPath=$Descriptor
+                ExpectedDescriptorSha256=$Digest; ObservedArchiveSha256=$Archive }
+$ok = Get-OrdivonWindowsPgDeploymentBinding @inputArgs
+function Reject($arguments) {
+    try { $null = Get-OrdivonWindowsPgDeploymentBinding @arguments } catch { return }
+    throw 'Unexpected descriptor acceptance'
+}
+$bad = @{} + $inputArgs; $bad.ExpectedDescriptorSha256=$binding.builderManifestSha256; Reject $bad
+$bad = @{} + $inputArgs; $bad.ObservedArchiveSha256=('a'*64); Reject $bad
+$bad = @{} + $inputArgs; $bad.DescriptorPath=$Builder; $bad.ExpectedDescriptorSha256=$binding.builderManifestSha256; Reject $bad
+$binding.ownerCommit=$binding.repositoryCommit; Reject $inputArgs
+$binding.ownerCommit=$ok.commit; $binding.dispatchAuthorized=$true; Reject $inputArgs
+$binding.dispatchAuthorized=$false; $binding.ownerCommit=@($ok.commit); Reject $inputArgs
+$ok | ConvertTo-Json -Depth 6 -Compress
+""", encoding="utf-8")
+        before = set(tmp_path.rglob("*"))
+        digest = hashlib.sha256(descriptor_bytes).hexdigest()
+        checked = subprocess.run(
+            [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(probe),
+             str(HELPER), str(receipt), str(descriptor), digest, archive, str(package / "manifest.json")],
+            env=env, text=True, capture_output=True, timeout=30,
+        )
+        assert checked.returncode == 0, checked.stderr
+        witness = json.loads(checked.stdout)
+        assert witness["commit"] == owner
+        assert witness["candidateManifestDigest"] == "sha256:" + digest
+        assert witness["candidateManifestRelativePath"] == (
+            f"target/ordivon-release-candidates/{owner}/release/ordivon-deployment-manifest.json"
+        )
+        assert witness["deploymentManifestJson"].encode() == descriptor_bytes
+        assert witness["observedArchiveSha256"] == archive
+        assert witness["dispatchAuthorized"] is witness["published"] is False
+        assert set(tmp_path.rglob("*")) == before
+        assert descriptor.read_bytes() == descriptor_bytes

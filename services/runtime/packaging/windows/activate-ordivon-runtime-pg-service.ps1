@@ -47,6 +47,7 @@ param(
     [long]$ExpectedWriterStartTimeUtcTicks=0,
     [string]$PackageRoot='',
     [string]$ReceiptDirectory='',
+    [hashtable]$BrokerPlan=$null,
     [switch]$IngressQuiesced,
     [switch]$OriginalConsumerQualified,
     [switch]$OriginalWriterDrained,
@@ -56,6 +57,7 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'windows-pg-release-provenance.ps1')
 $releaseProvenance=$null
+if ($null -ne $BrokerPlan -and $Direction -ne 'UpdatePg') { throw 'BrokerPlan applies only to same-identity UpdatePg.' }
 if ($LegacyService -notmatch '^[A-Za-z0-9_.-]+$' -or
     $PgService -notmatch '^[A-Za-z0-9_.-]+$' -or
     ($Direction -ne 'UpdatePg' -and $LegacyService -ieq $PgService) -or
@@ -224,19 +226,25 @@ function Read-CommittedEnvironment([string]$Path,[string]$ExpectedDigest) {
     $utf8=[Text.UTF8Encoding]::new($false,$true)
     $utf8.GetString($bytes,0,$count)
 }
-function Assert-SamePgConfiguration {
+function Assert-SamePgConfiguration([hashtable]$Pair=$null) {
     $old=Read-CommittedEnvironment $PreviousPgEnvironment $ExpectedPreviousEnvironmentSha256
     $next=Read-CommittedEnvironment $PgEnvironment $ExpectedEnvironmentSha256
     $runnerMatches=[regex]::Matches($old,'(?m)^ORDIVON_PG_RUNNER=([^\r\n]+)')
     if ($runnerMatches.Count -ne 1 -or $runnerMatches[0].Groups[1].Value -cne $PreviousPgLauncher) {
         throw 'Prior PG environment does not bind the exact prior Launcher.'
     }
-    if ($old -match '(?m)^\s*ORDIVON_WINDOWS_PRIVILEGED_BROKER_(PATH|PIPE)\s*=') {
-        throw 'Configured Broker requires a coordinated Broker service update.'
-    }
     $match=$runnerMatches[0]
     $expected=$old.Substring(0,$match.Index)+'ORDIVON_PG_RUNNER='+$PgLauncher+$old.Substring($match.Index+$match.Length)
-    if ($next -cne $expected) { throw 'PG update changes configuration beyond the exact Launcher binding.' }
+    if ($old -match '(?m)^\s*ORDIVON_WINDOWS_PRIVILEGED_BROKER_(PATH|PIPE)\s*=' -or $null -ne $Pair) {
+        if ($null -eq $Pair) { throw 'Configured Broker requires a coordinated Broker service update.' }
+        $path=[regex]::Matches($expected,'(?m)^ORDIVON_WINDOWS_PRIVILEGED_BROKER_PATH=([^\r\n]+)')
+        $pipe=[regex]::Matches($expected,'(?m)^ORDIVON_WINDOWS_PRIVILEGED_BROKER_PIPE=([^\r\n]+)')
+        if ($path.Count -ne 1 -or $pipe.Count -ne 1 -or $path[0].Groups[1].Value -cne $Pair.previousBinary -or
+            $pipe[0].Groups[1].Value -cne $Pair.pipe) {throw 'Prior PG Broker path or pipe differs.'}
+        $binding=$path[0].Groups[1]
+        $expected=$expected.Substring(0,$binding.Index)+(Join-Path $PackageRoot 'ordivon-windows-privileged-broker.exe')+$expected.Substring($binding.Index+$binding.Length)
+    }
+    if ($next -cne $expected) { throw 'PG update changes configuration beyond exact executable bindings.' }
 }
 function Assert-LivePgImage($State,[string]$Binary,[string]$Digest,[long]$StartTicks) {
     if ($State.state -ne 'Running' -or $State.pid -eq 0) { throw 'PG service is not running.' }
@@ -260,15 +268,211 @@ function Write-PgPhysicalReceipt([string]$Name,$Value) {
     try { $file.Write($bytes,0,$bytes.Length);$file.Flush($true) }
     finally { $file.Dispose() }
 }
-function Set-PgImageOnly([string]$Image) {
+function Set-PgImageOnly([string]$Image,[string]$Name=$PgService,[string]$Account=$PgAccount) {
     # Win32_Service.Change with only PathName preserves every other SCM
     # configuration field, including the virtual service account.
-    $service=Get-CimInstance Win32_Service -Filter "Name='$PgService'"
+    $service=Get-CimInstance Win32_Service -Filter "Name='$Name'"
     $result=Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{PathName=$Image}
     if ($result.ReturnValue -ne 0) { throw 'SCM ImagePath update failed.' }
-    $state=Get-ExactService $PgService
-    Assert-Identity $state $Image $PgAccount
+    $state=Get-ExactService $Name
+    Assert-Identity $state $Image $Account
     Assert-StoppedDisabled $state
+}
+function Get-PgBrokerCommand([hashtable]$Plan) {
+    $line=[string]$Plan.previousImage
+    $first=[regex]::Match($line,'^(?:"([^"]+)"|([^\s"]+))(?= )')
+    $pin=[regex]::Match($line,' --launcher-path (?:"([^"]+)"|([^\s"]+)) --launcher-sha256 ([0-9a-f]{64})(?= --allowed-client-sid )')
+    if (-not $first.Success -or -not $pin.Success -or
+        ($first.Groups[1].Value+$first.Groups[2].Value) -cne $Plan.previousBinary -or
+        ($pin.Groups[1].Value+$pin.Groups[2].Value) -cne $PreviousPgLauncher -or
+        $pin.Groups[3].Value -ine $ExpectedPreviousLauncherSha256 -or
+        [regex]::Matches($line,' --launcher-(?:path|sha256) ').Count -ne 2 -or
+        $line -cnotmatch ' --service ' -or
+        $line -cnotmatch (' --service-name '+[regex]::Escape($Plan.service)+' ') -or
+        $line -cnotmatch (' --pipe-name '+[regex]::Escape($Plan.pipe)+' ') -or
+        $line -match ' --(client|console-server)( |$)') { throw 'Broker command does not bind the previous Launcher and pipe.' }
+    # Preserve every other argument, including the SID, bundle root and policy.
+    $binding=' --launcher-path "'+$PgLauncher+'" --launcher-sha256 '+$ExpectedLauncherSha256.ToLowerInvariant()
+    $binary=Join-Path $PackageRoot 'ordivon-windows-privileged-broker.exe'
+    return '"'+$binary+'"'+$line.Substring($first.Length,$pin.Index-$first.Length)+$binding+$line.Substring($pin.Index+$pin.Length)
+}
+function Assert-PgPairFiles {
+    Assert-Commitments
+    Assert-SamePgConfiguration $BrokerPlan
+    Assert-Commitment $PreviousPgLauncher $ExpectedPreviousLauncherSha256
+    Assert-Commitment $BrokerPlan.previousBinary $BrokerPlan.previousSha256
+    $binary=Join-Path $PackageRoot 'ordivon-windows-privileged-broker.exe'
+    Assert-Commitment $binary $BrokerPlan.sha256
+    $verified=Get-OrdivonWindowsPgReleaseProvenance -PackageRoot $PackageRoot -ManifestPath $PgReleaseManifest -ExpectedSourceCommit $ExpectedSourceCommit -RuntimePath $PgBinary -LauncherPath $PgLauncher -ExpectedRuntimeSha256 $ExpectedPgSha256 -ExpectedLauncherSha256 $ExpectedLauncherSha256 -ExpectedManifestSha256 $ExpectedReleaseManifestSha256
+    $source=$BrokerPlan.stagedSourceBinding
+    $binding=Get-OrdivonWindowsPgDeploymentBinding -DescriptorPath $BrokerPlan.descriptorPath -ExpectedDescriptorSha256 $BrokerPlan.descriptorSha256 -ObservedArchiveSha256 $BrokerPlan.archiveSha256 -StagedSourceBinding $source
+    if ($binding.commit -cne $BrokerPlan.ownerCommit -or $binding.candidateManifestDigest -cne $BrokerPlan.candidateManifestDigest -or
+        $source.repositoryCommit -cne $verified.sourceCommitClaim -or $source.runtimeTree -cne $verified.runtimeTree -or
+        $source.builderManifestSha256 -cne $verified.manifestSha256 -or -not $verified.completePackageVerified) {
+        throw 'PG pair candidate and independently staged package differ.'
+    }
+}
+function New-PgServicePair($Prior) {
+    $p=$BrokerPlan
+    if ($p.service -cnotmatch '^[A-Za-z0-9_.-]{1,96}$' -or $p.databaseService -cnotmatch '^[A-Za-z0-9_.-]{1,96}$' -or
+        $p.pipe -cnotmatch '^[A-Za-z0-9_.-]{1,128}$' -or $p.service -ieq $PgService -or
+        $p.databaseService -in @($p.service,$PgService) -or $p.previousPid -le 0 -or
+        $p.previousPid -eq $Prior.pid -or $p.previousStartUtcTicks -le 0 -or $PgAccount -ine ("NT SERVICE\"+$PgService) -or
+        $LegacyStartMode -ne 'Automatic') { throw 'Invalid PG service pair identity.' }
+    $deps=@((Get-Service -Name $PgService).ServicesDependedOn | ForEach-Object {$_.Name})
+    $clients=@((Get-Service -Name $p.service).DependentServices | ForEach-Object {$_.Name})
+    if ($deps.Count -ne 2 -or $p.service -notin $deps -or $p.databaseService -notin $deps -or
+        $clients.Count -ne 1 -or $clients[0] -ine $PgService) { throw 'PG service pair dependencies differ.' }
+    $database=Get-PgPairRecord (Get-ExactService $p.databaseService)
+    $binary=Join-Path $PackageRoot 'ordivon-windows-privileged-broker.exe'
+    Assert-PgPairFiles
+    if ($p.previousBinary -ieq $binary -or
+        (Get-Acl -LiteralPath $binary).Sddl -cne (Get-Acl -LiteralPath $p.previousBinary).Sddl) {
+        throw 'PG Broker requires disjoint immutable bytes with preserved ACL.'
+    }
+    $pair=@{
+        runtime=@{name=$PgService;account=$PgAccount;old=$LegacyImagePath;next=$PgImagePath;mode=$LegacyStartMode
+            oldPid=$ExpectedWriterPid;oldTicks=$ExpectedWriterStartTimeUtcTicks;previousBinary=$LegacyBinary
+            previousSha256=$ExpectedLegacySha256;binary=$PgBinary;sha256=$ExpectedPgSha256}
+        broker=@{name=$p.service;account='LocalSystem';old=$p.previousImage;next=(Get-PgBrokerCommand $p);mode='Automatic'
+            oldPid=$p.previousPid;oldTicks=$p.previousStartUtcTicks;previousBinary=$p.previousBinary
+            previousSha256=$p.previousSha256;binary=$binary;sha256=$p.sha256}
+        database=@{name=$database.service;pid=$database.pid;ticks=$database.startUtcTicks}
+        sourceCommit=$ExpectedSourceCommit;manifestSha256=$ExpectedReleaseManifestSha256
+        candidateManifestDigest=$p.candidateManifestDigest;ownerCommit=$p.ownerCommit
+    }
+    Assert-PgPairProcess $pair.broker
+    return $pair
+}
+function Assert-PgOperatorIndependent($Pair) {
+    # Negative guard only, not proof of release admission. A Runtime Job may
+    # not stop its own execution chain even with an elevated payload token.
+    $id=$PID
+    for($n=0;$n -lt 64;$n++) {
+        $process=Get-CimInstance Win32_Process -Filter ('ProcessId='+[uint32]$id) -Property Name,ProcessId,ParentProcessId
+        if ($null -eq $process -or $process.ProcessId -ne $id) { throw 'Unable to bind independent operator ancestry.' }
+        if ($id -in @($Pair.runtime.oldPid,$Pair.broker.oldPid) -or $process.Name -match '^ordivon-(runtime(-pg)?|windows-.*(launcher|broker))\.exe$') {
+            throw 'PG pair update requires a separate operator session.'
+        }
+        if ($id -eq 4 -or $process.ParentProcessId -eq 0) {return}
+        $id=$process.ParentProcessId
+    }
+    throw 'Unable to bind independent operator ancestry.'
+}
+function Start-PgManual([string]$Name) {
+    Set-Mode $Name 'Manual'
+    Start-Service -Name $Name -ErrorAction Stop
+    (Get-Service -Name $Name).WaitForStatus('Running',[TimeSpan]::FromSeconds($TimeoutSeconds))
+}
+function Get-PgPairRecord($State) {
+    if ($State.state -ne 'Running' -or $State.pid -le 0) { throw 'PG pair process not running.' }
+    $birth=(Get-Process -Id $State.pid -ErrorAction Stop).StartTime.ToUniversalTime().Ticks
+    [ordered]@{service=$State.name;pid=$State.pid;startUtcTicks=$birth}
+}
+function Assert-PgPairProcess($Member,[switch]$New) {
+    $state=Get-ExactService $Member.name
+    if ($New) {
+        Assert-Identity $state $Member.next $Member.account
+        if ($state.mode -ne 'Manual') { throw 'Unqualified PG pair must remain Manual.' }
+        Assert-LivePgImage $state $Member.binary $Member.sha256 0
+    } else {
+        Assert-Identity $state $Member.old $Member.account
+        if ($state.mode -ne $Member.mode -or $state.pid -ne $Member.oldPid) { throw 'PG pair preimage changed.' }
+        Assert-LivePgImage $state $Member.previousBinary $Member.previousSha256 $Member.oldTicks
+    }
+}
+# Execute only the fenced prefix of windows_pair::PATH. The independent PG
+# owner retains its claim; neither Auto promotion nor admission occurs here.
+function Invoke-FencedPgPair($Pair) {
+    $runtime=$Pair.runtime; $broker=$Pair.broker
+    function Assert-Database {
+        $db=Get-PgPairRecord (Get-ExactService $Pair.database.name)
+        if ($db.pid -ne $Pair.database.pid -or $db.startUtcTicks -ne $Pair.database.ticks) {
+            throw 'PostgreSQL service generation changed.'
+        }
+    }
+    Assert-Database
+    Assert-PgPairProcess $runtime; Assert-PgPairProcess $broker
+    $writerIssued=$false
+    try {
+        foreach ($member in @($runtime,$broker)) {
+            Assert-PgPairProcess $member
+            $null=Stop-Disabled $member.name $member.oldPid
+        }
+        Assert-Database; Assert-PgPairFiles
+        foreach ($member in @($runtime,$broker)) {
+            $state=Get-ExactService $member.name
+            Assert-StoppedDisabled $state
+            Assert-Identity $state $member.old $member.account
+            Set-PgImageOnly $member.next $member.name $member.account
+        }
+        Assert-PgPairFiles
+        foreach ($member in @($runtime,$broker)) {
+            $bound=Get-ExactService $member.name
+            Assert-StoppedDisabled $bound
+            Assert-Identity $bound $member.next $member.account
+        }
+        Start-PgManual $broker.name
+        Assert-PgPairProcess $broker -New
+        $observedBroker=Get-PgPairRecord (Get-ExactService $broker.name)
+        Assert-Database
+        $pending=Get-ExactService $runtime.name
+        Assert-Identity $pending $runtime.next $runtime.account
+        Assert-StoppedDisabled $pending
+        $writerIssued=$true
+        Start-PgManual $runtime.name
+        Assert-PgPairProcess $runtime -New; Assert-PgPairProcess $broker -New
+        $again=Get-PgPairRecord (Get-ExactService $broker.name)
+        if ($again.pid -ne $observedBroker.pid -or $again.startUtcTicks -ne $observedBroker.startUtcTicks) {
+            throw 'Broker restarted during Runtime startup.'
+        }
+        $observedRuntime=Get-PgPairRecord (Get-ExactService $runtime.name)
+        Assert-PgPairFiles; Assert-Database
+        foreach ($observed in @($observedRuntime,$observedBroker)) {
+            $current=Get-PgPairRecord (Get-ExactService $observed.service)
+            if ($current.pid -ne $observed.pid -or $current.startUtcTicks -ne $observed.startUtcTicks) {
+                throw 'PG pair generation changed while re-verifying the package.'
+            }
+        }
+        $receipt=[ordered]@{schemaVersion=1;kind='ordivon.windows-pg-pair-manual'
+            runtime=$observedRuntime;broker=$observedBroker
+            database=$Pair.database;manifestSha256=$Pair.manifestSha256;sourceCommit=$Pair.sourceCommit
+            candidateManifestDigest=$Pair.candidateManifestDigest;ownerCommit=$Pair.ownerCommit
+            fullCutoverAccepted=$false;ingressReopened=$false}
+        Write-PgPhysicalReceipt 'scm-observed.json' $receipt
+        $receipt
+    } catch {
+        # A failed acknowledgement can hide a started Writer. Only an
+        # unissued Writer permits image repair. No automatic restart.
+        $restored=$false
+        try {
+            foreach ($member in @($runtime,$broker)) {
+                $state=Get-ExactService $member.name
+                if ($state.account -ine $member.account -or $state.image -cnotin @($member.old,$member.next)) {
+                    throw 'Unrecognized PG pair preimage; reconcile before changing either service.'
+                }
+                if ($state.pid -and $state.image -ceq $member.old) {
+                    if ($state.pid -ne $member.oldPid) { throw 'Old process generation changed.' }
+                    Assert-LivePgImage $state $member.previousBinary $member.previousSha256 $member.oldTicks
+                }
+                $null=Stop-Disabled $member.name $state.pid
+            }
+            if (-not $writerIssued) {
+                foreach ($member in @($broker,$runtime)) {
+                    $state=Get-ExactService $member.name
+                    Assert-StoppedDisabled $state
+                    if ($state.image -ceq $member.next) { Set-PgImageOnly $member.old $member.name $member.account }
+                    Assert-Identity (Get-ExactService $member.name) $member.old $member.account
+                }
+                $restored=$true
+            }
+        } finally {
+            Write-PgPhysicalReceipt 'scm-recovery-required.json' ([ordered]@{
+                schemaVersion=1;status='reconciliation_required';writerStartIssued=$writerIssued
+                priorImagesRestored=$restored;fullCutoverAccepted=$false;ingressReopened=$false})
+        }
+        throw 'PG pair update interrupted; reconcile original publication and saved preimage.'
+    }
 }
 function Invoke-SameIdentityPgUpdate {
     if ($selectedQualification -or $PgStartMode -ne 'Manual' -or $ExpectedWriterPid -eq 0 -or
@@ -284,7 +488,7 @@ function Invoke-SameIdentityPgUpdate {
         $PreviousPgEnvironment -ieq $PgEnvironment) { throw 'PG update requires distinct immutable candidate inputs.' }
     Assert-Commitments
     Assert-Commitment $PreviousPgLauncher $ExpectedPreviousLauncherSha256
-    Assert-SamePgConfiguration
+    Assert-SamePgConfiguration $BrokerPlan
     $oldImages=@(foreach($exe in @(('"{0}"' -f $LegacyBinary),$LegacyBinary)) {
         foreach($cfg in @(('"{0}"' -f $PreviousPgEnvironment),$PreviousPgEnvironment)) {
             if (($exe.StartsWith('"') -or $exe -notmatch '[\s"]') -and ($cfg.StartsWith('"') -or $cfg -notmatch '[\s"]')) {
@@ -309,13 +513,25 @@ function Invoke-SameIdentityPgUpdate {
         runtimeSha256=$ExpectedLegacySha256;launcherSha256=$ExpectedPreviousLauncherSha256;
         environmentSha256=$ExpectedPreviousEnvironmentSha256;candidateImage=$PgImagePath;
         candidateManifestSha256=$proof.manifestSha256;sourceCommitClaim=$proof.sourceCommitClaim}
+    $boundPair=$null
+    if ($null -ne $BrokerPlan) {
+        $boundPair=New-PgServicePair $prior
+        $preimage.pair=$boundPair
+    } elseif (@((Get-Service -Name $PgService).ServicesDependedOn | Where-Object { $_.Name -match 'Broker' }).Count) {
+        throw 'SCM dependency requires a coordinated Broker service update.'
+    }
     if (-not $Apply) { [ordered]@{preimage=$preimage;effect=$false;fullCutoverAccepted=$false}|ConvertTo-Json -Depth 8;return }
     $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'SCM transition requires the existing elevated operator.' }
     if (-not ($IngressQuiesced -and $OriginalConsumerQualified -and $OriginalWriterDrained)) {
         throw 'Operator must establish original consumer qualification, closed ingress, and writer drain before SCM transition.'
     }
+    if ($boundPair) { Assert-PgOperatorIndependent $boundPair }
     Write-PgPhysicalReceipt 'scm-preimage.json' $preimage
+    if ($boundPair) {
+        Invoke-FencedPgPair $boundPair | ConvertTo-Json -Depth 8
+        return
+    }
     # A second attempt cannot overwrite the preimage or replay the physical effect.
     $mutationStarted=$false
     try {
