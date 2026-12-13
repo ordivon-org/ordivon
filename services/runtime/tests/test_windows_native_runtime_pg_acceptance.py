@@ -1,32 +1,23 @@
+import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "windows-native-runtime-pg-acceptance.ps1"
 
 
-def test_windows_pg_harness_uses_mcp_metadata_and_never_prints_bearer_value():
-    text = SCRIPT.read_text(encoding="utf-8")
-    assert "'MCP-Protocol-Version' = $ProtocolVersion" in text
-    assert "'Mcp-Method' = $Method" in text
-    assert "$headers['Mcp-Name'] = $ToolName" in text
-    assert "Authorization = ('Bearer ' + $script:BearerToken)" in text
-    assert "Write-Output $script:BearerToken" not in text
-    assert "ConvertTo-Json $script:BearerToken" not in text
-
-
-def test_windows_pg_harness_suppresses_windows_powershell_progress_in_service_context():
-    text = SCRIPT.read_text(encoding="utf-8")
-    assert "$ProgressPreference = 'SilentlyContinue'" in text
-
-
-def test_windows_pg_harness_handles_optional_json_properties_under_strict_mode():
-    text = SCRIPT.read_text(encoding="utf-8")
-    assert "$message.PSObject.Properties['error']" in text
-    assert "$message.PSObject.Properties['result']" in text
-    assert "$result.PSObject.Properties['isError']" in text
-    assert "$result.PSObject.Properties['structuredContent']" in text
-    assert 'MCP tool $Name returned isError: $diagnostic' in text
-    assert "$message.error" not in text
+@pytest.fixture(scope="module")
+def powershell():
+    if os.name == "nt":
+        return "powershell.exe"
+    shell = shutil.which("pwsh")
+    if not shell:
+        pytest.skip("PowerShell required for Windows PG fixture tests")
+    return shell
 
 
 def test_windows_pg_fixture_is_materialized_by_real_service_identity():
@@ -76,16 +67,27 @@ def test_session1_cutover_requires_native_and_shell_cwd_exact_replay_and_artifac
     assert "$actual = Read-VerifiedCwdStdout $active 543" in fn
     assert "active-user target ran outside the bound Workspace" in fn
 
-def test_pg_session1_readback_native_effect_matrix():
-    import os
-    import subprocess
-    import pytest
 
-    if os.name != "nt":
-        pytest.skip("native Windows matrix runs in the Windows verification workflow")
-    script = ROOT / "tests" / "windows-pg-readback-matrix.ps1"
-    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
-                    str(script), "-EntryPath", str(SCRIPT)], check=True, timeout=60)
+def test_pg_session1_readback_with_fixture_scm_and_mcp(powershell):
+    matrix = ROOT / "tests" / "windows-pg-readback-matrix.ps1"
+    run = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-File", str(matrix), "-EntryPath", str(SCRIPT)],
+        capture_output=True, cwd=ROOT, timeout=60,
+    )
+    assert b"synthetic-not-a-credential" not in run.stdout + run.stderr
+    assert run.returncode == 0, run.stderr
+    # A no-op matrix also exits zero. Require actual receipts on both transports
+    # and refusals at the first call, before job or artifact access.
+    rows = {row["case"]: row for row in map(json.loads, run.stdout.splitlines())}
+    for name in ("candidate-read", "mcp-sse"):
+        assert rows[name]["accepted"] is True
+        assert rows[name]["calls"] == ["runtime.describe", "job.get", "artifact.read"]
+    for name in (
+        "mcp-id", "mcp-error", "mcp-no-result", "mcp-null-result",
+        "mcp-tool-error", "mcp-no-content", "mcp-null-content",
+    ):
+        assert rows[name]["accepted"] is False
+        assert rows[name]["calls"] == ["runtime.describe"]
 
 
 def test_fresh_pg_uses_prepared_source_not_fixture_recreation_and_releases_only_on_acceptance():
@@ -144,16 +146,10 @@ def test_fresh_pg_reverse_gate_binds_operator_sid_and_attempt_artifact():
     assert "$descriptor.artifactId -cne ($Observation.attemptId + '.stdout')" in probe
     assert "$replay.operationDigest -cne $result.operationDigest" in probe
 
-def test_paired_manual_cutover_and_interrupted_writer():
-    import os
-    import shutil
-    import subprocess
 
-    import pytest
-
-    shell = shutil.which("powershell.exe" if os.name == "nt" else "pwsh")
-    if not shell:
-        pytest.skip("PowerShell required for native PG pair tests")
+def test_paired_manual_cutover_and_interrupted_writer(powershell):
     for name in ("windows_pg_scm_config_binding.ps1", "windows_pg_pair_process.ps1"):
-        subprocess.run([shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
-                        str(ROOT / "tests" / name)], check=True, cwd=ROOT, timeout=60)
+        subprocess.run(
+            [powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(ROOT / "tests" / name)],
+            check=True, cwd=ROOT, timeout=60,
+        )

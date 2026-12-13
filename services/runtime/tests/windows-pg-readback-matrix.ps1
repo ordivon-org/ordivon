@@ -1,5 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$EntryPath)
 $ErrorActionPreference='Stop'
+$ProgressPreference='Continue' # The service entry must suppress progress itself.
 $entry=(Resolve-Path -LiteralPath $EntryPath).ProviderPath
 $token=[IO.Path]::GetTempFileName()
 $pkg=$token+'.staged'
@@ -33,6 +34,12 @@ try {
   param([switch]$UseBasicParsing,$Method,$Uri,$Headers,$ContentType,$Body,$TimeoutSec,$MaximumRedirection)
   $x=$Body|ConvertFrom-Json;$n=$x.params.name;$global:observed+=$n
   if ($MaximumRedirection -ne 0 -or [string]$Uri -cne 'http://127.0.0.1:19222/mcp' -or $Method -cne 'Post' -or $x.method -cne 'tools/call' -or $Headers.Authorization -cne 'Bearer synthetic-not-a-credential') {throw 'WRONG TRANSPORT'}
+  $meta=$x.params._meta
+  if ($ProgressPreference -ne 'SilentlyContinue' -or $ContentType -cne 'application/json' -or
+      $Headers['MCP-Protocol-Version'] -cne '2026-07-28' -or $Headers['Mcp-Method'] -cne $x.method -or
+      $Headers['Mcp-Name'] -cne $n -or $meta.'io.modelcontextprotocol/protocolVersion' -cne '2026-07-28'){
+   throw 'WRONG MCP METADATA OR SERVICE PROGRESS'
+  }
   switch -exact ($n){
    'runtime.describe'{
     $ld=if($global:arm -eq 'pair-old-provider'){'e'*64}else{$fixturePair.LauncherSha256}
@@ -43,7 +50,23 @@ try {
    'artifact.read'{if ($x.params.arguments.jobId -cne $jb -or $x.params.arguments.artifactId -cne "$at.stdout"){throw 'wrong artifact'};$v=@{jobId=$jb;artifactId="$at.stdout";eof=$true;offset=0;nextOffset=$b.Length;content=$artifactBody;digest=$dig}}
    default{throw "ILLEGAL EFFECT $n"}
   }
-  return @{Headers=@{'Content-Type'='application/json'};Content=(@{id=$x.id;result=@{structuredContent=$v}}|ConvertTo-Json -Depth 15 -Compress)}
+  $msg=@{id=$x.id;result=@{structuredContent=$v}}
+  # A valid payload beside an error must never authorize the next read.
+  switch -exact ($global:arm) {
+   'mcp-id'           {$msg.id++}
+   'mcp-error'        {$msg.error=@{code=-32602;message='bad-fixture-request'}}
+   'mcp-no-result'    {$msg.Remove('result')}
+   'mcp-null-result'  {$msg.result=$null}
+   'mcp-tool-error'   {$msg.result.isError=$true;$msg.result.content=@(@{type='text';text='fixture-refusal'})}
+   'mcp-no-content'   {$msg.result.Remove('structuredContent')}
+   'mcp-null-content' {$msg.result.structuredContent=$null}
+   'mcp-sse'          {$msg.error=$null;$msg.result.isError=$false}
+  }
+  $json=$msg|ConvertTo-Json -Depth 15 -Compress
+  if($global:arm -eq 'mcp-sse'){
+   return @{Headers=@{'Content-Type'='text/event-stream; charset=utf-8'};Content=": keep-alive`r`ndata: $json`r`n`r`n"}
+  }
+  return @{Headers=@{'Content-Type'='application/json'};Content=$json}
  }
 
  # Rows stand for (mode, registered service, process generation, listener, receipt).
@@ -102,6 +125,14 @@ try {
   @('pair-restarted','PgSession1Readback','OrdivonRuntimePg','windows-main-pg','*pair changed*',3),
   @('production-read','PgSession1Readback','OrdivonRuntimePg','windows-main-pg','OK',3),
   @('candidate-read','PgSession1Readback','OrdivonSyntheticCandidate','synthetic-pg','OK',3),
+  @('mcp-sse','PgSession1Readback','OrdivonSyntheticCandidate','synthetic-pg','OK',3),
+  @('mcp-id','PgSession1Readback','OrdivonSyntheticCandidate','synthetic-pg','*unexpected response id*',1),
+  @('mcp-error','PgSession1Readback','OrdivonSyntheticCandidate','synthetic-pg','*returned an error:*bad-fixture-request*',1),
+  @('mcp-no-result','PgSession1Readback','OrdivonSyntheticCandidate','synthetic-pg','*omitted result*',1),
+  @('mcp-null-result','PgSession1Readback','OrdivonSyntheticCandidate','synthetic-pg','*omitted result*',1),
+  @('mcp-tool-error','PgSession1Readback','OrdivonSyntheticCandidate','synthetic-pg','*runtime.describe*isError:*fixture-refusal*',1),
+  @('mcp-no-content','PgSession1Readback','OrdivonSyntheticCandidate','synthetic-pg','*runtime.describe*omitted structuredContent*',1),
+  @('mcp-null-content','PgSession1Readback','OrdivonSyntheticCandidate','synthetic-pg','*runtime.describe*omitted structuredContent*',1),
   @('legacy-port','PgSession1Readback','OrdivonRuntimePg','windows-main-pg','*unbound production PG*',0),
   @('wrong-owner','PgSession1Readback','OrdivonRuntimePg','windows-main-pg','*exact MCP listener*',0),
   @('no-listener','PgSession1Readback','OrdivonRuntimePg','windows-main-pg','*exact MCP listener*',0),
@@ -129,18 +160,36 @@ try {
   # Missing token on an ownership mismatch: the specific SCM refusal must come first.
   $tf=if($global:arm -eq 'wrong-owner'){$token+'.absent'}else{$token}
   $ep=if($global:arm -eq 'legacy-port'){'http://127.0.0.1:8897/mcp'}else{'http://127.0.0.1:19222/mcp'}
-  try{
-   $extra=@{}
-   if($global:arm -like 'pair-*'){$extra.ExpectedServicePair=$fixturePair}
-   $result=& $entry @extra -Mode $row[1] -ServiceName $sn -Endpoint $ep -ExpectedNodeId $row[3] -TokenFile $tf -JobId $jb -ExpectedAttemptId $at -ExpectedClientRequestId $req -ExpectedMarker $m
+  $extra=@{}
+  if($global:arm -like 'pair-*'){$extra.ExpectedServicePair=$fixturePair}
+  # Capture pre-error output too: the service must produce exactly one receipt
+  # or one terminating error, never progress chatter or the fixture token.
+  $result=& {
+   try {
+    & $entry @extra -Mode $row[1] -ServiceName $sn -Endpoint $ep -ExpectedNodeId $row[3] -TokenFile $tf -JobId $jb -ExpectedAttemptId $at -ExpectedClientRequestId $req -ExpectedMarker $m
+   } catch { $_ }
+  } *>&1
+  if(@($result).Count -ne 1 -or ([string]$result).Contains('synthetic-not-a-credential')){
+   throw "unexpected readback output: $global:arm"
+  }
+  $accepted=$result -is [string]
+  if($accepted){
    $doc=$result|ConvertFrom-Json
+   if ($doc.mode -cne 'PgSession1Readback' -or $doc.jobId -cne $jb -or $doc.attemptId -cne $at -or
+       $doc.stdoutDigest -cne $dig -or $doc.pgProjectionQualified -isnot [bool] -or
+       $doc.session1ArtifactQualified -isnot [bool] -or $doc.cutoverAccepted -isnot [bool]){throw 'wrong readback receipt'}
    if($doc.pgProjectionQualified -ne $true -or $doc.session1ArtifactQualified -ne $true -or $doc.cutoverAccepted -ne $false){throw 'wrong scope'}
    if($global:arm -like 'pair-*' -and ($doc.servicePair.broker.pid -ne 333 -or $doc.servicePair.runtime.pid -ne 222 -or
       $doc.servicePair.manifestSha256 -ine $fixturePair.ManifestSha256 -or $doc.uniqueWriterQualified -ne $false)){throw 'wrong pair receipt'}
    $got='OK'
-  }catch{$got=$_.Exception.Message}
+  }elseif ($result -is [System.Management.Automation.ErrorRecord]){
+   $got=$result.Exception.Message
+  }else{throw "invalid readback output type: $global:arm"}
   $count=[int]$row[5];$sequence= @('runtime.describe','job.get','artifact.read') | Select-Object -First $count
-  if($got -notlike $row[4] -or $global:observed.Count -ne $count -or ($global:observed -join '|') -cne ($sequence -join '|')){throw ("wrong result: "+$global:arm+" got="+$got+" calls="+($global:observed -join ','))}
-  Write-Output ("PASS "+$global:arm+" calls="+$count)
+  if($accepted -ne ($row[4] -ceq 'OK') -or $got -notlike $row[4] -or
+     $global:observed.Count -ne $count -or ($global:observed -join '|') -cne ($sequence -join '|')){
+   throw ("wrong result: "+$global:arm+" got="+$got+" calls="+($global:observed -join ','))
+  }
+  [ordered]@{case=$global:arm;accepted=$accepted;calls=$global:observed}|ConvertTo-Json -Compress
  }
 }finally{[IO.File]::Delete($token);if([IO.Directory]::Exists($pkg)){[IO.Directory]::Delete($pkg,$true)}}
