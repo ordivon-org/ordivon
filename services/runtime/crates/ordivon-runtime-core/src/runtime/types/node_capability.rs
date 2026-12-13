@@ -5,9 +5,9 @@ use super::{
 };
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, JsonSchema, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeNodePlatform {
     Linux,
@@ -27,7 +27,7 @@ impl RuntimeNodePlatform {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeNodeIdentity {
     pub node_id: String,
