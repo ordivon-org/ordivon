@@ -3,7 +3,10 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
-from unittest.mock import patch
+from math import comb
+from unittest.mock import Mock, patch
+
+from hypothesis import given, strategies as st
 
 from ordivon_harness.cli import main
 from ordivon_harness.mcp_http_client import OfficialMcpClient
@@ -100,7 +103,7 @@ def test_preserve_rejection_not_transport_text(capsys):
                 assert call.call_count == 1
 
 
-def test_read_failed_job_verifies_bytes_without_replaying_or_leaking_them(capsys):
+def _failed_stdout():
     text = "secret-output"
     digest = "sha256:" + hashlib.sha256(text.encode()).hexdigest()
     request = dict(
@@ -147,6 +150,57 @@ def test_read_failed_job_verifies_bytes_without_replaying_or_leaking_them(capsys
         nextOffset=len(text),
         eof=True,
     )
+    return inspection, page
+
+
+@given(selected=st.integers(1, 8), history=st.integers(0, 7))
+def test_proposed_stdout_requires_a_possible_current_and_history_partition(selected, history):
+    from ordivon_harness.runtime_reattachment import (
+        ReattachmentError, SubmissionRef, inspect_stdout,
+    )
+
+    inspection, _ = _failed_stdout()
+    inspection["attempts"][0]["artifactCount"] = selected
+    inspection["attemptsTruncated"] = history > 0
+    total = selected + history
+    receipt = SubmissionRef.parse(REF)
+    client = Mock()
+    client.call_tool.return_value = inspection
+    for outputs in range(total + 1):
+        groups = {"stdout": outputs, "stderr": total - outputs}
+        inspection["artifacts"] = {"count": total, "byKind": {k: v for k, v in groups.items() if v}}
+        # Choose one stdout and fill the remaining current slots from non-stdout rows.
+        ways = outputs * comb(total - outputs, selected - 1)
+        try:
+            bound = inspect_stdout(client, receipt, 16, 16)
+        except ReattachmentError as error:
+            assert (error.reason, error.field) == ("conflict", "stdout")
+            assert ways == 0, (selected, history, outputs)
+        else:
+            assert ways > 0, (selected, history, outputs)
+            assert (bound.submission, bound.attempt_id, bound.artifact_id) == (receipt, "a", "out")
+
+
+def test_inconsistent_stdout_groups_stop_before_artifact_read(capsys):
+    inspection, _ = _failed_stdout()
+    inspection["attempts"][0]["artifactCount"] = 2
+    for groups, reason, field in (
+        ({"stdout": 2}, "conflict", "stdout"),
+        ({"stdout": 1, "stderr": 2}, "conflict", "byKind"),
+        ({"stdout": 1, "stderr": True}, "invalid", "byKind"),
+        ({"stdout": 1, "stderr": 1, "other": 0}, "invalid", "byKind"),
+    ):
+        inspection["artifacts"] = {"count": 2, "byKind": groups}
+        with patch.object(OfficialMcpClient, "call_tool", return_value=(False, inspection)) as call:
+            result = invoke(capsys, json.dumps(REF), "http://127.0.0.1:1/mcp",
+                            "--stdout-page-bytes", "16")
+            assert (result["reason"], result["field"]) == (reason, field)
+            assert [c.args[0] for c in call.call_args_list] == ["job.get"]
+
+
+def test_read_failed_job_verifies_bytes_without_replaying_or_leaking_them(capsys):
+    inspection, page = _failed_stdout()
+    request, text, digest = inspection["artifactRead"]["arguments"], page["content"], page["digest"]
     with patch.object(
         OfficialMcpClient, "call_tool", side_effect=[(False, inspection), (False, page)]
     ) as call:
@@ -204,8 +258,6 @@ def test_optional_sdk_obligation_and_missing_transport_are_not_native_rejection(
 
 
 def test_cli_transport_does_not_expose_mutating_or_unbound_routes():
-    from unittest.mock import Mock
-
     import pytest
     from ordivon_harness.stdout_cli import _ReadPort
 

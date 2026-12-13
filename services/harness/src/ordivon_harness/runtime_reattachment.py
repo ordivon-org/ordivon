@@ -436,8 +436,13 @@ def _bind(
             "job.get", "unsettled" if kind == "pending" else kind, "artifactRead"
         )
     _match("job.get", proposal, {"kind": "proposed", "name": "artifact.read", "attemptId": attempt})
-    stdout_count = inventory["byKind"].get("stdout")
-    if type(stdout_count) is not int or not 0 < stdout_count <= count:
+    groups = inventory["byKind"]
+    if any(type(n) is not int or n < 1 for n in groups.values()):
+        raise ReattachmentError("job.get", "invalid", "byKind")
+    if sum(groups.values()) != count:
+        raise ReattachmentError("job.get", "conflict", "byKind")
+    # proposed means one current stdout. Every additional stdout must fit in history.
+    if not 1 <= groups.get("stdout", 0) <= 1 + count - selected_count:
         raise ReattachmentError("job.get", "conflict", "stdout")
     if proposal.get("truncated") is not False:
         raise ReattachmentError("job.get", "truncated", "truncated")
