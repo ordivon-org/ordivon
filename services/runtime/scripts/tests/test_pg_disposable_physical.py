@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
-from itertools import permutations
+from itertools import permutations, product
 import os
 import tempfile
 import sys
@@ -121,46 +121,34 @@ class DisposablePg18Contract(unittest.TestCase):
         )
         self.assertEqual(module.exact_test_count(completed, expected), 23)
 
-    def test_positive_execution_receipts_reject_vacuous_green(self) -> None:
-        expected = frozenset(
-            (
-                "pg_admission::live_pg_tests::pg18_transaction",
-                "pg_windows_evidence::qualified_pg18_preflight_tests::preflight",
-            )
-        )
-        good = (
-            "\n".join(f"test {name} ... ok" for name in sorted(expected))
-            + "\ntest result: ok. 2 passed; 0 failed; 0 ignored;"
-        )
-        self.assertEqual(module.exact_test_count(good, expected), 2)
-        for false_green in (
-            "test result: ok. 0 passed; 0 failed; 2 ignored;",
-            "test result: ok. 2 passed; 0 failed; 0 ignored;",
-            good.replace("pg18_transaction ... ok", "pg18_transaction ... FAILED"),
-            good.replace("2 passed; 0 failed", "1 passed; 1 failed"),
-            good.replace("pg18_transaction ... ok", "pg18_mismatched ... ok"),
-            good + "\ntest pg_admission::live_pg_tests::pg18_transaction ... ok",
-        ):
-            with self.subTest(false_green=false_green[-48:]):
-                with self.assertRaises(ValueError):
-                    module.exact_test_count(false_green, expected)
+    def test_exact_receipt_is_a_permutation_of_successes_and_one_clean_summary(self) -> None:
+        # Independent, finite oracle: every possible row word of length 0..n+1.
+        for names in (("old::a",), ("old::a", "new::b")):
+            good = tuple(f"test {name} ... ok" for name in names)
+            rows = (*good, "test moved::a ... ok", "test old::a ... FAILED", "test old::a ... ignored")
+            summary = f"test result: ok. {len(names)} passed; 0 failed; 0 ignored;"
+            failed = "test result: FAILED. 0 passed; 1 failed; 0 ignored;"
+            zero = "test result: ok. 0 passed; 0 failed; 2 ignored;"
+            wrong = "test result: ok. 0 passed; 0 failed; 0 ignored;"
+            partial = "test result: ok. 1 passed; 1 failed; 0 ignored;"
+            suffixes = ((summary,), (), (zero,), (wrong,), (partial,), (failed,), (summary, summary), (summary, failed))
+            accepted = set(permutations(good))
+            for length in range(len(names) + 2):
+                for word in product(rows, repeat=length):
+                    for suffix in suffixes:
+                        output = "\n".join((*word, *suffix))
+                        with self.subTest(names=names, word=word, summaries=suffix):
+                            if word in accepted and suffix == (summary,):
+                                self.assertEqual(module.exact_test_count(output, frozenset(names)), len(names))
+                            else:
+                                with self.assertRaises(ValueError):
+                                    module.exact_test_count(output, frozenset(names))
 
-    def test_single_witness_accepts_moved_module_but_not_changed_execution(self) -> None:
+    def test_single_witness_accepts_moved_module_but_not_ambiguous_leaf(self) -> None:
         for identity in (module.WINDOWS_PG_WITNESS_CASE, module.STAGE_CASE, module.QUINT_CASE):
             for namespace in ("old_module", "new_pg_core::physical"):
                 name = f"{namespace}::{identity}"
-                expected = module.listed_single_case(inventory(name), identity)
-                evidence = f"test {name} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;"
-                self.assertEqual(module.exact_test_count(evidence, expected), 1)
-                for bad in (
-                    "test result: ok. 0 passed; 0 failed; 0 ignored;",
-                    evidence.replace(name, f"other_module::{identity}"),
-                    evidence.replace("... ok", "... FAILED"),
-                    evidence + "\ntest result: ok. 0 passed; 0 failed; 0 ignored;",
-                ):
-                    with self.subTest(identity=identity, output=bad):
-                        with self.assertRaises(ValueError):
-                            module.exact_test_count(bad, expected)
+                self.assertEqual(module.listed_single_case(inventory(name), identity), {name})
             for invalid in (inventory(), inventory(f"{identity}_suffix"),
                             inventory(f"a::{identity}", f"b::{identity}")):
                 with self.subTest(identity=identity, inventory=invalid):

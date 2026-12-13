@@ -8,6 +8,7 @@ they never start a cluster and never fall back to another lane's DSN.
 
 from __future__ import annotations
 
+from collections import Counter
 import os
 import json
 import re
@@ -44,8 +45,7 @@ SEPARATE_LANES = frozenset({STAGE_CASE, WINDOWS_PG_WITNESS_CASE, SYSTEMD_ONLY_CA
 
 PG18_LISTED_CASE = re.compile(r"^(\S+): test$", re.M)
 PG18_INVENTORY_TOTAL = re.compile(r"^(\d+) tests?, \d+ benchmarks?$", re.M)
-PG18_EXECUTED_CASE = re.compile(r"^test (\S+) \.\.\. ok$", re.M)
-PG18_RESULT = re.compile(r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored;", re.M)
+PG18_EXECUTED_CASE = re.compile(r"^test (\S+) \.\.\. (.*)$", re.M)
 
 
 def fixture_environment(original: dict[str, str], socket_dir: Path, port: int) -> dict[str, str]:
@@ -101,14 +101,15 @@ def listed_pg18_tests(output: str) -> frozenset[str]:
 
 def exact_test_count(output: str, expected: frozenset[str]) -> int:
     """Require every natively listed test actually pass once, including new modules."""
+    # Do not discard failed or ignored rows, or a second, conflicting result.
     observed = PG18_EXECUTED_CASE.findall(output)
-    summaries = [int(n) for n in PG18_RESULT.findall(output)]
+    summaries = [line for line in output.splitlines() if line.startswith("test result:")]
+    prefix = f"test result: ok. {len(expected)} passed; 0 failed; 0 ignored;"
     if (
         not expected
-        or len(observed) != len(expected)
-        or len(observed) != len(set(observed))
-        or set(observed) != expected
-        or summaries != [len(expected)]
+        or Counter(observed) != Counter((name, "ok") for name in expected)
+        or len(summaries) != 1
+        or not summaries[0].startswith(prefix)
     ):
         raise ValueError(
             f"physical PG18 result unqualified: expected={len(expected)} observed={len(observed)} summaries={summaries}"
