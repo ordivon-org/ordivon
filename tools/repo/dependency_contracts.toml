@@ -420,3 +420,21 @@ allowed_fragment = "services/host/src/ordivon_host_v2/postgres_bounds.py"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "services/host/src/ordivon_host_v2/postgres_bounds.py"
+
+[[seams]]
+from_owner = "composition"
+to_owner = "runtime"
+source_glob = "packages/composition/tests/test_interface_readback.py"
+allowed_fragment = "services/runtime/scripts/pg_readback.py"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "packages/composition/src/ordivon_composition/schemas/interface-readback-v1.schema.json"
+
+[[seams]]
+from_owner = "composition"
+to_owner = "workstation"
+source_glob = "packages/composition/tests/test_interface_readback.py"
+allowed_fragment = "platform/workstation/inventory/dependency_readback.py"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "packages/composition/src/ordivon_composition/schemas/interface-readback-v1.schema.json"

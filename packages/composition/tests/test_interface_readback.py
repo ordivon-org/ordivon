@@ -92,3 +92,74 @@ def test_strict_cli(tmp_path, monkeypatch, capsys):
     b.write_text('{"requires":[],' + json.dumps(exp)[1:])
     assert main() == 2
     assert json.loads(capsys.readouterr().out)["error"] == "INVALID_READBACK"
+
+
+def test_native_receipts_survive_the_public_json_boundary(tmp_path):
+    # Run the producer CLIs in isolated interpreters. No importing another owner's code.
+    import subprocess
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[3]
+    runtime = repo / "services/runtime/scripts/pg_readback.py"
+    workstation = repo / "platform/workstation/inventory/dependency_readback.py"
+
+    def read(tool, *args):
+        return json.loads(
+            subprocess.check_output(
+                [sys.executable, "-I", "-B", str(tool), *args, "--capture", "receipt-1"]
+            )
+        )
+
+    source = "sha256:" + "c" * 64
+    wire = {
+        "workspaceId": "ws",
+        "sourceRevision": "base",
+        "currentHeadRevision": "head",
+        "sourceStateDigest": source,
+        "dirty": False,
+        "activeJobIds": [],
+        "closeObservation": {"kind": "recheck_at_close"},
+        "closeBlockedPaths": [],
+        "deferredCloseChecks": [
+            "systemd_consumers",
+            "dependent_workspaces",
+            "retirement_policy",
+            "source_preservation",
+        ],
+    }
+    receipt = tmp_path / "receipt.json"
+
+    def workspace():
+        receipt.write_text(json.dumps(wire))
+        return read(runtime, "workspace.get", "ws", str(receipt), "--platform", "linux")
+
+    clean = workspace()
+    expected = {"binding": clean["binding"], "requires": ["recheckAtClose"]}
+    assert evaluate_readback(clean, expected)["requirementsMet"]
+    wire.update(
+        closeBlockedPaths=["delivery.bin"],
+        closeObservation={
+            "kind": "blocked",
+            "blockers": ["ignored_paths"],
+            "pathsTruncated": False,
+        },
+    )
+    blocked = workspace()
+    changed = evaluate_readback(blocked, expected)
+    assert not changed["requirementsMet"] and changed["bindingMismatches"] == ["sample"]
+    assert changed["unmet"] == {"recheckAtClose": "refuted"}
+    assert evaluate_readback(
+        blocked, dict(binding=blocked["binding"], requires=["blockersObserved"])
+    )["requirementsMet"]
+    assert not evaluate_readback(clean, dict(expected, requires=["closeAuthorized"]))[
+        "requirementsMet"
+    ]
+
+    (tmp_path / "pyproject.toml").write_text("[project]")
+    (tmp_path / "uv.lock").write_text('version=1\n[[package]]\nname="lib"\nversion="1"')
+    absent = tmp_path / "missing"
+    inv = read(workstation, "uv", "lib", "1", "--root", str(tmp_path), "--environment", str(absent))
+    lock = {"binding": inv["binding"], "requires": ["lockEntry"]}
+    assert evaluate_readback(inv, lock)["requirementsMet"]
+    assert not evaluate_readback(inv, dict(lock, requires=["envSynchronized"]))["requirementsMet"]
+    assert not absent.exists()
