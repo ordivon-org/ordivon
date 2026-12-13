@@ -1,8 +1,8 @@
 //! Native PG MCP Tool dispatch preserving original effect/replay and PG readback contracts.
 use super::{
     CallToolResult, Digest, ExecWorkspaceChangePageRequest,
-    ExecWorkspaceDiffRequest, ExecWorkspaceReadRequest, ExecutionProfile, JobGetRequest,
-    McpError, PgRuntimeServer, RUNTIME_SCHEMA_VERSION, PgDescribeRequest, PgInputKeySelection, pg_effect_matches,
+    ExecWorkspaceDiffRequest, ExecWorkspaceReadRequest, ExecutionProfile, pg_artifact_read::{PgJobGet, PgRead},
+    McpError, PgRuntimeServer, RUNTIME_SCHEMA_VERSION, PgDescribeRequest, PgDescribeProjection, PgInputKeyCompletion, PgInputKeySelection, pg_effect_matches,
     RuntimeError, RuntimeJobListRequest, RuntimeReleaseApplyToolRequest,
     RuntimeReleaseGetRequest, RuntimeReleaseGetToolRequest, RuntimeReleaseRequest,
     RuntimeWorkspaceGetRequest, RuntimeWorkspaceListRequest, Sha256,
@@ -36,6 +36,11 @@ impl PgRuntimeServer {
         let unavailable = || McpError::invalid_params("Tool is not implemented by the PG vertical", None);
         let tool = tools.iter().find(|t| t.name.as_ref() == name).ok_or_else(unavailable)?;
         self.check_effect_ceiling(tool)?;
+        if name == "job.get" && arguments.get("artifactRead").is_some_and(|g| !g.is_null()) {
+            claim_only_route_guard(self.claim_release_ingress, "artifact.read")?;
+            let read = tools.iter().find(|t| t.name.as_ref() == "artifact.read").ok_or_else(unavailable)?;
+            self.check_effect_ceiling(read)?;
+        }
         let release_ready = release_readiness_for_tool(&name, || self.release_ready());
         if name == "release.apply" && !release_ready {
             return Err(unavailable());
@@ -113,21 +118,28 @@ impl PgRuntimeServer {
                     if request.effect_budget.is_none()
                         && (request.required_effects.is_some()
                             || request.available_input_keys.is_some()
-                            || request.required_success_keys.is_some())
+                            || request.required_success_keys.is_some()
+                            || request.projection == PgDescribeProjection::Selection)
                     {
                         return Err(ToolError::invalid("selection requires effectBudget", "effectBudget"));
                     }
-                    let mut description=runtime.describe().map_err(ToolError::from)?;
-                    project_ingress_execution_profiles(&mut description, required_new_execution_profile);
                     let surface = discovery.as_deref().unwrap_or_default();
-                    let visible = |name:&str| surface.iter().any(|t|t.name.as_ref()==name);
-                    description["effectCeiling"] = json!(ceiling);
-                    description["structuredReleaseConfigured"] = json!(visible("release.apply"));
-                    if !visible("workspace.exec") && !visible("workspace.execPlan") {
-                        if let Some(targets) = description["targets"].as_array_mut() {
-                            for target in targets { target["executionProfiles"] = json!([]); }
+                    let mut description = match request.projection {
+                        PgDescribeProjection::Selection => json!({}),
+                        PgDescribeProjection::Full => {
+                            let mut full = runtime.describe().map_err(ToolError::from)?;
+                            project_ingress_execution_profiles(&mut full, required_new_execution_profile);
+                            let visible = |name: &str| surface.iter().any(|t| t.name.as_ref() == name);
+                            full["structuredReleaseConfigured"] = json!(visible("release.apply"));
+                            if !visible("workspace.exec") && !visible("workspace.execPlan") {
+                                if let Some(targets) = full["targets"].as_array_mut() {
+                                    for target in targets { target["executionProfiles"] = json!([]); }
+                                }
+                            }
+                            full
                         }
-                    }
+                    };
+                    description["effectCeiling"] = json!(ceiling);
                     if let Some(budget) = request.effect_budget {
                         let matches = pg_effect_matches(
                             surface,
@@ -139,6 +151,9 @@ impl PgRuntimeServer {
                         let selection = PgInputKeySelection::from_matches(&matches);
                         if let Some(keys) = selection.unique_by_additional_success_key(surface) {
                             description["uniqueByAdditionalSuccessKey"] = json!(keys);
+                        }
+                        if matches!(selection, PgInputKeySelection::MissingKeys) {
+                            description["inputKeyCompletions"] = json!(PgInputKeyCompletion::alternatives(&matches));
                         }
                         description["inputKeySelection"] = json!(selection);
                         description["effectMatches"] = json!(matches);
@@ -320,10 +335,16 @@ impl PgRuntimeServer {
                         &runtime,bound,required_new_execution_profile,omitted
                     ))
                 },
-                "job.get" => {let r:JobGetRequest=parse(arguments)?; if r.schema_version!=1 {return Err(ToolError::invalid("schemaVersion must be 1","schemaVersion"));} value(runtime.get(&execution.principal,&r.job_id,r.event_limit))},
+                "job.get" => {
+                    let inspection = parse::<PgJobGet>(arguments)?.inspect(&runtime, &execution.principal)?;
+                    value(Ok(inspection))
+                },
                 "job.observe" => value(runtime.observe(&execution.principal,&parse(arguments)?)),
                 "job.cancel" => value(runtime.cancel(&execution.principal,&parse(arguments)?)),
-                "artifact.read" => value(runtime.read_artifact(&execution.principal,&parse(arguments)?)),
+                "artifact.read" => {
+                    let r: PgRead = parse(arguments)?;
+                    value(runtime.read_artifact_if_digest(&execution.principal, &r.request, r.expected_digest.as_deref()))
+                },
                 _ => unreachable!(),
             }
         }).await.map_err(|e|McpError::internal_error(e.to_string(),None))?;

@@ -19,6 +19,15 @@ class GatewayError(RuntimeError):
     pass
 
 
+CONTROL_CHARACTER = re.compile(r"[\u0000-\u001f\u007f-\u009f]")
+
+
+def valid_artifact_id(value: str) -> bool:
+    return bool(
+        value.strip() and len(value.encode("utf-8")) <= 256 and not CONTROL_CHARACTER.search(value)
+    )
+
+
 def format_execution_ref(owner_id: str, native_id: str) -> str:
     return f"ordivon-exec:v1:{owner_id}:{native_id}"
 

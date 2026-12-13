@@ -22,6 +22,8 @@ use pg_runtime_ingress::{
     run_pg_direct_implicit_profile,
 };
 
+#[path = "pg_server/artifact_read.rs"]
+mod pg_artifact_read;
 #[path = "pg_server/ingress.rs"]
 mod pg_runtime_ingress;
 #[path = "pg_server/catalog.rs"]

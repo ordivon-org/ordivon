@@ -31,15 +31,71 @@ enum PgEffect {
 
 const PG_OPERATION: &str = "org.ordivon/operation";
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum PgDescribeProjection {
+    #[default]
+    Full,
+    Selection,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PgInputKeyCompletion<'a> {
+    #[schemars(length(min = 1))]
+    add_input_keys: std::collections::BTreeSet<&'a str>,
+    #[schemars(length(min = 1))]
+    matching_tools: std::collections::BTreeSet<&'a str>,
+}
+
+impl<'a> PgInputKeyCompletion<'a> {
+    // With effects and output requirements fixed, adding S covers exactly the
+    // rows whose missing keys are subsets of S. Keep the minimal sets and
+    // preserve ties: no extension of a tied set can yield a unique match.
+    fn alternatives(matches: &'a [PgEffectMatch]) -> Option<Vec<Self>> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut groups = BTreeMap::<BTreeSet<&str>, BTreeSet<&str>>::new();
+        for row in matches {
+            let missing = row.missing_inputs.as_ref()?;
+            if missing.is_empty() {
+                return None;
+            }
+            groups
+                .entry(missing.iter().map(String::as_str).collect())
+                .or_default()
+                .insert(row.tool.as_str());
+        }
+        if groups.is_empty() {
+            return None;
+        }
+        Some(
+            groups
+                .iter()
+                .filter(|(keys, _)| {
+                    !groups
+                        .keys()
+                        .any(|other| other.len() < keys.len() && other.is_subset(keys))
+                })
+                .map(|(keys, tools)| Self {
+                    add_input_keys: keys.clone(),
+                    matching_tools: tools.clone(),
+                })
+                .collect(),
+        )
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schemars(extend("anyOf" = [
     {"required":["effectBudget"], "properties":{"effectBudget":{"type":"array"}}},
-    {"properties":{"requiredEffects":{"type":"null"},"availableInputKeys":{"type":"null"},"requiredSuccessKeys":{"type":"null"}}}
+    {"properties":{"requiredEffects":{"type":"null"},"availableInputKeys":{"type":"null"},"requiredSuccessKeys":{"type":"null"},"projection":{"const":"full"}}}
 ]))]
 struct PgDescribeRequest {
     #[serde(flatten)]
     base: RuntimeDescribeRequest,
+    #[serde(default)]
+    projection: PgDescribeProjection,
     #[serde(default, deserialize_with = "pg_unique_set")]
     effect_budget: Option<std::collections::BTreeSet<PgEffect>>,
     #[serde(default, deserialize_with = "pg_unique_set")]

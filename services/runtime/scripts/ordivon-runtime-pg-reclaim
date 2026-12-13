@@ -427,6 +427,20 @@ def _job_candidate_blocker(
     return None
 
 
+class InspectionGoal(StrEnum):
+    EVIDENCE = "evidence"
+    RECHECK = "recheck"
+
+
+class NativeObservation(StrEnum):
+    LOCAL_GATE = "not_queried_local_gate"
+    CONNECTION_FAILED = "connection_failed"
+    DISCOVERY_FAILED = "discovery_failed"
+    READ_FAILED = "read_failed"
+    IDENTITY_MISMATCH = "identity_mismatch"
+    OBSERVED = "observed"
+
+
 class Selection(StrEnum):
     SELECTED = "selected"
     UNOBSERVED = "unobserved"
@@ -478,14 +492,20 @@ class Operation(NamedTuple):
             return Selection.CONFLICT
         return Selection.SELECTED
 
-    def select(self, client: McpClient, report: dict) -> bool:
+    def select(self, client: McpClient, report: dict, *, compact: bool = False) -> bool:
         # Query the same endpoint once per batch. A response can disqualify
         # this bound operation, never substitute another method or grant access.
         query = {"effectBudget": list(self.effects), "requiredEffects": list(self.effects),
                  "availableInputKeys": ["workspaceId"], "requiredSuccessKeys": list(self.outputs)}
+        if compact:
+            query["projection"] = "selection"
         check = {"operation": self.name, "query": query}
         try:
-            status = self.classify(client.call_tool("runtime.describe", query))
+            reply = client.call_tool("runtime.describe", query)
+            if compact and not {"effectCeiling", "inputKeySelection", "effectMatches"} <= reply.keys():
+                status = Selection.CONFLICT
+            else:
+                status = self.classify(reply)
         except McpRpcError as exc:
             check["rpcCode"] = exc.code
             status = Selection.REJECTED
@@ -723,7 +743,8 @@ def _unregistered_inventory(results: dict, repo: Path, root: Path, registered_id
 
 
 def run(args: argparse.Namespace) -> dict:
-    inspect = getattr(args, "inspect", False)
+    requested = getattr(args, "inspect", None)
+    inspect = InspectionGoal(requested) if requested else None
     target = getattr(args, "workspace_id", None)
     if target is not None and not inspect:
         raise ValueError("workspace selector requires inspect")
@@ -788,6 +809,7 @@ def run(args: argparse.Namespace) -> dict:
         worktrees = _candidate_batch(
             [(p, h) for p, h in worktrees if target is None or p.name == target], args.limit
         )
+        results["inspectionGoal"] = inspect
         results["inspectionTargets"] = [p.name for p, _ in worktrees]
         if target is not None and not worktrees:
             results["errors"].append({
@@ -884,17 +906,43 @@ def run(args: argparse.Namespace) -> dict:
     results["eligible"] = len(candidates)
     results["eligibleUnintegrated"] = sum(item[4] for item in candidates)
     results["candidates"] = [item[0].name for item in batch]
-    targets = worktrees if inspect else [(p, head) for p, head, *_ in batch]
+    def defer(wid: str, state: NativeObservation, **fields) -> None:
+        results["closeDeferrals"].append({
+            "workspaceId": wid, "nativeObservation": state,
+            "localBlocker": local_blockers.get(wid), **fields,
+        })
+
+    compact = inspect is InspectionGoal.RECHECK
+    if compact:
+        for wid in local_blockers:
+            defer(wid, NativeObservation.LOCAL_GATE)
+    # Keep the original bounded sample. A locally excluded member never
+    # contributes to the recheck set, but its native diagnostics cost a read.
+    targets = worktrees if inspect is InspectionGoal.EVIDENCE else [(p, head) for p, head, *_ in batch]
     if not targets or not (args.apply or inspect):
         return results
     os.environ["no_proxy"] = "127.0.0.1,localhost"
-    client = connect_compatible(
-        "http://" + env["ORDIVON_PG_BIND"] + "/mcp",
-        env["ORDIVON_PG_TOKEN"],
-        client_name="ordivon-runtime-pg-reclaim",
-        timeout=20.0,
-    )
-    if not GET.select(client, results):
+    try:
+        client = connect_compatible(
+            "http://" + env["ORDIVON_PG_BIND"] + "/mcp",
+            env["ORDIVON_PG_TOKEN"],
+            client_name="ordivon-runtime-pg-reclaim",
+            timeout=20.0,
+        )
+    except (McpProbeError, OSError, ValueError) as exc:
+        if not inspect:
+            raise
+        results["errors"].append({
+            "operation": "mcp.connect", "errorType": type(exc).__name__,
+            "nativeCloseRequested": False, "nextProtocolStep": "CHECK_RUNTIME_CONNECTION",
+        })
+        for path, _ in targets:
+            defer(path.name, NativeObservation.CONNECTION_FAILED)
+        return results
+    if not GET.select(client, results, compact=compact):
+        if inspect:
+            for path, _ in targets:
+                defer(path.name, NativeObservation.DISCOVERY_FAILED)
         return results
     close_selected = False
     policies = {p: (jobs, age, keep) for p, _, jobs, age, keep in batch}
@@ -906,15 +954,12 @@ def run(args: argparse.Namespace) -> dict:
             if (workspace.get("workspaceId") != path.name
                 or workspace.get("sourceRepo") != str(repo)
                 or workspace.get("currentHeadRevision") != head):
-                results["closeDeferrals"].append({"workspaceId": path.name, "reason": "identity_mismatch"})
+                defer(path.name, NativeObservation.IDENTITY_MISMATCH, reason="identity_mismatch")
                 skip("runtime_authority_not_eligible")
                 continue
             evidence = close_evidence(workspace)
             if path.name in local_blockers or not evidence.can_recheck:
-                results["closeDeferrals"].append({
-                    "workspaceId": path.name, **evidence._asdict(),
-                    "localBlocker": local_blockers.get(path.name),
-                })
+                defer(path.name, NativeObservation.OBSERVED, **evidence._asdict())
                 if path.name not in local_blockers:
                     skip("runtime_authority_not_eligible")
                 continue
@@ -924,12 +969,12 @@ def run(args: argparse.Namespace) -> dict:
                 latest_job_ms=last_ms, latest_resolution=resolution,
                 unresolved=protected, min_age_ms=retention_ms,
             ):
-                results["closeDeferrals"].append({"workspaceId": path.name, "reason": "activity_not_eligible"})
+                defer(path.name, NativeObservation.OBSERVED, reason="activity_not_eligible")
                 skip("runtime_authority_not_eligible")
                 continue
             digest = workspace.get("sourceStateDigest")
             if not isinstance(digest, str) or not RETAINED_HEAD_REF.fullmatch(digest):
-                results["closeDeferrals"].append({"workspaceId": path.name, "reason": "missing_source_digest"})
+                defer(path.name, NativeObservation.OBSERVED, reason="missing_source_digest")
                 skip("missing_source_digest")
                 continue
             if inspect:
@@ -1020,6 +1065,8 @@ def run(args: argparse.Namespace) -> dict:
                 results["removed"].append(path.name)
             results["closed"].append(path.name)
         except Exception as error:
+            if inspect:
+                defer(path.name, NativeObservation.READ_FAILED)
             close_requested = pending_close is not None
             # Source preservation may have succeeded even when transport
             # fails. A post-request error cannot prove native removal did
@@ -1071,7 +1118,8 @@ def main() -> int:
                         help="Require native PG generation fence; with explicit zero-age release, keep generation CAS without age delay")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true")
-    mode.add_argument("--inspect", action="store_true")
+    mode.add_argument("--inspect", nargs="?", type=InspectionGoal,
+                      choices=list(InspectionGoal), const=InspectionGoal.EVIDENCE)
     parser.add_argument("--workspace-id")
     args=parser.parse_args()
     if args.workspace_id is not None and not args.inspect:

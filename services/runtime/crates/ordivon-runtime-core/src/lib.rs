@@ -131,7 +131,7 @@ pub use runtime::{
     any(target_os = "linux", windows)
 ))]
 pub use runtime::pg_runtime::{
-    normalize_executable_roots, ExecutableRootsPolicy, PgRuntime, PgRuntimeConfig,
+    normalize_executable_roots, ExecutableRootsPolicy, PgArtifactMatch, PgRuntime, PgRuntimeConfig,
     PgWorkspaceGetResult, WorkspaceClaimKeyRequest, WorkspaceClaimProjection,
     WorkspaceClaimReserveRequest,
 };

@@ -14,21 +14,13 @@ impl PgRuntime {
         principal: &str,
         request: &ArtifactContentRequest,
     ) -> RuntimeResult<ArtifactContentReadResult> {
-        if request.schema_version != 1
-            || request.max_bytes == 0
-            || request.max_bytes > 4 * 1024 * 1024
-        {
-            return Err(RuntimeError::invalid(
-                "invalid artifact content bound",
-                "maxBytes",
-            ));
-        }
+        Self::validate_artifact_read_bounds(request.schema_version, request.max_bytes)?;
         let mut db = self.store()?;
         self.authorize(&mut db, &request.job_id, principal)?;
         let row=db.client.query_opt(
             "SELECT a.bundle_path,r.relative_path,r.digest,r.byte_length,r.media_type,r.truncated,a.job_id              FROM artifacts r JOIN attempts a ON a.attempt_id=r.attempt_id              WHERE r.job_id=$1 AND r.artifact_id=$2",
             &[&request.job_id,&request.artifact_id]
-        ).map_err(io)?.ok_or_else(|| RuntimeError::new(
+        ).map_err(super::pg_read_error)?.ok_or_else(|| RuntimeError::new(
             RuntimeErrorCode::ArtifactNotFound,
             "Artifact not found for this Job",
             Some("artifactId"),

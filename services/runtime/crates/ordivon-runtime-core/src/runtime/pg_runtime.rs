@@ -5,7 +5,7 @@ use super::*;
 use crate::pg_admission::*;
 use crate::universal::{self, RunnerRequest, RunnerStartEvidence};
 use crate::{
-    CompactWorkspaceOpenResult, GitWorkspaceCreateRequest, PgJobReadback, UniversalExecutorConfig,
+    CompactWorkspaceOpenResult, GitWorkspaceCreateRequest, UniversalExecutorConfig,
     WorkspaceCloseRequest, WorkspaceCloseResult, WorkspaceMutateRequest, WorkspaceMutateResult,
 };
 use serde_json::json;
@@ -245,6 +245,15 @@ mod artifact;
 mod claim;
 mod executable_roots;
 mod job;
+
+/// Cardinality of the requested kind on the exact inspected Attempt.
+#[derive(Debug)]
+pub enum PgArtifactMatch {
+    Pending,
+    Missing,
+    Unique(ArtifactDescriptor),
+    Ambiguous,
+}
 mod native_stop;
 mod node_query;
 mod reconciliation;
