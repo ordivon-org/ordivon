@@ -141,13 +141,8 @@ def _full(
     )
 
 
-def verify_checkpoint(
-    pin: dict[str, Any],
-    work: dict[str, Any],
-    manifest_wire: dict[str, Any],
-    parts: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """Verify selected historical bytes, not currentness or retention."""
+def verify_work_pin(pin: dict[str, Any], work: dict[str, Any]) -> dict[str, Any]:
+    """Verify one supplied canonical Host snapshot against a selected coordinate."""
     require(
         _ref(pin.get("workRef"))
         and _digest(pin.get("snapshotDigest"))
@@ -170,6 +165,17 @@ def verify_checkpoint(
         "Work snapshot is not complete canonical payload",
     )
     require(canonical_digest(snapshot) == pin["snapshotDigest"], "Work payload digest differs")
+    return snapshot
+
+
+def verify_checkpoint(
+    pin: dict[str, Any],
+    work: dict[str, Any],
+    manifest_wire: dict[str, Any],
+    parts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Verify selected historical bytes, not currentness or retention."""
+    snapshot = verify_work_pin(pin, work)
     manifest = _message(manifest_wire, pin.get("manifestRef"), pin.get("manifestDigest"))
     _coordinate(manifest, pin)
     kind = manifest.get("kind")

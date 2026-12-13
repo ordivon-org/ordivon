@@ -186,4 +186,38 @@ theorem groupedImpactCrossesBoundary (edge : Node → Node → Prop)
 
 end WorkPartition
 
+section NativeReference
+variable {Ref : Type}
+variable (present : Ref → Prop) (job artifact digest : Ref)
+variable (completeBytes digestMatches : Prop)
+
+def ArtifactBound : Prop :=
+  present job ∧ present artifact ∧ present digest ∧ completeBytes ∧ digestMatches
+
+theorem artifactBound_requires_complete
+    (h : ArtifactBound present job artifact digest completeBytes digestMatches) :
+    completeBytes ∧ digestMatches := h.2.2.2
+
+theorem artifactBound_rejects_missing
+    (missing : ¬ present job ∨ ¬ present artifact ∨ ¬ present digest) :
+    ¬ ArtifactBound present job artifact digest completeBytes digestMatches := by
+  intro h
+  rcases missing with hj | ha | hd
+  · exact hj h.1
+  · exact ha h.2.1
+  · exact hd h.2.2.1
+
+theorem artifactBound_membership_extensional (other : Ref → Prop)
+    (same : ∀ ref, present ref ↔ other ref) :
+    ArtifactBound present job artifact digest completeBytes digestMatches ↔
+      ArtifactBound other job artifact digest completeBytes digestMatches := by
+  simp only [ArtifactBound, same]
+
+theorem artifactBound_does_not_entail_consumer_dependency :
+    ¬ (ArtifactBound (fun _ : Unit => True) () () () True True → False) := by
+  intro h
+  exact h ⟨trivial, trivial, trivial, trivial, trivial⟩
+
+end NativeReference
+
 end ClaimSupport
