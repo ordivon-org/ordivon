@@ -9,7 +9,7 @@ release="$prefix/releases/$rev"
 install -d -m 0755 "$prefix/releases"
 if [[ ! -e "$release" ]]; then
     stage="$(mktemp -d "$prefix/releases/.stage.XXXXXXXX")"
-    git -C "$root" archive "$rev" -- domains/capital/{tools,scripts,src,config,contracts,pyproject.toml,uv.lock,infra/systemd/$unit,infra/systemd/ordivon-capital-research-paper.{service,timer}} \
+    git -C "$root" archive "$rev" -- domains/capital/{tools,scripts,src,config,contracts,pyproject.toml,uv.lock,infra/systemd/$unit,infra/systemd/ordivon-capital-research-paper.{service,timer},infra/systemd/ordivon-capital-tape.service,infra/systemd/ordivon-capital-opportunities.{service,timer}} \
         platform/network/consumers/finance/config | tar -xC "$stage"
     echo "$rev" > "$stage/domains/capital/REVISION"
     chmod 0755 "$stage"
@@ -24,15 +24,21 @@ if [[ -r /etc/ordivon-capital-research/lab.conf ]]; then
     export ORDIVON_RESEARCH_DSN
     PYTHONPATH=src .venv/bin/python -m ordivon_capital.applications.research_lab <<< '["initialize",{}]' | \
         .venv/bin/python -c 'import json,sys; r=json.load(sys.stdin); print(json.dumps(r)); sys.exit(r.get("initialized") is not True)'
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -m ordivon_capital.applications.finance_p0 <<< '["initialize",{}]'
     unset ORDIVON_RESEARCH_DSN
 fi
 test -r /etc/ordivon-capital-usdm/observer.conf
 test -r /etc/ordivon-capital-usdm/reader.conf
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -c 'import ordivon_capital.applications.usdm_capture, ordivon_capital.markets.usdm_prints'
+test -r /etc/ordivon-capital-paper/public-binding.json
 install -m 0644 "infra/systemd/$unit" "/etc/systemd/system/$unit"
+install -m 0644 infra/systemd/ordivon-capital-{tape.service,opportunities.timer,opportunities.service} /etc/systemd/system/
 ln -s "$release" "$prefix/new-$$"
 mv -Tf "$prefix/new-$$" "$prefix/current"
 systemctl daemon-reload
-systemd-analyze verify "$unit"
+systemd-analyze verify "$unit" ordivon-capital-tape.service
+systemctl enable ordivon-capital-tape.service
+systemctl restart ordivon-capital-tape.service
 systemctl enable "$unit"
 systemctl restart "$unit"
 if [[ -r /etc/ordivon-capital-research/lab.conf ]]; then
@@ -42,4 +48,7 @@ if [[ -r /etc/ordivon-capital-research/lab.conf ]]; then
     systemd-analyze verify "$forward.timer" "$forward.service"
     systemctl enable --now "$forward.timer"
     systemctl start "$forward.service"
+    systemd-analyze verify ordivon-capital-opportunities.{timer,service}
+    systemctl enable --now ordivon-capital-opportunities.timer
+    systemctl start ordivon-capital-opportunities.service
 fi

@@ -1,0 +1,27 @@
+[Unit]
+Description=Ordivon public USD-M depth, quotes, trades and receipt archive
+After=network-v2-finance.target
+Wants=network-v2-finance.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ordivon/capital-agent/current/domains/capital
+Environment=PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/ordivon/capital-agent/current/domains/capital/.venv/bin/python -m ordivon_capital.applications.usdm_capture
+Restart=always
+RestartSec=5s
+TimeoutStopSec=35s
+StateDirectory=ordivon-capital-tape
+StateDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

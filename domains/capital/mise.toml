@@ -317,3 +317,12 @@ for symbol in SNDKUSDT SOXLUSDT; do
   "$runtime" tools/nautilus_rc9/equity_perp_paper_faults.py --config "config/equity_perp_paper/$symbol.json"
 done
 '''
+
+[tasks."verify:finance:p0"]
+description = "Check opportunity invariants, public tape, execution and PG receipts"
+run = '''
+set -eu
+result="$(z3 -smt2 formal/OpportunityReceiptR1.smt2)"
+test "$result" = "$(printf 'sat\nunsat\nunsat\nunsat\nsat\nunsat\nunsat')"
+uv run --isolated --locked --group test python -m pytest -q tests/test_usdm_tape.py tests/test_usdm_prints.py tests/test_execution_realism.py tests/test_opportunity_ledger.py
+'''

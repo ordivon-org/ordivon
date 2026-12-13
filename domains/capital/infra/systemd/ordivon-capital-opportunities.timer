@@ -1,0 +1,10 @@
+[Unit]
+Description=Check newly due paper opportunity receipts each minute
+
+[Timer]
+OnCalendar=*-*-* *:*:20 UTC
+Persistent=true
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

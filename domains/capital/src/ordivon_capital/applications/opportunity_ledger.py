@@ -1,0 +1,375 @@
+"""Transactional projections of frozen lab windows and distinct precommitted public IOC evidence."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable
+from decimal import localcontext
+
+from psycopg import Connection
+from psycopg.types.json import Jsonb
+
+from ordivon_capital.applications import research_lab as lab
+from ordivon_capital.research.opportunity import Side, Window, components, page, total
+from ordivon_capital.research.opportunity_execution import Plan, evidence_trip, plan
+from ordivon_capital.research.opportunity_replay import reconstruct
+from ordivon_capital.research.perp_experiment import (
+    DAY,
+    HISTORY,
+    TRAIN,
+    VALID,
+    digest,
+    validate_panel,
+)
+from ordivon_capital.trading.usdm_protocol import require
+
+TAPE_FLUSH_MS = 3000
+
+
+def ready_ms(spec: Plan) -> int:
+    return spec["exit_ms"] + spec["latency_ms"] + spec["max_gap_ms"] + TAPE_FLUSH_MS
+
+
+DDL = """
+CREATE TABLE IF NOT EXISTS public.research_opportunities(
+ experiment text NOT NULL, segment text NOT NULL, source_receipt text NOT NULL,
+ ledger_digest text NOT NULL, body jsonb NOT NULL,
+ PRIMARY KEY(experiment,segment,source_receipt));
+CREATE TABLE IF NOT EXISTS public.research_ioc_events(
+ experiment text NOT NULL, opportunity text NOT NULL, seq int NOT NULL, receipt text NOT NULL UNIQUE,
+ body jsonb NOT NULL, PRIMARY KEY(opportunity,seq));
+CREATE INDEX IF NOT EXISTS research_ioc_experiment_idx ON public.research_ioc_events(experiment,opportunity,seq);
+"""
+
+
+def _sources(db, experiment):
+    rows = lab.read_rows(db, experiment)
+    require(len(rows) >= 4, "TEST_REQUIRED")
+    data = lab.payloads(rows)
+    spec, snap = data[:2]
+    cut = spec["cut"]
+    require(
+        digest(spec["contract"]) == spec["contractDigest"]
+        and digest(snap["panel"]) == snap["snapshotDigest"],
+        "CORRUPT_OPPORTUNITY_SOURCE",
+    )
+    lab.verify_decisions(rows)
+    validate_panel(snap["panel"], cut - HISTORY * DAY, HISTORY)
+    refs = {
+        "validation": (2, cut - (HISTORY - TRAIN) * DAY, cut - (HISTORY - VALID) * DAY),
+        "historicalOOS": (3, cut - (HISTORY - VALID) * DAY, cut),
+    }
+    forward = [i for i, p in enumerate(data) if i >= 5 and "forward" in p]
+    if forward:
+        refs["forwardPaper"] = (
+            forward[-1],
+            snap["paperStartMs"],
+            snap["paperStartMs"] + lab.checkpoint(rows)["paperDays"] * DAY,
+        )
+    for i, start, end in refs.values():
+        metrics = data[i]["metrics"]
+        require(
+            metrics["startMs"] == start and metrics["endMs"] + 1 == end,
+            "OPPORTUNITY_PARTITION_CHANGED",
+        )
+    return rows, refs
+
+
+def sync(db: Connection, experiment: str) -> dict:
+    with db.transaction():
+        rows, refs = _sources(db, experiment)
+        data = lab.payloads(rows)
+        summary = {}
+        for w, (i, _, _) in refs.items():
+            panel = lab.forward_panel(data) if w == "forwardPaper" else data[1]["panel"]
+            receipt = rows[i][1]
+            metrics = data[i]["metrics"]
+            groups = reconstruct(data[0], panel, metrics, data[2]["model"], receipt)
+            doc = dict(
+                experiment=experiment,
+                window=w,
+                sourceReceipt=receipt,
+                snapshotDigest=digest(panel),
+                origin="RECONSTRUCTED",
+                fundingIncluded=True,
+                tradeDigest=metrics["candidate"]["tradeDigest"],
+                groups=groups,
+            )
+            h = digest(doc)
+            db.execute(
+                """INSERT INTO public.research_opportunities
+                (experiment,segment,source_receipt,ledger_digest,body)
+                VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                (experiment, w, receipt, h, Jsonb(doc)),
+            )
+            require(
+                _projection(db, experiment, w, receipt)["ledgerDigest"] == h, "OPPORTUNITY_CONFLICT"
+            )
+            summary[w] = dict(
+                sourceReceipt=receipt,
+                ledgerDigest=h,
+                groupCount=len(groups),
+                tradeCount=sum(len(g["trades"]) for g in groups),
+                netUSDT=total(groups)["netUSDT"],
+            )
+        return dict(
+            experiment=experiment, receipt=rows[-1][1], windows=summary, financialWrites=False
+        )
+
+
+def _projection(db, eid, window, receipt):
+    record = db.execute(
+        """SELECT ledger_digest,body FROM public.research_opportunities
+        WHERE experiment=%s AND segment=%s AND source_receipt=%s""",
+        (eid, window, receipt),
+    ).fetchone()
+    require(record, "SYNC_OPPORTUNITIES_REQUIRED")
+    h, doc = record
+    require(
+        digest(doc) == h
+        and doc["sourceReceipt"] == receipt
+        and doc["window"] == window
+        and doc["experiment"] == eid,
+        "CORRUPT_OPPORTUNITY_LEDGER",
+    )
+    return dict(**doc, ledgerDigest=h)
+
+
+def query(
+    db: Connection,
+    experiment: str,
+    window: Window = "historicalOOS",
+    symbol: str | None = None,
+    side: Side | None = None,
+    limit: int = 10,
+    offset: int = 0,
+) -> dict:
+    if window == "executionPaper":
+        doc = _execution_projection(db, experiment)
+    else:
+        rows, refs = _sources(db, experiment)
+        require(window in refs, "UNAVAILABLE_WINDOW")
+        doc = _projection(db, experiment, window, rows[refs[window][0]][1])
+    groups = doc.pop("groups")
+    return dict(**doc, **page(groups, symbol, side, limit, offset))
+
+
+def _clock(db):
+    return db.execute(
+        "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint"
+    ).fetchone()[0]
+
+
+def _lock(db, oid):
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (oid,))
+
+
+def _id(spec):
+    return digest([spec[k] for k in ("experiment", "symbol", "side", "entry_ms")])
+
+
+def _event(db, oid, spec, timestamp, prior=None, evidence=None):
+    seq = prior["sequence"] + 1 if prior else 0
+    body = dict(
+        experiment=spec["experiment"],
+        opportunity=oid,
+        sequence=seq,
+        previous=prior["receipt"] if prior else None,
+        state=evidence["state"] if evidence else "REGISTERED",
+        spec=spec,
+        readyMs=ready_ms(spec),
+        registeredMs=prior["registeredMs"] if prior else timestamp,
+        settledMs=timestamp if prior else None,
+        evidence=evidence,
+        financialWrites=False,
+    )
+    receipt = digest(body)
+    db.execute(
+        """INSERT INTO public.research_ioc_events
+        (experiment,opportunity,seq,receipt,body) VALUES(%s,%s,%s,%s,%s)""",
+        (spec["experiment"], oid, seq, receipt, Jsonb(body)),
+    )
+    return dict(**body, receipt=receipt)
+
+
+def _heads(db, *, eid=None, oid=None) -> list[dict]:
+    records = db.execute(
+        """SELECT experiment,opportunity,seq,receipt,body FROM public.research_ioc_events
+          WHERE (%s::text IS NULL OR experiment=%s) AND (%s::text IS NULL OR opportunity=%s)
+          ORDER BY opportunity,seq""",
+        (eid, eid, oid, oid),
+    )
+    heads = {}
+    for key, identifier, seq, receipt, body in records:
+        prev = heads.get(identifier)
+        spec = body["spec"]
+        require(
+            body["experiment"] == spec["experiment"] == key
+            and _id(spec) == identifier == body["opportunity"]
+            and body["financialWrites"] is False
+            and seq == body["sequence"]
+            and receipt == digest(body)
+            and body["registeredMs"] < spec["entry_ms"],
+            "CORRUPT_IOC_RECEIPT",
+        )
+        if not prev:
+            require(
+                seq == 0
+                and body["previous"] is None
+                and body["evidence"] is None
+                and body["state"] == "REGISTERED"
+                and body["settledMs"] is None,
+                "MISSING_REGISTRATION",
+            )
+        else:
+            require(
+                prev["state"] in ("REGISTERED", "INCOMPLETE")
+                and seq == prev["sequence"] + 1
+                and body["previous"] == prev["receipt"]
+                and body["registeredMs"] == prev["registeredMs"]
+                and spec == prev["spec"]
+                and body["settledMs"] >= max(ready_ms(spec), prev["settledMs"] or 0)
+                and body["state"] == body["evidence"]["state"],
+                "ILLEGAL_IOC_TRANSITION",
+            )
+            evidence_trip(identifier, spec, body["evidence"])
+        heads[identifier] = dict(**body, receipt=receipt)
+    return sorted(heads.values(), key=lambda row: (row["registeredMs"], row["opportunity"]))
+
+
+def inspect_registration(db: Connection, opportunity: str) -> dict:
+    rows = _heads(db, oid=opportunity)
+    require(len(rows) == 1, "UNKNOWN_OPPORTUNITY")
+    return rows[0]
+
+
+def list_registrations(
+    db: Connection, experiment: str | None = None, limit: int = 10, offset: int = 0
+) -> dict:
+    require(
+        type(limit) is int and 1 <= limit <= 100 and type(offset) is int and offset >= 0,
+        "INVALID_PAGE",
+    )
+    rows = _heads(db, eid=experiment)
+    if experiment is None:
+        rows.reverse()
+    end = offset + limit
+    return dict(
+        experiment=experiment,
+        entries=rows[offset:end],
+        nextOffset=end if end < len(rows) else None,
+        financialWrites=False,
+    )
+
+
+def register(
+    db: Connection,
+    experiment: str,
+    symbol: str,
+    side: Side,
+    quantity: str,
+    entry_ms: int,
+    exit_ms: int,
+    entry_limit: str,
+    exit_limit: str,
+    planned_risk_usdt: str,
+    latency_ms: int = 0,
+    depth_fraction: str = "1",
+    max_gap_ms: int = 2000,
+) -> dict:
+    spec = plan(
+        experiment,
+        symbol,
+        side,
+        quantity,
+        entry_ms,
+        exit_ms,
+        entry_limit,
+        exit_limit,
+        planned_risk_usdt,
+        latency_ms,
+        depth_fraction,
+        max_gap_ms,
+    )
+    oid = _id(spec)
+    with db.transaction():
+        _lock(db, oid)
+        rows = _heads(db, oid=oid)
+        if rows:
+            require(spec == rows[0]["spec"], "REGISTRATION_CONFLICT")
+            return rows[0]
+        at = _clock(db)
+        require(at < entry_ms, "PAST_DECISION")
+        return _event(db, oid, spec, at)
+
+
+def settle(db: Connection, opportunity: str, reader: Callable[[Plan], dict]) -> dict:
+    with db.transaction():
+        _lock(db, opportunity)
+        prev = inspect_registration(db, opportunity)
+        if prev["state"] not in ("REGISTERED", "INCOMPLETE"):
+            return prev
+        spec = prev["spec"]
+        require(_clock(db) >= ready_ms(spec), "WAIT_FOR_EXIT_WINDOW")
+        evidence = reader(spec.copy())
+        evidence_trip(opportunity, spec, evidence)
+        if prev["evidence"] == evidence:
+            return prev
+        at = _clock(db)
+        require(at >= max(ready_ms(spec), prev["settledMs"] or 0), "RESEARCH_CLOCK_REGRESSION")
+        return _event(db, opportunity, spec, at, prev, evidence)
+
+
+def _execution_projection(db, experiment):
+    heads = _heads(db, eid=experiment)
+    counts = Counter(row["state"] for row in heads)
+    receipt = digest([row["receipt"] for row in heads])
+    with localcontext(prec=72):
+        groups = components(
+            [
+                evidence_trip(r["opportunity"], r["spec"], r["evidence"])
+                for r in heads
+                if r["state"] == "CLOSED"
+            ]
+        )
+    return dict(
+        experiment=experiment,
+        window="executionPaper",
+        sourceReceipt=receipt,
+        snapshotDigest=digest([row["evidence"]["tapeDigest"] for row in heads if row["evidence"]]),
+        ledgerDigest=digest([receipt, groups]),
+        origin="PRE_REGISTERED",
+        fundingIncluded=False,
+        executionOnly=True,
+        slippageEmbeddedInFills=True,
+        distributionScope="CLOSED_CONDITIONAL",
+        groups=groups,
+        executionCounts=dict(counts),
+        executionTotal=len(heads),
+        unresolved=sum(counts[k] for k in ("REGISTERED", "OPEN", "INCOMPLETE")),
+    )
+
+
+def pending(db: Connection, now_ms: int, limit: int = 32) -> list[str]:
+    require(type(now_ms) is int and type(limit) is int and 0 < limit <= 256, "INVALID_DUE_QUERY")
+    rows = db.execute(
+        """
+        SELECT e.opportunity FROM public.research_ioc_events e
+        WHERE (e.seq=0 AND e.body->>'state'='REGISTERED'
+           OR (e.body->>'state'='INCOMPLETE'
+             AND (e.body->'evidence'->'reasons'->>0) IN
+                 ('ENTRY_MISSING_ARRIVAL_BOOK','EXIT_MISSING_ARRIVAL_BOOK',
+                  'ENTRY_MISSING_DECISION_BOOK','EXIT_MISSING_DECISION_BOOK')
+             AND (e.body->>'settledMs')::bigint + 30000 <= %s
+             AND (e.body->'spec'->>'exit_ms')::bigint +
+                 (e.body->'spec'->>'latency_ms')::bigint +
+                 (e.body->'spec'->>'max_gap_ms')::bigint + %s + 300000 >= %s))
+        AND NOT EXISTS (SELECT 1 FROM public.research_ioc_events next
+             WHERE next.opportunity=e.opportunity AND next.seq>e.seq)
+        AND (e.body->'spec'->>'exit_ms')::bigint + (e.body->'spec'->>'latency_ms')::bigint
+            + (e.body->'spec'->>'max_gap_ms')::bigint + %s <= %s
+        ORDER BY e.seq,(e.body->'spec'->>'exit_ms')::bigint,e.opportunity LIMIT %s
+    """,
+        (now_ms, TAPE_FLUSH_MS, now_ms, TAPE_FLUSH_MS, now_ms, limit),
+    )
+    return [r[0] for r in rows]

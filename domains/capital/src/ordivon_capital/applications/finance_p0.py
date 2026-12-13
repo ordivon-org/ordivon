@@ -1,0 +1,290 @@
+"""Public high-frequency tape and research-only receipts. No broker imports or dispatch."""
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+from contextlib import closing
+from itertools import islice
+
+import psycopg
+
+from ordivon_capital.markets import usdm_prints as prints
+from ordivon_capital.markets import usdm_tape as tape
+from ordivon_capital.research.execution_realism import replay_ioc
+from ordivon_capital.research.opportunity_execution import plan
+from ordivon_capital.trading.usdm_protocol import SYMBOLS, require
+
+MS = 1000000
+
+
+def digest(value):
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
+
+
+def replay(spec, root=tape.ROOT):
+    symbol = spec["symbol"]
+    start, end = spec["entry_ms"] * MS, spec["exit_ms"] * MS
+    latency = spec["latency_ms"] * MS
+    gap = spec["max_gap_ms"] * MS
+    require(time.time_ns() >= end + latency, "WAIT_FOR_EXIT_WINDOW")
+    problem = None
+    try:
+        contract = tape.contract_at(root, symbol, start)
+        final = tape.contract_at(root, symbol, end)
+        if any(final[k] != contract[k] for k in ("instrument", "takerFee")):
+            problem = "CONTRACT_CHANGED_DURING_REPLAY"
+    except ValueError as exc:
+        problem = str(exc)
+        contract = {"digest": None, "feeObservedMs": None, "takerFee": "0", "instrument": {}}
+    proof = hashlib.sha256(digest([spec, contract["digest"]]).encode())
+    count = 0
+
+    def frames():
+        nonlocal count
+        for row in tape.scan(
+            root, symbol, "depth20@100ms", max(1, start - gap), end + latency + gap + 1
+        ):
+            data = row["data"]
+            proof.update(bytes.fromhex(row["blockDigest"]))
+            proof.update(str(row["received_ns"]).encode())
+            count += 1
+            yield dict(
+                symbol=symbol,
+                received_ns=row["received_ns"],
+                event_ms=row["event_ms"],
+                epoch=row["epoch"],
+                update_id=row["update_id"],
+                previous_update_id=data["pu"],
+                bids=data["b"],
+                asks=data["a"],
+            )
+
+    with closing(frames()) as stream:
+        result = replay_ioc(
+            () if problem else stream,
+            symbol=symbol,
+            leg=spec["side"],
+            quantity=spec["quantity"],
+            decision_ns=start,
+            exit_ns=end,
+            entry_limit=spec["entry_limit"],
+            exit_limit=spec["exit_limit"],
+            planned_risk_usdt=spec["planned_risk_usdt"],
+            rules=contract["instrument"],
+            taker_fee=contract["takerFee"],
+            latency_ms=spec["latency_ms"],
+            depth_fraction=spec["depth_fraction"],
+            max_gap_ms=spec["max_gap_ms"],
+        )
+    if problem:
+        result.update(state="INCOMPLETE", reasons=[problem])
+    return dict(
+        **result,
+        tapeDigest=proof.hexdigest(),
+        frameCount=count,
+        contractDigest=contract["digest"],
+        feeObservedMs=contract["feeObservedMs"],
+    )
+
+
+def read_tape(root, symbol, kind, start_ns, end_ns, limit=10, after_id=None):
+    require(
+        symbol in SYMBOLS and 0 < start_ns < end_ns < 2**63 and 1 <= limit <= 100, "INVALID_WINDOW"
+    )
+    if kind == "trade":
+        records = prints.read(root, symbol, start_ns, end_ns, limit + 1, after_id)
+        entries = [
+            dict(receivedNs=str(r["received_ns"]), id=r["id"], tradeMs=r["time"], data=r)
+            for r in records
+        ]
+    else:
+        with closing(tape.scan(root, symbol, kind, start_ns, end_ns)) as raw:
+            entries = [
+                dict(
+                    receivedNs=str(r["received_ns"]),
+                    id=r["update_id"],
+                    eventMs=r["event_ms"],
+                    tradeMs=r["data"]["T"],
+                    epoch=r["epoch"],
+                    data=r["data"],
+                    blockDigest=r["blockDigest"],
+                )
+                for r in islice(
+                    (
+                        v
+                        for v in raw
+                        if after_id is None
+                        or v["received_ns"] > start_ns
+                        or v["update_id"] > after_id
+                    ),
+                    limit + 1,
+                )
+            ]
+    page = entries[:limit]
+    more = len(entries) > limit
+    return dict(
+        symbol=symbol,
+        kind=kind,
+        entries=page,
+        digest=digest(page),
+        financialWrites=False,
+        nextStartNs=page[-1]["receivedNs"] if more else None,
+        nextAfterId=page[-1]["id"] if more else None,
+    )
+
+
+def owner_running(root):
+    import fcntl
+
+    try:
+        with (root / "owner.lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return False
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def tape_status(root):
+    now = time.time_ns()
+    trade = prints.status(root)
+    running = owner_running(root)
+    blocks = [] if running else ["COLLECTOR_OFFLINE"]
+    if not (root / "tape.sqlite").exists():
+        result = dict(
+            streams={},
+            workers={},
+            latestContractNs=None,
+            tapeBytes=0,
+            freeBytes=0,
+            diskReserveBytes=16 << 30,
+        )
+        blocks.append("TAPE_UNINITIALIZED")
+    else:
+        result = tape.status(root, now)
+        if not tape.capacity(root):
+            blocks.append("DISK_RESERVE")
+    for symbol in sorted(SYMBOLS):
+        if trade[symbol]["state"] != "OK":
+            blocks.append(symbol + ":" + trade[symbol]["state"])
+        for suffix in tape.EVENTS:
+            key = symbol.lower() + "@" + suffix
+            state = result["streams"].get(key, {}).get("state", "MISSING")
+            if state != "CURRENT":
+                blocks.append(key + ":" + state)
+    ns = result["latestContractNs"]
+    if not ns or now - ns > 3600 * 10**9:
+        blocks.append("CONTRACT_STALE")
+    return dict(
+        **result,
+        nowNs=str(now),
+        collectorRunning=running,
+        trades=trade,
+        issues=blocks,
+        totalBytes=sum(p.stat().st_size for p in root.glob("*.sqlite*") if p.is_file()),
+        financialWrites=False,
+        tradePollSeconds=prints.PERIOD,
+        depthCadenceMs=100,
+    )
+
+
+def safe_reason(exc):
+    return (
+        str(exc)
+        if isinstance(exc, ValueError) and re.fullmatch("[A-Z0-9_]{2,100}", str(exc))
+        else type(exc).__name__
+    )
+
+
+def sweep(db):
+    from ordivon_capital.applications import opportunity_ledger as ledger
+    from ordivon_capital.applications.research_lab import now_ms
+
+    results = []
+    due = db.execute("""SELECT DISTINCT e.experiment FROM public.research_events e
+          WHERE (e.seq=3 OR (e.body->>'action'='OBSERVE_PAPER' AND e.body->'data' ? 'forward'))
+          AND NOT EXISTS (SELECT 1 FROM public.research_events n WHERE n.experiment=e.experiment
+            AND n.seq>e.seq AND n.body->>'action'='OBSERVE_PAPER')
+          AND NOT EXISTS (SELECT 1 FROM public.research_opportunities o
+            WHERE e.experiment=o.experiment AND e.receipt=o.source_receipt)""").fetchall()
+    for oid in ledger.pending(db, now_ms()):
+        try:
+            row = ledger.settle(db, oid, replay)
+            results.append(dict(opportunity=oid, state=row["state"], receipt=row["receipt"]))
+        except Exception as exc:
+            results.append(dict(opportunity=oid, error=safe_reason(exc)))
+    for (eid,) in due:
+        try:
+            row = ledger.sync(db, eid)
+            results.append(dict(experiment=eid, receipt=row["receipt"]))
+        except Exception as exc:
+            results.append(dict(experiment=eid, error=safe_reason(exc)))
+    return dict(
+        results=results, ok=not any("error" in row for row in results), financialWrites=False
+    )
+
+
+def execute(operation, p):
+    if operation == "status":
+        return tape_status(tape.ROOT)
+    if operation == "read":
+        args = dict(p)
+        for k in ("start_ns", "end_ns"):
+            args[k] = int(args[k])
+        return read_tape(tape.ROOT, **args)
+    if operation == "replay":
+        params = {"max_gap_ms": 2000, "depth_fraction": "1", "latency_ms": 0, **p}
+        return replay(plan(experiment="0" * 64, **params))
+    from ordivon_capital.applications import opportunity_ledger as ledger
+
+    with psycopg.connect(
+        os.environ["ORDIVON_RESEARCH_DSN"], connect_timeout=3, autocommit=True
+    ) as db:
+        require(
+            db.info.dbname == "ordivon_research" and db.info.user == "ordivon_research",
+            "WRONG_STORE",
+        )
+        db.execute("SET lock_timeout='5s'")
+        if operation == "initialize":
+            db.execute(ledger.DDL)
+            return dict(initialized=True)
+        if operation == "sweep":
+            return sweep(db)
+        if operation == "settle":
+            return ledger.settle(db, p["opportunity"], replay)
+        ops = dict(
+            sync=ledger.sync,
+            query=ledger.query,
+            list_registrations=ledger.list_registrations,
+            inspect_registration=ledger.inspect_registration,
+            register=ledger.register,
+        )
+        require(operation in ops, "UNKNOWN_OPERATION")
+        return ops[operation](db, **p)
+
+
+if __name__ == "__main__":
+    try:
+        operation, params = ("sweep", {}) if sys.argv[1:] == ["--sweep"] else json.load(sys.stdin)
+        answer = execute(operation, params)
+        print(json.dumps(answer, allow_nan=False))
+        if not answer.get("ok", True):
+            raise SystemExit(1)
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        OverflowError,
+        sqlite3.Error,
+        psycopg.Error,
+        OSError,
+    ) as exc:
+        print(json.dumps(dict(error=safe_reason(exc))))
+        raise SystemExit(1) from None
