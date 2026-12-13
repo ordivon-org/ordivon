@@ -301,6 +301,7 @@ def readback(dsn: str, config: RunConfig) -> dict:
             "status": "VERIFIED",
             "shared_budget": verify_budget(db, config, state, rows) if config.signed else None,
             "exposure_minor": state.exposure_minor(config),
+            "fill_times_ms": [f.opened for f in state.fills],
             "execution_cursor": e,
             "policy_cursor": p,
             "target": policy.target,

@@ -50,6 +50,7 @@ class PerpetualPaperReadback(BaseModel):
     funding_minor: int | None = None
     realized_minor: int | None = None
     fills: int | None = None
+    fill_times_ms: list[int] = Field(default_factory=list, exclude=True)
     settled_rates: int | None = None
     last_funding_ms: int | None = None
     next_funding_ms: int | None = None

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 
 import psycopg
@@ -41,7 +42,12 @@ def sweep(db, revision):
                     }
                 )
         except Exception as exc:
-            results.append(dict(experiment=experiment, phase=Phase.PAPER, error=type(exc).__name__))
+            reason = (
+                str(exc)
+                if isinstance(exc, ValueError) and re.fullmatch("[A-Z_]{3,64}", str(exc))
+                else type(exc).__name__
+            )
+            results.append(dict(experiment=experiment, phase=Phase.PAPER, error=reason))
     return results
 
 

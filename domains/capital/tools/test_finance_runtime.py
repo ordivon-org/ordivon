@@ -8,6 +8,19 @@ from ordivon_capital.trading.usdm_protocol import Intent
 
 
 class DiagnosticsTest(unittest.TestCase):
+    def test_native_fills_belong_to_verified_holdout_only(self):
+        from finance_equity_perp_mcp import PerpetualPaperReadback
+        from finance_lab_mcp import observed_fills
+
+        row = PerpetualPaperReadback(
+            symbol="QQQUSDT", status="VERIFIED", fills=4, fill_times_ms=[1, 10, 19, 20]
+        )
+        self.assertEqual(observed_fills(row, 10, 20), 2)
+        self.assertEqual(observed_fills(row, 21, 30), 0)
+        row.status = "UNKNOWN"
+        self.assertEqual(observed_fills(row, 10, 20), 0)
+        self.assertNotIn("fill_times_ms", row.model_dump())
+
     def test_no_margin_does_not_disable_reduction(self):
         session = agent.UsdmRecovery(
             phase="READY",

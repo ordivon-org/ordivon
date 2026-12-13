@@ -123,7 +123,19 @@ def test_pg_restart_idempotent_receipts_and_forward_only_promotion(monkeypatch, 
 
     def call(op, **params):
         with psycopg.connect(dsn) as db:
-            return lab.execute(db, op, params, REV, lambda: dict(blockers=blocks, revision=REV))
+            return lab.execute(
+                db,
+                op,
+                params,
+                REV,
+                lambda start: dict(
+                    blockers=blocks,
+                    revision=REV,
+                    startMs=start,
+                    endMs=start + 14 * e.DAY,
+                    nativePaperFills={s: 1 for s in e.UNIVERSE},
+                ),
+            )
 
     blocks = ["NO_AVAILABLE_BUDGET"]
     family = e.Hypothesis.CURRENT if win else e.Hypothesis.REVERT
@@ -145,6 +157,9 @@ def test_pg_restart_idempotent_receipts_and_forward_only_promotion(monkeypatch, 
     head = step("TEST")
     assert call("replay", experiment=eid)["matched"]
     assert not head["financialWrites"]
+    audit = call("audit", experiment=eid)
+    assert audit["matched"] and audit["independentCandidate"] is (not win)
+    assert audit["receipt"] == head["receipt"]
     if not win:
         assert head["phase"] == "ELIMINATED" and not head["nextAction"]
         assert step("ADMIT_PAPER")["phase"] == "ELIMINATED"
@@ -174,6 +189,20 @@ def test_pg_restart_idempotent_receipts_and_forward_only_promotion(monkeypatch, 
     head = step("OBSERVE_PAPER")
     assert head["paperDays"] == 14 and head["phase"] == "LIVE_REVIEW"
     assert tick() == []
+    with psycopg.connect(dsn) as db:
+        rows = lab.read_rows(db, eid)
+    early = copy.deepcopy(rows)
+    early[-1][2]["recordedMs"] -= 1
+    with pytest.raises(ValueError, match="INVALID_HOLDOUT_TIME"):
+        lab.verify_decisions(early)
+    wrong = copy.deepcopy(rows)
+    wrong[-1][2]["phase"] = "ELIMINATED"
+    with pytest.raises(ValueError, match="FORWARD_VERDICT_MISMATCH"):
+        lab.verify_decisions(wrong)
+    changed = copy.deepcopy(rows)
+    changed[1][2]["data"]["plan"]["plan"]["trialsPlanned"] = 20
+    with pytest.raises(ValueError, match="PLAN_MISMATCH"):
+        lab.verify_decisions(changed)
     assert step("REVIEW_LIVE")["reasons"] == blocks
     blocks = []
     head = step("REVIEW_LIVE")
@@ -186,3 +215,60 @@ def test_pg_restart_idempotent_receipts_and_forward_only_promotion(monkeypatch, 
         )
     with pytest.raises(ValueError, match="CORRUPT_CHAIN"):
         call("status", experiment=eid)
+
+
+def test_pinned_release_rejects_absence_tamper_review_and_unknown_revision(tmp_path, monkeypatch):
+    import hashlib
+
+    from ordivon_capital.applications import research_release as old
+
+    monkeypatch.setattr(old, "RELEASES", tmp_path)
+    spec = lab.proposal(e.Hypothesis.REVERT, CUT, REV)
+    with pytest.raises(ValueError, match="FROZEN_RELEASE_MISSING"):
+        old.frozen_root(spec)
+    with pytest.raises(ValueError, match="INVALID_REVISION"):
+        old.frozen_root({**spec, "revision": "../other"})
+    root = tmp_path / REV / "domains/capital"
+    root.mkdir(parents=True)
+    (root / "REVISION").write_text(REV)
+    for name in spec["contract"]["sources"]:
+        file = root / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"sample")
+        spec["contract"]["sources"][name] = hashlib.sha256(b"sample").hexdigest()
+    assert old.frozen_root(spec) == root
+    with pytest.raises(ValueError, match="CURRENT_LIVE_REVIEW_REQUIRED"):
+        old.run_frozen(spec, "advance", dict(action="REVIEW_LIVE"))
+    (root / "uv.lock").write_bytes(b"different")
+    with pytest.raises(ValueError, match="FROZEN_SOURCE_CHANGED"):
+        old.frozen_root(spec)
+
+
+def test_only_coordinator_upgrades_can_reuse_execution_binding():
+    frozen = lab.contract()
+    current = copy.deepcopy(frozen)
+    current["sources"]["src/ordivon_capital/applications/research_lab.py"] = "changed"
+    assert lab.compatible_execution(frozen, current)
+    current["configs"][e.UNIVERSE[0]]["clip_lots"] += 1
+    assert not lab.compatible_execution(frozen, current)
+    assert not lab.valid_native_window(
+        dict(startMs=CUT, endMs=CUT + e.FORWARD * e.DAY, nativePaperFills={}), CUT
+    )
+
+
+def test_fraction_reconstruction_for_long_short_funding_and_forged_net():
+    from ordivon_capital.research.reversal_audit import audit_reversal
+
+    x = lab.proposal(e.Hypothesis.REVERT, CUT, REV)
+    panel = fixture(CUT, 12)
+    for rows in panel.values():
+        rows[203][2] = "62"
+        rows[221][2] = "40"
+        rows[208][3][1] = "0.0001"
+        rows[224][3][1] = "-0.0005"
+    score = e.evaluate(panel, x["contract"]["configs"], e.Hypothesis.REVERT, {}, 8, 12)
+    audit = audit_reversal(x, panel, score)
+    assert all(r["trades"] > 0 and D(r["fundingUSDT"]) > 0 for r in audit["symbols"].values())
+    score["candidate"]["netUSDT"] = "999"
+    with pytest.raises(ValueError, match="CASH_ATTRIBUTION_MISMATCH"):
+        audit_reversal(x, panel, score)

@@ -22,7 +22,8 @@ UV_OFFLINE=1 bash scripts/run-usdm-account-session --help >/dev/null
 if [[ -r /etc/ordivon-capital-research/lab.conf ]]; then
     source /etc/ordivon-capital-research/lab.conf
     export ORDIVON_RESEARCH_DSN
-    PYTHONPATH=src .venv/bin/python -m ordivon_capital.applications.research_lab <<< '["initialize",{}]'
+    PYTHONPATH=src .venv/bin/python -m ordivon_capital.applications.research_lab <<< '["initialize",{}]' | \
+        .venv/bin/python -c 'import json,sys; r=json.load(sys.stdin); print(json.dumps(r)); sys.exit(r.get("initialized") is not True)'
     unset ORDIVON_RESEARCH_DSN
 fi
 test -r /etc/ordivon-capital-usdm/observer.conf

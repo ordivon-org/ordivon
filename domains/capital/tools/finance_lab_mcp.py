@@ -98,7 +98,10 @@ class Experiment(Entry):
     forwardPaper: Evaluation | None = None
     financialWrites: Literal[False] = False
     submissionAllowed: Literal[False] = False
+    paperMode: Literal["FORWARD_BAR_SIMULATION"] = "FORWARD_BAR_SIMULATION"
     forwardTimerActive: bool | None = None
+    lastSweepResult: str | None = None
+    observationDue: bool | None = None
     executionAdapter: Literal["SIGNED_DIRECTIONAL", "UNBOUND"] = "UNBOUND"
 
 
@@ -109,6 +112,39 @@ class Reproduction(BaseModel):
     historicalDigest: Key
     independentReproduction: Literal[False]
     financialWrites: Literal[False]
+
+
+class Contribution(BaseModel):
+    netUSDT: str
+    grossUSDT: str
+    feesUSDT: str
+    slippageUSDT: str
+    fundingUSDT: str
+    turnoverUSDT: str
+    trades: int
+
+
+class Breakdown(BaseModel):
+    largestContributor: str
+    largestShareOfNet: str | None
+    excludingLargestNetUSDT: str
+    maxDrawdown: str
+    symbols: dict[str, Contribution]
+
+
+class Audit(Entry):
+    hypothesis: Hypothesis
+    revision: str
+    currentRevision: str
+    archivedEngine: bool
+    snapshotDigest: Key
+    matched: bool
+    registeredAtSameCut: int
+    independentCandidate: bool
+    attribution: dict[str, Breakdown]
+    paperMode: Literal["FORWARD_BAR_SIMULATION"] = "FORWARD_BAR_SIMULATION"
+    financialWrites: Literal[False]
+    submissionAllowed: Literal[False] = False
 
 
 def request(operation, **params):
@@ -139,7 +175,11 @@ def request(operation, **params):
         raise ValueError("LAB_UNAVAILABLE_CHECK_STATUS_BEFORE_RETRY") from None
     if "error" in result:
         raise ValueError(result["error"])
-    if "hypothesis" in result:
+    if "hypothesis" in result and operation != "audit":
+        import time
+
+        if result.get("nextObservationMs"):
+            result["observationDue"] = time.time_ns() // 1000000 >= result["nextObservationMs"]
         result["executionAdapter"] = (
             "SIGNED_DIRECTIONAL" if result["hypothesis"] == Hypothesis.CURRENT else "UNBOUND"
         )
@@ -153,6 +193,25 @@ def request(operation, **params):
             )
         except OSError, subprocess.SubprocessError:
             result["forwardTimerActive"] = None
+        try:
+            props = subprocess.check_output(
+                [
+                    "systemctl",
+                    "show",
+                    "ordivon-capital-research-paper.service",
+                    "-p",
+                    "Result",
+                    "-p",
+                    "ExecMainStartTimestampMonotonic",
+                ],
+                timeout=3,
+                text=True,
+            )
+            fields = dict(line.split("=", 1) for line in props.splitlines())
+            if fields.get("ExecMainStartTimestampMonotonic", "0") != "0":
+                result["lastSweepResult"] = fields.get("Result")
+        except OSError, ValueError, subprocess.SubprocessError:
+            result["lastSweepResult"] = None
     return result
 
 
@@ -220,8 +279,19 @@ def register_lab(server):
         """After TEST, refit from frozen PG inputs, recompute benchmarks and verify the verdict offline. Same-engine reproduction."""
         return Reproduction(**request("replay", experiment=experiment))
 
+    @server.tool(annotations=read)
+    def finance_lab_audit(experiment: Key) -> Audit:
+        """Verify receipts, timing, replay and verdict after TEST. Reversal also has an independent exact cash ledger by symbol. Same-cut count covers this registry only."""
+        return Audit(**request("audit", experiment=experiment))
 
-def live_checks():
+
+def observed_fills(journal, start, end):
+    return (
+        sum(start <= t < end for t in journal.fill_times_ms) if journal.status == "VERIFIED" else 0
+    )
+
+
+def live_checks(start, end):
     from finance_agent_mcp import (
         finance_clock_refresh,
         finance_discover,
@@ -232,13 +302,15 @@ def live_checks():
 
     rev = revision()
     blocks = []
+    counts = {}
     if active_revision("ordivon-capital-usdm-observe.service") != rev:
         blocks.append("STALE_OBSERVER")
     for symbol in UNIVERSE:
         state = inspect_paper(symbol, rev, PAPER.resolve().name)
         blocks.extend(state.blockers)
-        if not state.journal.fills:
-            blocks.append("NO_NATIVE_PAPER_FILLS")
+        counts[symbol] = observed_fills(state.journal, start, end)
+        if not counts[symbol]:
+            blocks.append("NO_NATIVE_PAPER_FILLS_IN_WINDOW:" + symbol)
     obs = finance_observe_account("usdm", UNIVERSE)
     if not (
         obs.grants
@@ -272,8 +344,13 @@ def live_checks():
         blockers=sorted(set(blocks)),
         checkpoint=view.cursorMs,
         clockMs=clock.observedAtMs,
+        nativePaperFills=counts,
+        startMs=start,
+        endMs=end,
     )
 
 
 if __name__ == "__main__":
-    print(json.dumps(live_checks()))
+    import sys
+
+    print(json.dumps(live_checks(**json.load(sys.stdin))))

@@ -97,6 +97,9 @@ def contract():
         "src/ordivon_capital/research/experiment_protocol.py",
         "src/ordivon_capital/markets/equity_perp_paper_feed.py",
         "src/ordivon_capital/applications/research_lab.py",
+        "src/ordivon_capital/applications/equity_perp_paper_product.py",
+        "src/ordivon_capital/markets/equity_perp_product.py",
+        "src/ordivon_capital/trading/usdm_protocol.py",
     )
     return dict(
         configs=configs,
@@ -237,6 +240,72 @@ def forward_panel(data):
     }
 
 
+def valid_native_window(review, start):
+    return (
+        review.get("startMs") == start
+        and review.get("endMs") == start + FORWARD * DAY
+        and all(
+            type(review.get("nativePaperFills", {}).get(s)) is int
+            and review["nativePaperFills"][s] > 0
+            for s in UNIVERSE
+        )
+    )
+
+
+def verify_decisions(rows):
+    """Verify chronology and terminal decisions independently of the receipt hash chain."""
+    data = payloads(rows)
+    spec, snap = data[:2]
+    times = [event["recordedMs"] for _, _, event in rows]
+    require(times == sorted(times) and times[-1] <= now_ms(), "INVALID_EVENT_TIME")
+    at = round(datetime.fromisoformat(snap["plan"]["plan"]["frozenAt"]).timestamp() * 1000)
+    start = snap["paperStartMs"]
+    require(
+        times[0] <= at <= times[1]
+        and spec["cut"] == at // DAY * DAY
+        and start == spec["cut"] + DAY,
+        "INVALID_FREEZE_TIME",
+    )
+    require(snap["plan"] == freeze_plan(spec, snap["panel"], at), "PLAN_MISMATCH")
+    reasons = verdict(data[2]["metrics"], data[3]["metrics"])
+    expected = Phase.ELIMINATED if reasons else Phase.OOS_PASSED
+    require(rows[3][2]["phase"] == expected and data[3]["reasons"] == reasons, "VERDICT_MISMATCH")
+    if len(rows) <= 4:
+        return
+    if rows[4][2]["phase"] == Phase.ELIMINATED:
+        require(
+            times[4] >= start and data[4]["reasons"] == ["MISSED_PRECOMMITTED_START"],
+            "INVALID_MISSED_START",
+        )
+        return
+    require(times[4] < start, "LATE_ADMISSION")
+    end = spec["cut"]
+    for _, _, event in rows[5:]:
+        record = event["data"]
+        if event["action"] == Action.REVIEW_LIVE:
+            require(
+                end == start + FORWARD * DAY
+                and spec["hypothesis"] == Hypothesis.CURRENT
+                and record["review"]["blockers"] == []
+                and valid_native_window(record["review"], start),
+                "INVALID_LIVE_EVIDENCE",
+            )
+            continue
+        hours = len(record["forward"][UNIVERSE[0]])
+        require(hours > 0 and hours % 24 == 0, "INCOMPLETE_FORWARD_DAY")
+        validate_panel(record["forward"], end, hours // 24)
+        end += hours * HOUR_MS
+        require(
+            start < end <= min(event["recordedMs"], start + FORWARD * DAY), "INVALID_HOLDOUT_TIME"
+        )
+        done = end == start + FORWARD * DAY
+        reasons = verdict(data[3]["metrics"], record["metrics"]) if done else []
+        expected = Phase.PAPER if not done else Phase.ELIMINATED if reasons else Phase.LIVE_REVIEW
+        require(
+            record["reasons"] == reasons and event["phase"] == expected, "FORWARD_VERDICT_MISMATCH"
+        )
+
+
 def reproduce(rows):
     data = payloads(rows)
     require(len(data) >= 4, "TEST_REQUIRED")
@@ -252,6 +321,7 @@ def reproduce(rows):
         v == data[2]["metrics"] and t == data[3]["metrics"] and verdict(v, t) == data[3]["reasons"],
         "HISTORY_MISMATCH",
     )
+    verify_decisions(rows)
     if len(data) > 5:
         combined = forward_panel(data)
         days = len(combined[UNIVERSE[0]]) // 24
@@ -276,13 +346,22 @@ def reproduce(rows):
     )
 
 
-def advance(rows, action, now, live_checks=None):
+def advance(rows, action, now, live_checks=None, archived_proof=None):
     _, _, event = rows[-1]
     phase = Phase(event["phase"])
     require(phase in EDGES and action == EDGES[phase][0], "ILLEGAL_ACTION")
     data = payloads(rows)
     spec = data[0]
-    require(spec["contractDigest"] == digest(contract()), "CONTRACT_CHANGED")
+    require(
+        spec["contractDigest"] == digest(contract())
+        or (
+            action == Action.REVIEW_LIVE
+            and archived_proof
+            and archived_proof["matched"]
+            and archived_proof["receipt"] == rows[-1][1]
+        ),
+        "CONTRACT_CHANGED",
+    )
     config = spec["contract"]["configs"]
     family = spec["hypothesis"]
     if action == Action.FREEZE:
@@ -335,11 +414,12 @@ def advance(rows, action, now, live_checks=None):
             Phase.PAPER if elapsed < FORWARD else Phase.ELIMINATED if reasons else Phase.LIVE_REVIEW
         )
         return state, dict(metrics=metrics, forward=new, reasons=reasons)
-    proof = reproduce(rows)
+    proof = archived_proof or reproduce(rows)
     if family != Hypothesis.CURRENT:
         return None, ["NO_MATCHING_EXECUTION_ADAPTER"]
     if not live_checks or live_checks["blockers"]:
         return None, live_checks["blockers"] if live_checks else ["LIVE_EVIDENCE_MISSING"]
+    require(valid_native_window(live_checks, start), "NATIVE_WINDOW_MISMATCH")
     return Phase.LIVE_ELIGIBLE, dict(proof=proof, review=live_checks)
 
 
@@ -371,6 +451,46 @@ def read_rows(db, eid):
     return rows
 
 
+def audit(db, eid, revision):
+    from ordivon_capital.research.reversal_audit import audit_reversal
+
+    rows = read_rows(db, eid)
+    require(rows, "UNKNOWN_EXPERIMENT")
+    check = execute(db, "replay", dict(experiment=eid), revision)
+    require(check["matched"] and check["receipt"] == rows[-1][1], "REPLAY_HEAD_CHANGED")
+    data = payloads(rows)
+    spec, snap = data[:2]
+    verify_decisions(rows)
+    reports = {}
+    if spec["hypothesis"] == Hypothesis.REVERT:
+        reports["validation"] = audit_reversal(spec, snap["panel"], data[2]["metrics"])
+        reports["historicalOOS"] = audit_reversal(spec, snap["panel"], data[3]["metrics"])
+        forward = [d["metrics"] for d in data[5:] if "forward" in d]
+        if forward:
+            reports["forwardPaper"] = audit_reversal(spec, forward_panel(data), forward[-1])
+    trials = db.execute(
+        """SELECT count(*) FROM public.research_events WHERE seq=0
+       AND body->'data'->>'cut'=%s""",
+        (str(spec["cut"]),),
+    ).fetchone()[0]
+    return dict(
+        experiment=eid,
+        receipt=check["receipt"],
+        phase=rows[-1][2]["phase"],
+        sequence=rows[-1][0],
+        revision=spec["revision"],
+        currentRevision=revision,
+        archivedEngine=digest(contract()) != spec["contractDigest"],
+        hypothesis=spec["hypothesis"],
+        matched=True,
+        independentCandidate=bool(reports),
+        attribution=reports,
+        snapshotDigest=snap["snapshotDigest"],
+        registeredAtSameCut=trials,
+        financialWrites=False,
+    )
+
+
 def execute(db, operation, request, revision, live_reader=None):
     now = now_ms()
     if operation == "list":
@@ -387,6 +507,40 @@ def execute(db, operation, request, revision, live_reader=None):
         eid = digest(spec)
     else:
         eid = request["experiment"]
+    archived = False
+    if operation == "audit":
+        return audit(db, eid, revision)
+    if operation in ("status", "advance", "replay"):
+        first = db.execute(
+            "SELECT receipt,body FROM public.research_events WHERE experiment=%s AND seq=0", (eid,)
+        ).fetchone()
+        require(first, "UNKNOWN_EXPERIMENT")
+        key, body = first
+        require(
+            digest(body) == key and body["experiment"] == eid and digest(body["data"]) == eid,
+            "CORRUPT_CHAIN",
+        )
+        original = body["data"]
+        require(digest(original["contract"]) == original["contractDigest"], "CORRUPT_CONTRACT")
+        if digest(contract()) != original["contractDigest"]:
+            from ordivon_capital.applications.research_release import run_frozen
+
+            require(
+                not os.getenv("ORDIVON_RESEARCH_PINNED") and original["revision"] != revision,
+                "FROZEN_CONTRACT_CHANGED",
+            )
+            archived = True
+            if operation == "replay":
+                rows = read_rows(db, eid)
+                require(len(rows) >= 4, "TEST_REQUIRED")
+                verify_decisions(rows)
+            if operation != "advance" or request.get("action") != Action.REVIEW_LIVE:
+                reply = run_frozen(original, operation, request)
+                if operation == "replay":
+                    require(
+                        reply["receipt"] == rows[-1][1] and reply["matched"], "REPLAY_HEAD_CHANGED"
+                    )
+                return reply
     if operation in ("propose", "advance"):
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (eid,))
     rows = read_rows(db, eid)
@@ -394,12 +548,7 @@ def execute(db, operation, request, revision, live_reader=None):
         return checkpoint(rows) if rows else append(db, eid, rows, "PROPOSE", Phase.PROPOSED, spec)
     require(rows, "UNKNOWN_EXPERIMENT")
     if operation == "status":
-        return checkpoint(
-            rows,
-            ["CONTRACT_CHANGED"]
-            if digest(contract()) != rows[0][2]["data"]["contractDigest"]
-            else [],
-        )
+        return checkpoint(rows)
     if operation == "replay":
         return reproduce(rows)
     require(operation == "advance", "UNKNOWN_OPERATION")
@@ -411,14 +560,39 @@ def execute(db, operation, request, revision, live_reader=None):
         return checkpoint(rows, ["STALE_RECEIPT"])
     if rows[-1][2]["phase"] not in EDGES or EDGES[rows[-1][2]["phase"]][0] != action:
         return checkpoint(rows, ["ILLEGAL_ACTION"])
-    checks = live_reader() if action == Action.REVIEW_LIVE and live_reader else None
-    state, payload = advance(rows, action, now, checks)
+    if action == Action.REVIEW_LIVE and rows[0][2]["data"]["hypothesis"] != Hypothesis.CURRENT:
+        return checkpoint(rows, ["NO_MATCHING_EXECUTION_ADAPTER"])
+    proof = checks = None
+    if action == Action.REVIEW_LIVE:
+        if archived:
+            if not compatible_execution(original["contract"], contract()):
+                return checkpoint(rows, ["EXECUTION_CONTRACT_CHANGED"])
+            proof = execute(db, "replay", dict(experiment=eid), revision)
+        if live_reader:
+            checks = live_reader(rows[1][2]["data"]["paperStartMs"])
+            require(checks["revision"] == revision, "REVISION_MISMATCH")
+    state, payload = advance(rows, action, now, checks, proof)
     if state is None:
         return checkpoint(rows, payload)
     return append(db, eid, rows, action, state, payload)
 
 
-def live_evidence(revision):
+def compatible_execution(frozen, current):
+    # Only the coordinator may change between frozen scoring and current review.
+    def inputs(c):
+        return {
+            **c,
+            "sources": {
+                k: v
+                for k, v in c["sources"].items()
+                if k != "src/ordivon_capital/applications/research_lab.py"
+            },
+        }
+
+    return inputs(frozen) == inputs(current)
+
+
+def live_evidence(revision, start):
     import subprocess
 
     # No input evidence is accepted from a model or saved in its request.
@@ -427,6 +601,7 @@ def live_evidence(revision):
             "/usr/local/lib/hermes-agent-v0.23.6/venv314/bin/python",
             str(ROOT / "tools/finance_lab_mcp.py"),
         ],
+        input=json.dumps(dict(start=start, end=start + FORWARD * DAY)).encode(),
         capture_output=True,
         check=True,
         timeout=65,
@@ -453,9 +628,21 @@ def main():
         db.execute("SET LOCAL lock_timeout='5s'")
         if operation == "initialize":
             db.execute(DDL)
-            result = {"initialized": True}
+            heads = db.execute("""SELECT experiment,phase FROM (SELECT DISTINCT ON (experiment)
+                  experiment,body->>'phase' AS phase FROM public.research_events
+                  ORDER BY experiment,seq DESC) q WHERE phase NOT IN ('LIVE_ELIGIBLE','ELIMINATED')""").fetchall()
+            for eid, phase in heads:
+                op = (
+                    "replay"
+                    if phase in (Phase.PAPER, Phase.LIVE_REVIEW, Phase.OOS_PASSED)
+                    else "status"
+                )
+                execute(db, op, dict(experiment=eid), revision)
+            result = {"initialized": True, "verifiedActive": len(heads)}
         else:
-            result = execute(db, operation, request, revision, lambda: live_evidence(revision))
+            result = execute(
+                db, operation, request, revision, lambda start: live_evidence(revision, start)
+            )
     print(json.dumps(result, allow_nan=False))
 
 
