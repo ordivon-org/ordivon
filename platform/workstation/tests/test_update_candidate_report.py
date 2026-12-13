@@ -12,7 +12,9 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 
-def test_native_read_only_command_set_and_explicit_unknowns():
+def test_native_read_only_command_set_and_explicit_unknowns(monkeypatch):
+    monkeypatch.delenv("MISE_OFFLINE", raising=False)
+    monkeypatch.delenv("UV_OFFLINE", raising=False)
     calls = []
 
     def probe(command, *, cwd, timeout):
@@ -276,7 +278,9 @@ def test_mise_evidence_composition_preserves_independent_rows():
                 assert module.normalize_mise({"returncode": 0, "stdout": json.dumps(payload)}) == expected
 
 
-def test_standalone_discovery_requires_installed_and_registry_witnesses():
+def test_standalone_discovery_requires_installed_and_registry_witnesses(monkeypatch):
+    monkeypatch.delenv("MISE_OFFLINE", raising=False)
+    monkeypatch.delenv("UV_OFFLINE", raising=False)
     import json
     from pathlib import Path
 
