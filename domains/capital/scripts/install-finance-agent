@@ -19,6 +19,12 @@ cd "$release/domains/capital"
 uv sync --locked --no-dev --group research --python "$(readlink -f "$capital/.venv/bin/python")"
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -c 'import psycopg, sklearn, pyarrow, ordivon_capital.applications.usdm_session'
 UV_OFFLINE=1 bash scripts/run-usdm-account-session --help >/dev/null
+if [[ -r /etc/ordivon-capital-research/lab.conf ]]; then
+    source /etc/ordivon-capital-research/lab.conf
+    export ORDIVON_RESEARCH_DSN
+    PYTHONPATH=src .venv/bin/python -m ordivon_capital.applications.research_lab <<< '["initialize",{}]'
+    unset ORDIVON_RESEARCH_DSN
+fi
 test -r /etc/ordivon-capital-usdm/observer.conf
 test -r /etc/ordivon-capital-usdm/reader.conf
 install -m 0644 "infra/systemd/$unit" "/etc/systemd/system/$unit"

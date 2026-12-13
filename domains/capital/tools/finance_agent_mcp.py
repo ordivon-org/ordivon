@@ -559,7 +559,10 @@ def finance_paper_recovery() -> Recovery:
 
 
 def register_diagnostics():
+    from finance_lab_mcp import register_lab
     from finance_runtime import register
+
+    register_lab(server)
 
     register(server, finance_usdm_recovery, finance_reachability)
 
