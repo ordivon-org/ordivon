@@ -3,7 +3,10 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
-from unittest.mock import patch
+from math import comb
+from unittest.mock import Mock, patch
+
+from hypothesis import given, strategies as st
 
 from ordivon_harness.cli import main
 from ordivon_harness.mcp_http_client import OfficialMcpClient
@@ -150,44 +153,43 @@ def _failed_stdout():
     return inspection, page
 
 
-def test_proposed_stdout_requires_a_possible_current_and_history_partition(capsys):
-    from collections import Counter
-    from unittest.mock import Mock
-
+@given(selected=st.integers(1, 8), history=st.integers(0, 7))
+def test_proposed_stdout_requires_a_possible_current_and_history_partition(selected, history):
     from ordivon_harness.runtime_reattachment import (
         ReattachmentError, SubmissionRef, inspect_stdout,
     )
 
     inspection, _ = _failed_stdout()
-    current = inspection["attempts"][0]
+    inspection["attempts"][0]["artifactCount"] = selected
+    inspection["attemptsTruncated"] = history > 0
+    total = selected + history
     receipt = SubmissionRef.parse(REF)
-    # Independent oracle: project all assignments, not the consumer's inequality.
     client = Mock()
     client.call_tool.return_value = inspection
-    for total in range(1, 7):
-        for selected in range(1, total + 1):
-            current["artifactCount"] = selected
-            inspection["attemptsTruncated"] = selected < total
-            cases = {}
-            for kinds in itertools.product(("stdout", "stderr"), repeat=total):
-                cases.setdefault(kinds.count("stdout"), set()).add(kinds[:selected].count("stdout"))
-            for outputs, counts in cases.items():
-                inventory = Counter(["stdout"] * outputs + ["stderr"] * (total - outputs))
-                inspection["artifacts"] = {"count": total, "byKind": dict(inventory)}
-                try:
-                    inspect_stdout(client, receipt, 16, 16)
-                except ReattachmentError as error:
-                    assert error.field == "stdout" and 1 not in counts
-                else:
-                    assert 1 in counts, (total, selected, outputs)
+    for outputs in range(total + 1):
+        groups = {"stdout": outputs, "stderr": total - outputs}
+        inspection["artifacts"] = {"count": total, "byKind": {k: v for k, v in groups.items() if v}}
+        # Choose one stdout and fill the remaining current slots from non-stdout rows.
+        ways = outputs * comb(total - outputs, selected - 1)
+        try:
+            bound = inspect_stdout(client, receipt, 16, 16)
+        except ReattachmentError as error:
+            assert (error.reason, error.field) == ("conflict", "stdout")
+            assert ways == 0, (selected, history, outputs)
+        else:
+            assert ways > 0, (selected, history, outputs)
+            assert (bound.submission, bound.attempt_id, bound.artifact_id) == (receipt, "a", "out")
+
+
+def test_inconsistent_stdout_groups_stop_before_artifact_read(capsys):
+    inspection, _ = _failed_stdout()
+    inspection["attempts"][0]["artifactCount"] = 2
     for groups, reason, field in (
         ({"stdout": 2}, "conflict", "stdout"),
         ({"stdout": 1, "stderr": 2}, "conflict", "byKind"),
         ({"stdout": 1, "stderr": True}, "invalid", "byKind"),
         ({"stdout": 1, "stderr": 1, "other": 0}, "invalid", "byKind"),
     ):
-        current["artifactCount"] = 2
-        inspection["attemptsTruncated"] = False
         inspection["artifacts"] = {"count": 2, "byKind": groups}
         with patch.object(OfficialMcpClient, "call_tool", return_value=(False, inspection)) as call:
             result = invoke(capsys, json.dumps(REF), "http://127.0.0.1:1/mcp",
@@ -256,8 +258,6 @@ def test_optional_sdk_obligation_and_missing_transport_are_not_native_rejection(
 
 
 def test_cli_transport_does_not_expose_mutating_or_unbound_routes():
-    from unittest.mock import Mock
-
     import pytest
     from ordivon_harness.stdout_cli import _ReadPort
 
