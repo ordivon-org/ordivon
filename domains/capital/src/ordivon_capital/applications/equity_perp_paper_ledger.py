@@ -22,6 +22,7 @@ from ordivon_capital.applications.paper_execution_journal import (
     verified_rows,
 )
 from ordivon_capital.applications.paper_hourly_history import latest_complete_close, replay_policy
+from ordivon_capital.applications.paper_order_reservation import PaperReservations, verify_budget
 from ordivon_capital.markets.equity_perp_product import Funding, number, require
 
 FUNDING_TIME_TOLERANCE_MS = 60_000
@@ -49,6 +50,9 @@ class State:
     pending: Plan | None = None
     canceled_lots: int = 0
     fee_schedule: FeeSchedule | None = None
+
+    def exposure_minor(self, config: RunConfig) -> int:
+        return minor(abs(self.lots) * number(config.lot) * self.entry)
 
     def active_config(self, config: RunConfig) -> RunConfig:
         return config.with_fees(self.fee_schedule) if self.fee_schedule else config
@@ -240,6 +244,9 @@ def replay(config: RunConfig, rows: list, cash: int, signal_targets: dict[int, i
 class Execution:
     def __init__(self, journal: Journal, config: RunConfig):
         self.journal, self.config = journal, config
+        self.budget = PaperReservations(journal.ledger) if config.signed else None
+        if self.budget:
+            self.budget.initialize_budget()
 
     def load(
         self, signal_targets: dict[int, int], *, now: int | None = None, due: int | None = None
@@ -249,11 +256,18 @@ class Execution:
                 now is not None and due is not None, "bootstrap requires a public funding schedule"
             )
             self.journal.append("seed", seed(self.config, now, due), SEED)
-        return replay(self.config, self.journal.rows(), self.journal.balance(), signal_targets)
+        rows = self.journal.rows()
+        state = replay(self.config, rows, self.journal.balance(), signal_targets)
+        if self.budget:
+            with psycopg.connect(self.journal.dsn) as db:
+                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                verify_budget(db, self.config, state, rows)
+        return state
 
     def commit(self, state: State, event: str, doc: dict) -> State:
         updated, delta = transition(self.config, state, event, doc)
-        self.journal.append(event, doc, delta)
+        effect = self.budget.effect(self.config, state, updated, doc) if self.budget else None
+        self.journal.append(event, doc, delta, account_effect=effect)
         return updated
 
 
@@ -279,11 +293,14 @@ def readback(dsn: str, config: RunConfig) -> dict:
         accounts = [
             ledger._account_in_transaction(db, a) for a in ledger.paper_account_ids(exec_key)
         ]
-        state = replay(config, verified_rows(db, exec_key, e), verified_balance(*accounts), targets)
+        rows = verified_rows(db, exec_key, e)
+        state = replay(config, rows, verified_balance(*accounts), targets)
         return {
             "stream": config.stream,
             "symbol": config.symbol,
             "status": "VERIFIED",
+            "shared_budget": verify_budget(db, config, state, rows) if config.signed else None,
+            "exposure_minor": state.exposure_minor(config),
             "execution_cursor": e,
             "policy_cursor": p,
             "target": policy.target,

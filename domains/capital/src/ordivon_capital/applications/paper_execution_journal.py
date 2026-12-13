@@ -123,10 +123,10 @@ class Journal:
         with psycopg.connect(self.dsn) as db:
             return verified_rows(db, self.stream, self.cursor)
 
-    def append(self, identity: str, doc: dict, delta: int = 0) -> None:
+    def append(self, identity: str, doc: dict, delta: int = 0, *, account_effect=None) -> None:
         status, seq = self.ledger.commit_paper_event(
             stream_id=self.stream, event_id=identity, predecessor=self.cursor[1] if self.cursor else None,
-            document=doc, cash_delta_minor=delta, owner=self.owner,
+            document=doc, cash_delta_minor=delta, owner=self.owner,account_effect=account_effect,
         )
         require(status == S.CREATED, "event commit did not create a new receipt")
         self.cursor = (seq, identity)

@@ -171,6 +171,18 @@ def main():
     assert cut["canceled_lots"] == config.clip_lots - 1
     final = states["resume"]
     assert final == states["verify"]
+    if config.signed:
+        frozen = states["intent"]["shared_budget"]
+        pending = minor(config.clip_lots * number(config.lot) * entry)
+        assert frozen["pending_minor"] == pending and frozen["used_minor"] == 0
+        assert cut["shared_budget"]["pending_minor"] == 0
+        assert (
+            cut["shared_budget"]["used_minor"]
+            == cut["exposure_minor"]
+            == minor(abs(lots) * number(config.lot) * entry)
+        )
+        assert final["shared_budget"]["available_minor"] == SEED
+        assert final["shared_budget"]["pending_minor"] == final["shared_budget"]["used_minor"] == 0
     assert final["status"] == "VERIFIED" and final["lots"] == 0
     opening = [1, config.clip_lots]
     if config.clip_lots > 1:

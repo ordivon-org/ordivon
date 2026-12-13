@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import TypeVar
 
 import psycopg
@@ -250,10 +251,10 @@ class PostgresAccountingLedger:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def _atomic(self, fn: Callable[[psycopg.Connection], T]) -> T:
+    def _atomic(self, fn: Callable[[psycopg.Connection], T], *, owner=None) -> T:
         for attempt in range(8):
             try:
-                with self._connect() as db:
+                with (self._connect() if owner is None else nullcontext(owner)) as db:
                     with db.transaction():
                         db.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
                         return fn(db)
@@ -349,6 +350,7 @@ class PostgresAccountingLedger:
         self, *, stream_id: str, event_id: str, predecessor: str | None,
         document: dict, cash_delta_minor: int,
         owner: tuple[psycopg.Connection, int] | None = None,
+        account_effect: Callable[[psycopg.Connection], None] | None = None,
     ) -> tuple[LedgerApplyStatus, int]:
         """Atomically commit a paper event, its virtual cash effect and its cursor.
 
@@ -405,6 +407,8 @@ class PostgresAccountingLedger:
             if previous != (head[1] if head else ""):
                 raise ValueError("paper event predecessor differs from committed cursor")
             seq = head[0] + 1 if head else 1
+            if account_effect is not None:
+                account_effect(db)
             if cash_delta_minor:
                 for aid in (wallet, counterparty):
                     if self._create_account_in_transaction(db, AccountingAccount(aid)) not in (
@@ -431,8 +435,7 @@ class PostgresAccountingLedger:
         db,key=owner
         if not db.autocommit or db.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
             raise RuntimeError("Paper ownership requires an idle autocommit session")
-        with db.transaction():
-            db.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        def commit_owned(db):
             held=db.execute("""
                 SELECT 1 FROM pg_locks
                  WHERE locktype='advisory' AND objsubid=1 AND granted
@@ -442,6 +445,8 @@ class PostgresAccountingLedger:
             if not held:
                 raise RuntimeError("Paper stream owner lost")
             return commit(db)
+
+        return self._atomic(commit_owned, owner=db)
 
     def apply_immediate_transfer(
         self, *, transfer_id: int, debit_account_id: int,

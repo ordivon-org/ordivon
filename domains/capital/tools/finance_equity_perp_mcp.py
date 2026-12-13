@@ -19,7 +19,16 @@ def registered_equity_perpetuals() -> list[str]:
     return sorted(p.stem for p in (ROOT / "config/equity_perp_paper").glob("*.json"))
 
 
+class SharedBudget(BaseModel):
+    limit_minor: int
+    used_minor: int
+    pending_minor: int
+    available_minor: int
+
+
 class PerpetualPaperReadback(BaseModel):
+    shared_budget: SharedBudget | None = None
+    exposure_minor: int | None = None
     symbol: str
     status: Literal["VERIFIED", "UNINITIALIZED", "UNREGISTERED", "UNKNOWN"]
     service_active: bool | None = None

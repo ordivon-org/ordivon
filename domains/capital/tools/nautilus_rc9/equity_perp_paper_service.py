@@ -24,6 +24,7 @@ from ordivon_capital.applications.equity_perp_paper_product import Plan, RunConf
 from ordivon_capital.applications.equity_perp_paper_signal import SignalHistory
 from ordivon_capital.applications.paper_execution_journal import Journal, lock_key
 from ordivon_capital.applications.paper_hourly_history import latest_complete_close
+from ordivon_capital.applications.paper_order_reservation import BudgetExceeded
 from ordivon_capital.markets.equity_perp_paper_feed import BinancePerpPublic, StaleQuote
 
 
@@ -177,9 +178,13 @@ class Session:
                 plan.expected_fill(self.state.active_config(self.config))
             except ValueError as exc:
                 return {**fields, "phase": "ORDER_DEFERRED", "reason": str(exc)}
-            self.commit(
-                f"intent:{len(self.state.fills) + 1}", {"kind": "intent", "plan": plan.document()}
-            )
+            try:
+                self.commit(
+                    f"intent:{len(self.state.fills) + 1}",
+                    {"kind": "intent", "plan": plan.document()},
+                )
+            except BudgetExceeded:
+                return {**fields, "phase": "ACCOUNT_LIMIT_REACHED"}
             self.fill()
         return fields
 
