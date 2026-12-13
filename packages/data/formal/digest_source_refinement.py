@@ -8,6 +8,7 @@ import argparse
 import ast
 import hashlib
 import json
+import platform
 import subprocess
 import sys
 import tempfile
@@ -15,14 +16,23 @@ from pathlib import Path
 from types import CodeType, FunctionType
 
 NAMES = {"declared", "observed"}
-VERDICTS = {"UNKNOWN", "VERIFIED", "FALSIFIED"}
-CASES = (
-    (None, None, "UNKNOWN"),
-    (None, "", "UNKNOWN"),
-    ("", None, "UNKNOWN"),
-    ("", "", "VERIFIED"),
-    ("", "x", "FALSIFIED"),
-)
+type Pair = tuple[str | None, str | None]
+PREFIX = "DIGEST_QUOTIENT:"
+CASES: dict[Pair, str] = {
+    (None, None): "UNKNOWN",
+    (None, ""): "UNKNOWN",
+    ("", None): "UNKNOWN",
+    ("", ""): "VERIFIED",
+    ("", "x"): "FALSIFIED",
+}
+VERDICTS = frozenset(CASES.values())
+
+
+class ObservationError(ValueError):
+    def __init__(self, reason: str, **details):
+        super().__init__(reason)
+        self.reason = reason
+        self.details = details
 
 
 def condition(node: ast.expr) -> bool:
@@ -57,7 +67,7 @@ def suite(nodes: list[ast.stmt]) -> bool:
     )
 
 
-def qualify(source: str) -> tuple[str, ...]:
+def qualify(source: str) -> dict[Pair, str]:
     module = ast.parse(source)
     functions = [n for n in module.body if isinstance(n, ast.FunctionDef)]
     if len(functions) != 1 or functions[0].name != "digest_verdict":
@@ -90,76 +100,151 @@ def qualify(source: str) -> tuple[str, ...]:
     if len(codes) != 1 or codes[0].co_freevars:
         raise ValueError("unsupported compiled classifier")
     classify = FunctionType(codes[0], {"__builtins__": {}})
-    results = []
-    for declared, observed, expected in CASES:
+    results = {}
+    for (declared, observed), expected in CASES.items():
         result = classify(declared, observed)
         if result != expected:
-            raise ValueError(f"digest quotient counterexample: {declared!r}, {observed!r}")
-        results.append(result)
-    return tuple(results)
+            raise ObservationError(
+                "python_disagreement",
+                inputs=(declared, observed),
+                expected=expected,
+                python=result,
+            )
+        results[declared, observed] = result
+    return results
 
 
-def model_verdicts(model: str) -> tuple[str, ...]:
-    """Evaluate the existing Lean model; the caller supplies the pinned Lean environment."""
-    # The generic Lean model now consumes String directly.
+def parse_model_verdicts(stdout: str) -> dict[Pair, str]:
+    """Require one Lean observation per actual input, irrespective of print order."""
+    rows = {}
+    for number, line in enumerate(stdout.splitlines(), 1):
+        if not line.startswith(PREFIX):
+            continue
+        try:
+            row = json.loads(line.removeprefix(PREFIX))
+        except json.JSONDecodeError as exc:
+            raise ObservationError("invalid_observation", line=number) from exc
+        match row:
+            case [str() | None, str() | None, str() as value] if value in VERDICTS:
+                key = row[0], row[1]
+            case _:
+                raise ObservationError("invalid_observation", line=number)
+        if key not in CASES:
+            raise ObservationError("unexpected_input", line=number, inputs=key)
+        if key in rows:
+            reason = "duplicate_input" if rows[key] == value else "conflicting_input"
+            raise ObservationError(reason, line=number, inputs=key)
+        rows[key] = value
+    if missing := [key for key in CASES if key not in rows]:
+        raise ObservationError("missing_input", missing=missing)
+    return rows
+
+
+def model_verdicts(model: str) -> dict[Pair, str]:
+    """Lean tags the values it actually classified, not a caller's row number."""
+
     def term(value: str | None) -> str:
-        return "(none : Option String)" if value is None else f"(some {json.dumps(value)})"
+        return "none" if value is None else f"(some {json.dumps(value)})"
 
     probes = """
-def genesisVerdictName : OrdivonData.Verdict → String
-  | .unknown => "UNKNOWN"
-  | .verified => "VERIFIED"
-  | .falsified => "FALSIFIED"
+def observeDigest (d o : Option String) : IO Unit := do
+  let verdict := match OrdivonData.digestVerdict d o with
+    | .unknown => "UNKNOWN"
+    | .verified => "VERIFIED"
+    | .falsified => "FALSIFIED"
+  let row := Lean.Json.arr #[Lean.toJson d, Lean.toJson o, Lean.toJson verdict]
+  IO.println ("DIGEST_QUOTIENT:" ++ row.compress)
 """
-    for declared, observed, _ in CASES:
-        probes += (
-            '#eval IO.println ("DIGEST_QUOTIENT:" ++ genesisVerdictName '
-            f'(OrdivonData.digestVerdict {term(declared)} {term(observed)}))\n'
-        )
+    for declared, observed in CASES:
+        probes += f"#eval observeDigest {term(declared)} {term(observed)}\n"
     with tempfile.TemporaryDirectory(prefix="data-digest-model-") as directory:
         path = Path(directory) / "DataProduct.lean"
-        path.write_text(model + "\n" + probes, encoding="utf-8")
+        path.write_text("import Lean.Data.Json\n" + model + "\n" + probes, encoding="utf-8")
         result = subprocess.run(
-            ["lean", str(path)], capture_output=True, text=True, timeout=60
+            ["lean", str(path)], capture_output=True, text=True, timeout=60, check=False
         )
-    # Preserve native proof diagnostics from the replaced standalone invocation.
     for line in result.stdout.splitlines():
-        if not line.startswith("DIGEST_QUOTIENT:"):
+        if not line.startswith(PREFIX):
             print(line, file=sys.stderr)
     if result.stderr:
         print(result.stderr, file=sys.stderr, end="")
     result.check_returncode()
-    values = tuple(
-        line.removeprefix("DIGEST_QUOTIENT:")
-        for line in result.stdout.splitlines()
-        if line.startswith("DIGEST_QUOTIENT:")
-    )
-    if len(values) != len(CASES) or not all(value in VERDICTS for value in values):
-        raise ValueError("incomplete Lean digest quotient observation")
-    return values
+    return parse_model_verdicts(result.stdout)
 
 
 def qualify_model(source: str, model: str) -> dict:
     actual = qualify(source)
-    expected = model_verdicts(model)
-    if actual != expected:
-        raise ValueError("Lean/Python digest quotient disagreement")
-    return {
-        "sourceSha256": hashlib.sha256(source.encode()).hexdigest(),
-        "modelSha256": hashlib.sha256(model.encode()).hexdigest(),
-        "verdicts": actual,
-        "scope": "exact built-in str/None equality quotient; not physical digest verification",
+    lean = model_verdicts(model)
+    cases = []
+    for key, result in actual.items():
+        if result != lean[key]:
+            raise ObservationError("model_disagreement", inputs=key, python=result, lean=lean[key])
+        cases.append(
+            {
+                "declared": key[0],
+                "observed": key[1],
+                "python": result,
+                "lean": lean[key],
+            }
+        )
+    # A readback, not a self-issued demand. Consumers independently pin the
+    # expected source, execution context and exact sample.
+    binding = {
+        "owner": "data",
+        "operation": "digest-source-refinement",
+        "subject": "digest_verdict",
+        "source": "sha256:" + hashlib.sha256(source.encode()).hexdigest(),
+        "context": f"{sys.platform}:{platform.machine()}:{sys.implementation.name}:{platform.python_version()}",
     }
+    sample = {
+        "kind": "ordivon.interface-readback",
+        "schemaVersion": 1,
+        "binding": binding,
+        "effects": ["read"],
+        "facts": {"digestQuotientAgreement": "supported"},
+        "values": {
+            "modelSha256": hashlib.sha256(model.encode()).hexdigest(),
+            "expectedCount": len(CASES),
+            "matchedCount": len(cases),
+            "cases": cases,
+            "scope": "exact built-in str/None equality quotient; not physical digest verification",
+        },
+    }
+    wire = json.dumps(sample, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    binding["sample"] = "sha256:" + hashlib.sha256(wire.encode()).hexdigest()
+    return sample
 
 
-if __name__ == "__main__":
+def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-model", action="store_true")
     args = parser.parse_args()
-    source = (Path(__file__).resolve().parents[1] / "src/ordivon_data/verification.py").read_bytes().decode("utf-8")
-    if args.check_model:
-        model = Path(__file__).with_name("DataProduct.lean").read_bytes().decode("utf-8")
-        print(json.dumps(qualify_model(source, model), sort_keys=True))
-    else:
-        qualify(source)
-        print("digest source refinement: all five equality quotient classes qualified")
+    try:
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "src/ordivon_data/verification.py").read_bytes().decode("utf-8")
+        if not args.check_model:
+            qualify(source)
+            print("digest source refinement: all five equality quotient classes qualified")
+            return 0
+        model = (root / "formal/DataProduct.lean").read_bytes().decode("utf-8")
+        report = qualify_model(source, model)
+    except ObservationError as exc:
+        print(json.dumps({"error": exc.reason, "expectedCount": len(CASES), **exc.details}))
+        return 2
+    except (ValueError, SyntaxError, subprocess.SubprocessError, OSError) as exc:
+        print(
+            json.dumps(
+                {
+                    "error": type(exc).__name__,
+                    "detail": str(exc),
+                    "expectedCount": len(CASES),
+                }
+            )
+        )
+        return 2
+    print(json.dumps(report, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
