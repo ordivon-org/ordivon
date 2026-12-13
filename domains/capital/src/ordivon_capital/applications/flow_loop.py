@@ -180,7 +180,13 @@ def project(db, root, q, revision):
     require(goal in {"DISCOVER", "RECOVER", "PAUSE", "RESUME"}, "INVALID_FLOW_GOAL")
     config = normalize(q.get("config", {}))
     eid = q.get("experiment") or store.key(revision, config)
-    run = store.load(db, eid, revision, config)
+    ordinal = q.get("ordinal")
+    require(
+        ordinal is None or (goal == "RECOVER" and type(ordinal) is int and ordinal > 0),
+        "INVALID_ROUND",
+    )
+    run = store.load(db, eid, revision, config, ordinal)
+    require(ordinal is None or run.record, "UNKNOWN_ROUND")
     exists = run.seq >= 0
     require(exists or goal == "DISCOVER", "UNKNOWN_FLOW")
     require("config" not in q or config == run.config, "FLOW_CONFIG_MISMATCH")
@@ -213,6 +219,21 @@ def project(db, root, q, revision):
         )
         call = dict(tool="finance_flow_apply", args=args, effects=effects)
 
+    def history_link(i):
+        return (
+            link("finance_flow", query=dict(goal="RECOVER", experiment=eid, ordinal=i))
+            if i
+            else None
+        )
+
+    if run.record:
+        oid = run.record["round"]["opportunity"]
+        match = next((h for h in heads if h["opportunity"] == oid), None)
+        run.record.update(
+            previous=history_link(ordinal - 1),
+            registered=link("finance_opportunity_status", opportunity=oid) if match else None,
+            latestReceipt=match["receipt"] if match else None,
+        )
     ids = store.runs(db)
     links = []
     if heads:
@@ -271,6 +292,8 @@ def project(db, root, q, revision):
                 **({} if exists else dict(config=run.config)),
             ),
         ),
+        historyEntry=history_link(run.rounds),
+        history=run.record,
         registered=list(ids),
         last=last,
         market=market,

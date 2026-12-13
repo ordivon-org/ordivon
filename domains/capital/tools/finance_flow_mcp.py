@@ -4,6 +4,7 @@ from typing import Annotated, Literal, TypedDict, get_type_hints
 from finance_goal_mcp import Failure, Model
 from finance_lab_mcp import Key
 from finance_signal_mcp import Effects, Ledger, Recover
+from finance_signal_mcp import Status as Inspect
 from mcp.types import ToolAnnotations
 from pydantic import Field, model_validator
 
@@ -56,11 +57,14 @@ class Query(Model):
     goal: Literal["DISCOVER", "RECOVER", "PAUSE", "RESUME"] = "DISCOVER"
     experiment: Key | None = None
     config: Options | None = None
+    ordinal: Annotated[int, Field(strict=True, ge=1)] | None = None
     allowedEffects: Effects = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check(self):
         permits(self.allowedEffects)
+        if self.ordinal is not None and self.goal != "RECOVER":
+            raise ValueError("INVALID_ROUND")
         normalize(self.config or {})
         if self.goal != "DISCOVER" and not self.experiment:
             raise ValueError("MISSING_EXPERIMENT")
@@ -131,7 +135,18 @@ Step = Literal[
 ]
 
 
-class Status(Model):
+class History(Model):
+    round: Round
+    decisionReceipt: Key
+    errors: list[str]
+    previous: Resume | None
+    registered: Inspect | None
+    latestReceipt: Key | None
+
+
+class FlowStatus(Model):
+    historyEntry: Resume | None
+    history: History | None
     experiment: Key
     revision: str
     receipt: Key
@@ -193,7 +208,7 @@ class Status(Model):
 
 class Result(Model):
     version: Literal["finance.flow.v1"] = "finance.flow.v1"
-    result: Status | Failure
+    result: FlowStatus | Failure
 
 
 def register_flow(server, request):
@@ -208,7 +223,13 @@ def register_flow(server, request):
                 ).returncode
                 == 0
             )
-            status = Status(**response, timerActive=active)
+            status = FlowStatus(**response, timerActive=active)
+            if (
+                isinstance(q, Query)
+                and q.ordinal is not None
+                and (not status.history or status.history.round.ordinal != q.ordinal)
+            ):
+                raise ValueError("ROUND_MISMATCH")
             if q.experiment and q.experiment != status.experiment:
                 raise ValueError("FLOW_RESPONSE_MISMATCH")
             if status.call and set(status.call.effects) - set(q.allowedEffects):

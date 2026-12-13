@@ -343,7 +343,6 @@ def safe_reason(exc):
 
 def sweep(db):
     from ordivon_capital.applications import opportunity_ledger as ledger
-    from ordivon_capital.applications.research_lab import now_ms
 
     results = claims.reconcile_pending(db, tape.ROOT)
     due = db.execute("""SELECT DISTINCT e.experiment FROM public.research_events e
@@ -352,7 +351,7 @@ def sweep(db):
             AND n.seq>e.seq AND n.body->>'action'='OBSERVE_PAPER')
           AND NOT EXISTS (SELECT 1 FROM public.research_opportunities o
             WHERE e.experiment=o.experiment AND e.receipt=o.source_receipt)""").fetchall()
-    for oid in ledger.pending(db, now_ms()):
+    for oid in ledger.pending(db, ledger._clock(db)):
         try:
             row = ledger.settle(db, oid, replay)
             results.append(dict(opportunity=oid, state=row["state"], receipt=row["receipt"]))

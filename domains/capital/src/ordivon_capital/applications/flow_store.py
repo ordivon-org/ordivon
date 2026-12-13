@@ -49,6 +49,8 @@ class Run:
     errors: list = field(default_factory=list)
     measured: set = field(default_factory=set)
     attempts: set = field(default_factory=set)
+    requested: int | None = None
+    record: dict | None = None
 
     def fold(self, seq, receipt, b):
         kind = b["kind"]
@@ -82,6 +84,8 @@ class Run:
             self.rounds += 1
             self.last = x
             self.errors = []
+            if self.requested == self.rounds:
+                self.record = dict(round=x, decisionReceipt=receipt, errors=self.errors)
             self.measured.update(x["measured"])
             for symbol in x["selected"]:
                 self.visited[symbol] = self.rounds
@@ -136,8 +140,8 @@ class Run:
         return heads
 
 
-def load(db, eid, revision=None, config=None):
-    r = Run(eid, revision, config, receipt=eid)
+def load(db, eid, revision=None, config=None, ordinal=None):
+    r = Run(eid, revision, config, receipt=eid, requested=ordinal)
     for row in db.execute(
         "SELECT seq,receipt,body FROM public.research_flow_events WHERE experiment=%s ORDER BY seq",
         (eid,),

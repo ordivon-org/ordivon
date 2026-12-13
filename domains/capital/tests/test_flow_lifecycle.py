@@ -141,6 +141,17 @@ def test_continuous_book_recovery(tmp_path, monkeypatch, crash):
         done = get(head["resume"]["args"]["query"])
         trades = 1 if crash == "BEFORE" else 2
         assert done["outcomes"] == {"CLOSED": trades}
+        latest = get(done["historyEntry"]["args"]["query"])["history"]
+        assert (
+            latest["round"] == done["last"]
+            and latest["registered"]["args"]["opportunity"] == done["last"]["opportunity"]
+        )
+        first = get(latest["previous"]["args"]["query"])["history"]
+        assert first["round"] == head["last"] and first["previous"] is None
+        assert (first["registered"] is None) == (crash == "BEFORE")
+        assert first["decisionReceipt"] != latest["decisionReceipt"]
+        with pytest.raises(ValueError, match="UNKNOWN_ROUND"):
+            get(dict(goal="RECOVER", experiment=eid, ordinal=3))
         assert done["credibility"]["sampleCount"] == (0 if crash == "BEFORE" else trades)
         assert done["executionLedger"]["fillCount"] == trades * 2
         assert done["evidenceComplete"] == (crash != "BEFORE")
@@ -180,3 +191,18 @@ def test_missing_loss_cannot_turn_into_a_winner(monkeypatch):
     ]
     proof = loop.evidence(heads, 1, loop.cred.DEFAULT, plans)
     assert proof["sampleCount"] == 3 and proof["state"] == "INSUFFICIENT"
+
+
+def test_sweep_uses_the_same_clock_as_settlement(monkeypatch):
+    from unittest.mock import Mock
+
+    from ordivon_capital.applications import finance_p0 as p0
+
+    db = Mock()
+    db.execute.return_value.fetchall.return_value = []
+    seen = []
+    monkeypatch.setattr(ledger, "_clock", lambda db: 1000)
+    monkeypatch.setattr(ledger, "pending", lambda db, now: seen.append(now) or [])
+    monkeypatch.setattr(p0.claims, "reconcile_pending", lambda *a: [])
+    monkeypatch.setattr(loop, "scheduled", lambda *a: [])
+    assert p0.sweep(db)["ok"] and seen == [1000]
