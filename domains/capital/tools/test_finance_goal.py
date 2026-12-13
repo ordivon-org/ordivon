@@ -120,6 +120,8 @@ class GoalTests(TestCase):
             assert state["ledgerTradeCountUnit"] == "CLOSED_ROUND_TRIP"
         with self.assertRaises(ValidationError):
             Plan(**(archived | dict(readbacks=[], independent=None)))
+        with self.assertRaises(ValidationError):
+            Plan(**(archived | dict(readbacks=[], missingLedgers=["validation"])))
         data["readbacks"] = []
         with self.assertRaises(ValidationError):
             Plan(**(data | dict(call=data["call"] | dict(effects=[]))))

@@ -18,6 +18,11 @@ def test_goal_legal_actions_and_deadlines_without_text():
         phase=Phase.PAPER, ledger_goal=True, observed=False, synced=False, due=False, current=True
     )
     assert resolve(facts) == Step.WAIT
+    missing = replace(facts, pending=True)
+    assert resolve(missing) == Step.SYNC
+    assert resolve(replace(missing, due=True)) == Step.OBSERVE_PAPER
+    assert resolve(replace(missing, ledger_goal=False)) == Step.SATISFIED
+    assert resolve(replace(missing, observed=True, synced=True)) == Step.SYNC
     assert resolve(replace(facts, due=True)) == Step.OBSERVE_PAPER
     assert resolve(replace(facts, observed=True)) == Step.SYNC
     assert resolve(replace(facts, observed=True, synced=True)) == Step.SATISFIED
@@ -73,7 +78,21 @@ def test_restart_from_goal_without_inventing_an_action(monkeypatch, positive):
         assert tested["state"] == "ELIMINATED" and tested["call"] is None
         return
     assert tested["step"] == "ADMIT_PAPER"
-    waiting = follow(tested)
+    history = follow(tested)
+    assert history["step"] == "SYNC" and history["missingLedgers"] == [
+        "validation",
+        "historicalOOS",
+    ]
+    hq = history["resume"]["args"]["query"]
+    denied = check(hq | {"allowedEffects": []})
+    assert denied["step"] == "DENIED" and denied["call"] is None
+    assert denied["missingEffects"] == ["RESEARCH_PG"] and denied["nextObservationMs"]
+    waiting = follow(history)
+    assert waiting["receipt"] == history["receipt"]
+    assert not waiting["missingLedgers"] and set(waiting["ledgerDigests"]) == {
+        "validation",
+        "historicalOOS",
+    }
     assert waiting["step"] == "WAIT" and waiting["call"] is None
     q = waiting["resume"]["args"]["query"]
     assert check(q) == waiting
@@ -81,7 +100,7 @@ def test_restart_from_goal_without_inventing_an_action(monkeypatch, positive):
     due = check(q)
     assert due["step"] == "OBSERVE_PAPER"
     sync = follow(due)
-    assert sync["step"] == "SYNC"
+    assert sync["step"] == "SYNC" and sync["missingLedgers"] == ["forwardPaper"]
     done = follow(sync)
     assert done["state"] == "SATISFIED" and done["ledgerDigest"]
     assert check(q) == done

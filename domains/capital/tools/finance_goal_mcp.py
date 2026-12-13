@@ -67,7 +67,12 @@ class Query(Model):
                     "OR": 2,
                 },
                 "comparison": "STRICT",
-                "deviation": {"ddof": 0, "includeCurrent": True},
+                "deviation": {
+                    "ddof": 0,
+                    "includeCurrent": True,
+                    "zeroVariancePredicate": False,
+                    "reachableOnlyIf": "sigma^2 < hours-1",
+                },
                 "breakoutIncludesCurrent": False,
                 "warmup": "FLAT_UNTIL_ALL_WINDOWS",
                 "rebalance": "(i+1)%rebalanceHours==0",
@@ -146,8 +151,11 @@ class Experiment(Model):
     experiment: Key
 
 
+Window = Literal["validation", "historicalOOS", "forwardPaper"]
+
+
 class Book(Experiment):
-    window: Literal["validation", "historicalOOS", "forwardPaper"] = "forwardPaper"
+    window: Window = "forwardPaper"
 
 
 class Inspect(Model):
@@ -209,6 +217,10 @@ class Plan(Model):
     nextObservationMs: int | None
     paperDays: int
     ledgerDigest: Key | None
+    ledgerDigests: dict[Window, Key] = Field(default_factory=dict)
+    missingLedgers: list[Window] = Field(
+        default_factory=list, json_schema_extra={"uniqueItems": True}
+    )
     financialWrites: Literal[False]
     submissionAllowed: Literal[False]
     automaticRetryAdmissible: Literal[False]
@@ -221,6 +233,25 @@ class Plan(Model):
             raise ValueError("INDEPENDENT_PROOF_MISMATCH")
         step = Step[self.step]
         q = self.resume.args.query
+        missing = set(self.missingLedgers)
+        if (
+            len(missing) != len(self.missingLedgers)
+            or missing.intersection(self.ledgerDigests)
+            or self.ledgerDigest != self.ledgerDigests.get("forwardPaper")
+            or (step == Step.SYNC and not missing)
+            or (step in (Step.WAIT, Step.SATISFIED) and missing)
+        ):
+            raise ValueError("LEDGER_WITNESS_MISMATCH")
+        if self.target == "PAPER_LEDGER" and self.phase in (
+            Phase.PAPER,
+            Phase.LIVE_REVIEW,
+            Phase.LIVE_ELIGIBLE,
+        ):
+            windows = {"validation", "historicalOOS"}
+            if self.paperDays:
+                windows.add("forwardPaper")
+            if set(self.ledgerDigests) | missing != windows:
+                raise ValueError("LEDGER_WINDOWS_MISMATCH")
         if (q.target, q.experiment, q.hypothesis) != (
             self.target,
             self.experiment,

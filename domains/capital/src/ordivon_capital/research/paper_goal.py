@@ -45,11 +45,13 @@ class Facts:
     synced: bool
     due: bool
     current: bool
+    pending: bool = False
 
 
 def resolve(f: Facts) -> Step:
     if type(f.phase) not in (type(None), Phase) or any(
-        type(x) is not bool for x in (f.ledger_goal, f.observed, f.synced, f.due, f.current)
+        type(x) is not bool
+        for x in (f.ledger_goal, f.observed, f.synced, f.due, f.current, f.pending)
     ):
         raise ValueError("INVALID_GOAL_FACTS")
     if f.phase == Phase.ELIMINATED:
@@ -61,10 +63,12 @@ def resolve(f: Facts) -> Step:
     if not f.ledger_goal:
         return Step.SATISFIED
     if f.observed:
-        return Step.SATISFIED if f.synced else Step.SYNC
+        return Step.SATISFIED if f.synced and not f.pending else Step.SYNC
     if f.phase != Phase.PAPER:
         return Step.STOP
-    return Step.OBSERVE_PAPER if f.due else Step.WAIT
+    if f.due:
+        return Step.OBSERVE_PAPER
+    return Step.SYNC if f.pending else Step.WAIT
 
 
 def effects(step: Step) -> list[Effect]:

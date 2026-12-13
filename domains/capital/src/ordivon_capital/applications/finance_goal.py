@@ -13,18 +13,16 @@ from ordivon_capital.research.perp_experiment import DAY, FORWARD, Hypothesis, P
 from ordivon_capital.trading.usdm_protocol import require
 
 
-def ledger_witness(db, eid, rows):
-    _, refs = ledger._sources(db, eid)
-    idx, _, _ = refs["forwardPaper"]
+def ledger_witness(db, eid, rows, window, idx):
     receipt = rows[idx][1]
     try:
-        doc = ledger._projection(db, eid, "forwardPaper", receipt)
+        doc = ledger._projection(db, eid, window, receipt)
     except ValueError as exc:
         if str(exc) == "SYNC_OPPORTUNITIES_REQUIRED":
             return None
         raise
     data = lab.payloads(rows)
-    panel = lab.forward_panel(data)
+    panel = lab.forward_panel(data) if window == "forwardPaper" else data[1]["panel"]
     m = data[idx]["metrics"]
     candidate = m["candidate"]
     rebuilt = reconstruct(data[0], panel, m, data[2]["model"], receipt)
@@ -35,7 +33,7 @@ def ledger_witness(db, eid, rows):
         and doc["snapshotDigest"] == digest(panel)
         and doc["tradeDigest"] == candidate["tradeDigest"]
         and all(Decimal(amounts[k]) == Decimal(candidate[k]) for k in CASH),
-        "FORWARD_LEDGER_MISMATCH",
+        "FORWARD_LEDGER_MISMATCH" if window == "forwardPaper" else "HISTORICAL_LEDGER_MISMATCH",
     )
     return doc["ledgerDigest"]
 
@@ -114,13 +112,25 @@ def project(db, query, revision):
     seen = head.get("paperDays") or 0
     observed = seen >= days
     wake = head.get("nextObservationMs")
-    booked = (
-        ledger_witness(db, eid, rows)
-        if ledger_goal and observed and phase != Phase.ELIMINATED
-        else None
-    )
+    ledgers = {}
+    missing = []
+    if ledger_goal and proof and phase in (Phase.PAPER, Phase.LIVE_REVIEW, Phase.LIVE_ELIGIBLE):
+        _, refs = ledger._sources(db, eid, rows[-1][1])
+        for window, (idx, _, _) in refs.items():
+            witness = ledger_witness(db, eid, rows, window, idx)
+            if witness is None:
+                missing.append(window)
+            else:
+                ledgers[window] = witness
+    booked = ledgers.get("forwardPaper")
     f = Facts(
-        phase, ledger_goal, observed, booked is not None, wake is not None and wake <= now, current
+        phase,
+        ledger_goal,
+        observed,
+        booked is not None,
+        wake is not None and wake <= now,
+        current,
+        bool(missing),
     )
     requested = resolve(f)
     action = limit(requested, allowed)
@@ -134,6 +144,8 @@ def project(db, query, revision):
         cause.append("CUT_OR_ADMISSION_EXPIRED" if not current else "NO_PAPER_PATH")
     if action == Step.WAIT:
         cause.append("WAIT_FOR_CLOSED_UTC_DAY")
+    if requested == Step.SYNC:
+        cause.append("SYNC_OPPORTUNITIES_REQUIRED")
     if action == Step.DENIED:
         cause.append("EFFECT_OUTSIDE_GOAL")
     resume = dict(
@@ -174,6 +186,8 @@ def project(db, query, revision):
         paperDays=seen,
         nextObservationMs=wake,
         ledgerDigest=booked,
+        ledgerDigests=ledgers,
+        missingLedgers=missing,
         financialWrites=False,
         submissionAllowed=False,
         automaticRetryAdmissible=False,

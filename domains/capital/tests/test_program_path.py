@@ -79,7 +79,9 @@ def experiment(monkeypatch):
             with db.transaction():
                 lab.execute(db, call["tool"].removeprefix("finance_lab_"), call["args"], rev)
             answer = project(db, answer["resume"]["args"]["query"], rev)
-        assert answer["state"] == "WAIT" and answer["independent"]["scope"] == "FULL"
+        assert answer["step"] == "SYNC" and answer["independent"]["scope"] == "FULL"
+        # A missed historical sync cannot displace a now-due forward observation.
+        assert answer["missingLedgers"] == ["validation", "historicalOOS"]
         assert set(answer["independent"]["windows"]) == {"validation", "historicalOOS"}
         eid = answer["experiment"]
         assert project(db, dict(experiment=eid, target="PAPER"), rev)["state"] == "SATISFIED"
