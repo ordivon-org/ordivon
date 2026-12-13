@@ -708,7 +708,7 @@ def test_reuse_public_receipt_and_resolution_only_for_a_unique_visible_read():
 
         for src in [sent, resolved]:
             result = await plan(src)
-            assert result["scope"] == "verified_http_arguments_only"
+            assert result["scope"] == "receipt_arguments_only"
             assert result["standing"] == "unique"
             assert result["proposal"] == {"name": "execution.inspect", "arguments": expected}
             for patch in (

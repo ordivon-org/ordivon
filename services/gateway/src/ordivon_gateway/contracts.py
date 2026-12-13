@@ -1,12 +1,28 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, TypedDict, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
 
-from .logic.execution_refs import EXECUTION_REF, format_execution_ref
+from .logic.execution_refs import (
+    CONTROL_CHARACTER,
+    EXECUTION_REF,
+    format_execution_ref,
+    parse_execution_ref,
+    valid_artifact_id,
+)
 
 
 @dataclass(frozen=True)
@@ -224,6 +240,52 @@ def _inquiry_schema(schema: dict[str, Any]) -> None:
         }
         for owner, cap in _READ_CAPABILITIES.items()
     ]
+
+    # Constrain the proposed call to an operation actually present in this inquiry.
+    for action in ("execution.inspect", "artifact.read"):
+        is_call = {
+            "required": ["proposal"],
+            "type": "object",
+            "properties": {
+                "proposal": {"type": "object", "properties": {"name": {"const": action}}}
+            },
+        }
+        schema["allOf"].append(
+            {
+                "if": {"required": ["readSelection"], "properties": {"readSelection": is_call}},
+                "then": {
+                    "properties": {
+                        "inquiry": {
+                            "properties": {
+                                "next_checks": {
+                                    "contains": {"properties": {"action": {"const": action}}}
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        )
+    for owner in get_args(RuntimeStatusServer):
+        cap = _READ_CAPABILITIES[owner]
+        schema["allOf"].append(
+            {
+                "if": {"properties": {"owner_id": {"const": owner}}},
+                "then": {
+                    "properties": {
+                        "readSelection": {
+                            "properties": {
+                                "proposal": {
+                                    "properties": {
+                                        "arguments": {"properties": {"capability": {"const": cap}}}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        )
 
     # Apply one Owner constraint to both observations, never to a multi-Owner view.
     other = {"properties": {"scope": {"not": {"const": "owner_status"}}}}
@@ -461,14 +523,52 @@ ReadAction = Annotated[StrictStr, Field(json_schema_extra={"enum": sorted(EXECUT
 BindingIssue = Literal["absent", "ambiguous", "incomplete", "empty"]
 
 
+def _artifact_id(value: str) -> str:
+    if not valid_artifact_id(value):
+        raise ValueError("invalid artifact identifier")
+    return value
+
+
+ArtifactId = Annotated[
+    StrictStr,
+    Field(
+        max_length=256,
+        pattern=r"\S",
+        json_schema_extra={"not": {"pattern": CONTROL_CHARACTER.pattern}},
+    ),
+    AfterValidator(_artifact_id),
+]
+
+
 class InspectionArguments(StrictModel):
     operationRef: str = Field(pattern=EXECUTION_REF.pattern)
     requestId: str = Field(pattern=r"\S")
-    capability: str = Field(pattern=r"\S")
+    capability: str
+    model_config = ConfigDict(
+        json_schema_extra={
+            "oneOf": [
+                {
+                    "properties": {
+                        "capability": {"const": _READ_CAPABILITIES[owner]},
+                        "operationRef": {
+                            "pattern": "^" + re.escape(format_execution_ref(owner, ""))
+                        },
+                    }
+                }
+                for owner in get_args(RuntimeStatusServer)
+            ]
+        }
+    )
+
+    @model_validator(mode="after")
+    def same_runtime(self):
+        if _READ_CAPABILITIES[parse_execution_ref(self.operationRef)[0]] != self.capability:
+            raise ValueError("proposal crosses execution routes")
+        return self
 
 
 class ArtifactArguments(InspectionArguments):
-    artifactId: str = Field(pattern=r"\S")
+    artifactId: ArtifactId
 
 
 class InspectionProposal(StrictModel):
@@ -534,11 +634,23 @@ def _selection_schema(schema: dict[str, Any]) -> None:
     ]
     schema["allOf"].append(
         {
+            "if": {
+                "required": ["scope"],
+                "properties": {
+                    "standing": {"const": "unique"},
+                    "scope": {"const": "receipt_arguments_only"},
+                },
+            },
+            "then": {"required": ["proposal"], "properties": {"proposal": {"type": "object"}}},
+        }
+    )
+    schema["allOf"].append(
+        {
             "if": {"required": ["proposal"], "properties": {"proposal": {"type": "object"}}},
             "then": {
                 "properties": {
                     "standing": {"const": "unique"},
-                    "scope": {"const": "verified_http_arguments_only"},
+                    "scope": {"const": "receipt_arguments_only"},
                 },
                 "required": ["scope"],
             },
@@ -560,9 +672,9 @@ def _selection_schema(schema: dict[str, Any]) -> None:
 
 class ReadSelection(StrictModel):
     model_config = ConfigDict(json_schema_extra=_selection_schema)
-    scope: Literal["verified_http_shape_only", "verified_http_arguments_only"] = (
-        "verified_http_shape_only"
-    )
+    scope: Literal[
+        "verified_http_shape_only", "verified_http_arguments_only", "receipt_arguments_only"
+    ] = "verified_http_shape_only"
     standing: Literal["route_changed", "no_match", "blocked", "unique", "ambiguous"]
     matches: list[ReadAction]
     blocked: list[BlockedRead]
@@ -573,9 +685,9 @@ class ReadSelection(StrictModel):
     @model_validator(mode="after")
     def validate_partition(self) -> ReadSelection:
         lo, hi, bmin, bmax = _PARTITIONS[self.standing]
-        if self.proposal is not None and (
-            self.scope != "verified_http_arguments_only" or self.matches != [self.proposal.name]
-        ):
+        if (self.proposal is not None) != (
+            self.scope == "receipt_arguments_only" and self.standing == "unique"
+        ) or (self.proposal is not None and self.matches != [self.proposal.name]):
             raise ValueError("proposal must match a unique value-checked read")
         names = [*self.matches, *(r.action for r in self.blocked)]
         if not (
@@ -603,6 +715,7 @@ class ReadSelection(StrictModel):
                 raise ValueError("argument validation is unavailable")
             scope = "verified_http_arguments_only"
             if isinstance(query, ReadReceiptQuery):
+                scope = "receipt_arguments_only"
                 args, issues, issue = query.bind()
             else:
                 args = query.arguments
@@ -679,6 +792,11 @@ class CapabilityInquiryProjection(StrictModel):
 
     @model_validator(mode="after")
     def validate_operation_scope(self) -> CapabilityInquiryProjection:
+        if self.readSelection and (call := self.readSelection.proposal):
+            if not any(c.action == call.name and c.operation for c in self.inquiry.next_checks) or (
+                call.name == "execution.inspect" and call.arguments.capability != self.capability
+            ):
+                raise ValueError("proposed call conflicts with inquiry route")
         views = [self.inquiry]
         if self.verification:
             views.append(self.verification.initial_inquiry)
@@ -928,6 +1046,8 @@ class ReadReceiptQuery(_ReadConstraints):
             return args, invalid, "incomplete"
         if not ids:
             return args, invalid, "empty"
+        if len(ids) > 1 and not all(valid_artifact_id(x) for x in ids):
+            return args, {"artifactId", *invalid}, "incomplete"
         if self.artifactId is not None:
             if self.artifactId not in ids:
                 invalid.add("artifactId")

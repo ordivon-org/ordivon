@@ -17,6 +17,7 @@ from .capabilities.host.tools import register_host_tools
 from .contracts import (
     EXECUTION_READS,
     ArtifactChunk,
+    ArtifactId,
     CapabilityInquiryProjection,
     CapabilityProjection,
     CapabilityResolution,
@@ -67,7 +68,6 @@ from .security import (
 from .security import (
     verified_execution_request_id as _verified_execution_request_id,
 )
-from .security.authorization_targets import CapabilityAuthorizationTargetError, validate_artifact_id
 from .service import GatewayService
 from .transport.http import build_http_app
 from .transport.owner_error_projection import owner_error_result as _owner_error_result
@@ -233,7 +233,7 @@ def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool)
 
     async def artifact_read(
         operationRef: OperationRef,
-        artifactId: NonBlankId,
+        artifactId: ArtifactId,
         offset: ArtifactOffset = 0,
         maxBytes: ArtifactSize = MAX_ARTIFACT_BYTES,
         requestId: NonBlankId = None,
@@ -294,11 +294,6 @@ def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool)
                 invalid.update(
                     e["loc"][0] for e in exc.errors(include_input=False) if e["type"] != "missing"
                 )
-            if action == "artifact.read" and "artifactId" in arguments:
-                try:
-                    validate_artifact_id(arguments["artifactId"])
-                except CapabilityAuthorizationTargetError:
-                    invalid.add("artifactId")
             original = arguments.get("capability")
             if original is not None and "capability" not in invalid:
                 try:

@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ..logic.execution_refs import GatewayError, parse_execution_ref
+from ..logic.execution_refs import GatewayError, parse_execution_ref, valid_artifact_id
 from ..logic.host_tool_contracts import (
     HOST_READ_SELECTORS as _HOST_READ_SELECTORS,
 )
@@ -312,20 +312,14 @@ def _artifact_resource_id(operation_ref: str, artifact_id: str) -> str:
     )
 
 
-def validate_artifact_id(value: object) -> str:
+def _validate_artifact_id(value: object) -> str:
     if not isinstance(value, str):
         raise CapabilityAuthorizationTargetError(
             "CAPABILITY_AUTHZ_TARGET_INVALID",
             "artifact.read requires a string artifactId before authorization.",
             capability="artifact.runtime",
         )
-    encoded = value.encode("utf-8")
-    if (
-        not value.strip()
-        or len(encoded) > 256
-        or "\x00" in value
-        or any(unicodedata.category(ch) == "Cc" for ch in value)
-    ):
+    if not valid_artifact_id(value):
         raise CapabilityAuthorizationTargetError(
             "CAPABILITY_AUTHZ_TARGET_INVALID",
             "artifact.read artifactId is outside the Runtime identifier contract.",
@@ -383,7 +377,7 @@ def resolve_authorization_target(
             "No Security authorization target is qualified for this artifact owner.",
         )
 
-    artifact_id = validate_artifact_id(arguments.get("artifactId"))
+    artifact_id = _validate_artifact_id(arguments.get("artifactId"))
     return CapabilityAuthorizationTarget(
         capability="artifact.runtime",
         resource_type="ordivon.runtime.artifact",

@@ -473,3 +473,45 @@ def test_artifact_proposal_needs_complete_consistent_unambiguous_inventory():
                 assert rejected.is_error
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("name", ["artifact.read", "execution.inspect"])
+def test_unique_receipt_proposal_preserves_subject_and_cannot_disappear(name):
+    from jsonschema import Draft202012Validator
+    from pydantic import ValidationError
+
+    from ordivon_gateway.contracts import ReadSelection
+
+    args = {
+        "requestId": "req",
+        "capability": "execution.linux",
+        "operationRef": "ordivon-exec:v1:runtime.linux:job-a",
+    }
+    if name == "artifact.read":
+        args["artifactId"] = "stdout"
+    proposal = {"name": name, "arguments": args}
+    selection = {
+        "standing": "unique",
+        "scope": "receipt_arguments_only",
+        "matches": [name],
+        "blocked": [],
+    }
+    schema = Draft202012Validator(ReadSelection.model_json_schema())
+    schema.validate(selection | {"proposal": proposal})
+    ReadSelection.model_validate(selection | {"proposal": proposal})
+    for patch in [
+        {},
+        {"proposal": None},
+        {"proposal": proposal, "scope": "verified_http_arguments_only"},
+        *[
+            {"proposal": proposal | {"arguments": args | change}}
+            for change in (
+                {"operationRef": "ordivon-exec:v1:runtime.windows:job-a"},
+                {"capability": "execution.harness"},
+                {"capability": "artifact.runtime"},
+            )
+        ],
+    ]:
+        assert not schema.is_valid(selection | patch)
+        with pytest.raises(ValidationError):
+            ReadSelection.model_validate(selection | patch)
