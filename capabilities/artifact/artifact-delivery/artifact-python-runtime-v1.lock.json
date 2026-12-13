@@ -20,13 +20,13 @@
     "temporalio": "1.38.0",
     "types-protobuf": "7.35.1.20261122",
     "typing-extensions": "4.16.0",
-    "XlsxWriter": "3.3.5",
+    "XlsxWriter": "3.3.6",
     "warcio": "1.8.2"
   },
   "uvProject": {
     "path": "artifact-delivery/python-uv",
     "pyprojectSha256": "sha256:6f91b3224f4749e27f840dfb7f8a93063982ce18af3b6b49de003d616475ca3a",
-    "uvLockSha256": "sha256:683f4407856261dca5829c7e56342cc0c7b426ddb2921f5bdf1be01bbbd378f6"
+    "uvLockSha256": "sha256:98e94aa20fd009b989742fffe2b8bbc31571f304afe5e4c4d392c5eaeb413e34"
   },
   "stableRoot": "/root/.local/share/ordivon-workstation/artifact-python-v1",
   "materializationPolicy": "artifact-owned-uv-lock-frozen-offline-sync-plus-exact-mise-toolchain-python-binding",
