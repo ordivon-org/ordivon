@@ -170,14 +170,15 @@ def test_mise_inventory_failure_is_unknown_not_absence() -> None:
 def test_mise_scope_resolves_even_when_system_tool_is_on_path(tmp_path) -> None:
     from subprocess import CompletedProcess
 
+    system = tmp_path / "system"
     binary = tmp_path / "python"
     binary.write_text("fixture")
     binary.chmod(0o755)
-    with patch.object(probe.shutil, "which", side_effect=lambda name, path: "/usr/bin/" + name), patch.object(
+    with patch.object(probe.shutil, "which", side_effect=lambda name, path: str(system / name)), patch.object(
         probe.subprocess, "run", return_value=CompletedProcess([], 0, str(binary), "")
     ):
         row = probe.observe(["python"], mise_scope=True)["commands"][0]
-    assert row["executablePath"] == "/usr/bin/python"
+    assert row["executablePath"] == str(system / "python")
     assert row["mise"]["executablePath"] == str(binary)
 
 
