@@ -717,6 +717,82 @@ def verify_native_package_install(name: str, version: str, files: dict[Path, tup
             raise RuntimeError("native package installed bytes or ownership differ")
 
 
+# Operator provisioned, never selected by the ReleaseEffect or candidate.
+RUNTIME_TRUSTED_ROOT = Path("/etc/ordivon/ordivon-runtime-pg-release-trusted-root.jsonl")
+RUNTIME_PROVENANCE = Path("/var/lib/ordivon/runtime-pg-release-attestations")
+
+
+def read_operator_material(path: Path) -> bytes:
+    if (not path.is_absolute() or path.resolve() != path or not path.is_file()
+            or path.stat().st_nlink != 1):
+        raise RuntimeError("inexact operator material")
+    for item in (path, *path.parents):
+        metadata = item.stat()
+        if metadata.st_uid != 0 or metadata.st_mode & 0o022:
+            raise RuntimeError("unmanaged operator material")
+    return path.read_bytes()
+
+
+def verify_package_attestations(args: argparse.Namespace, commitment: str) -> None:
+    """Verify the original manifest and PG pair before dispatch, never during downtime."""
+    stage = "committed release projection"
+    try:
+        raw = args.candidate_manifest.read_bytes()
+        if digest(raw) != commitment:
+            raise RuntimeError("changed release commitment")
+        manifest = DEPLOY["decode_release_record"](raw)
+        # Reconstruct from local Git + exact tag, not a caller-supplied signer.
+        DEPLOY["require_attested_projection"](args, manifest)
+        proof = manifest["releaseProvenance"]
+        records = release_artifact_identity(manifest["artifacts"])
+        if set(records) != _REQUIRED_NATIVE_RELEASE_BINARIES:
+            raise RuntimeError("expected the exact PG pair")
+        expected = {name: row[3] for name, row in records.items()}
+        expected["candidate-manifest.json"] = proof["manifestDigest"]
+        with tempfile.TemporaryDirectory(prefix="ordivon-release-offline-") as private:
+            home = Path(private)
+            env = {"PATH": "/usr/bin:/bin", "HOME": private,
+                   "GH_CONFIG_DIR": private, "GH_NO_UPDATE_NOTIFIER": "1"}
+            stage = "operator trusted root"
+            anchor = home / "trusted_root.jsonl"
+            anchor.write_bytes(read_operator_material(RUNTIME_TRUSTED_ROOT))
+            subjects = DEPLOY["attested_subjects"](args)
+            if len(subjects) != len(expected) or {p.name for p in subjects} != set(expected):
+                raise RuntimeError("incomplete protected release witnesses")
+            for subject in subjects:
+                stage = f"{subject.name} content"
+                snapshot = home / subject.name
+                snapshot.write_bytes(subject.read_bytes())
+                checksum = DEPLOY["sha256"](snapshot)
+                if checksum != expected[subject.name]:
+                    raise RuntimeError("changed protected release subject")
+                stage = f"{subject.name} operator bundle"
+                bundle = home / (checksum + ".jsonl")
+                bundle.write_bytes(read_operator_material(RUNTIME_PROVENANCE / bundle.name))
+                stage = f"{subject.name} signature"
+                result = subprocess.run([
+                    *DEPLOY["release_attestation_command"](snapshot, proof),
+                    "--bundle", str(bundle), "--custom-trusted-root", str(anchor),
+                ], cwd=home, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=15, check=False)
+                if result.returncode:
+                    raise RuntimeError("release signature unverified")
+            stage = "post-verification release identity"
+            if (DEPLOY["sha256"](args.candidate_manifest) != commitment
+                    or any(DEPLOY["sha256"](p) != expected[p.name] for p in DEPLOY["attested_subjects"](args))):
+                raise RuntimeError("protected release changed during verification")
+    except (OSError, RuntimeError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
+        raise PreDispatchNoPhysicalEffect(
+            f"PG release preflight rejected: offline verification failed at {stage}"
+        ) from error
+
+
+def pre_dispatch_preflight(args: argparse.Namespace, effect: dict[str, Any]) -> None:
+    _, summary = physical_preflight(args, effect)
+    if summary["nativePackages"]:
+        verify_package_attestations(args, effect["candidateManifestDigest"])
+
+
 def physical_preflight(args: argparse.Namespace, effect: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     require_complete_native_release(args)
     # Full candidate manifest/ref/installed binary checks are the SAME
@@ -2000,7 +2076,7 @@ def apply_release(args: argparse.Namespace) -> dict[str, Any]:
                 return final
             qualified_operator(conn,args.source_sha256,lock=False)
             try:
-                physical_preflight(args,bound)
+                pre_dispatch_preflight(args, bound)
             except PreDispatchNoPhysicalEffect as failure:
                 # Preflight is read-only and dispatch has not been claimed. Persist
                 # a normal not_committed receipt against this SAME ReleaseEffect,
@@ -2110,7 +2186,7 @@ def main() -> int:
                 windows_scm_update(args, profile, members, args.receipt_root, apply=False)
                 windows_live_readback(args, profile, members, previous=True)
             else:
-                physical_preflight(args,bound)
+                pre_dispatch_preflight(args, bound)
             print(json.dumps({"qualified":True,"effectId":args.effect_id,"commit":args.commit}))
             return 0
     result=apply_release(args)
