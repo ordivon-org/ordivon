@@ -507,7 +507,7 @@ exit 0
                 "RECORD": str(record),
                 "DELAYS": str(delays),
                 "GITHUB_TOKEN": "bounded-test-read-only-token",
-                "OWNER_TASKS_JSON": json.dumps(["runtime:verify", "game:verify"]),
+                "OWNER_TASKS_JSON": json.dumps(["runtime:verify", "//domains/game:verify"]),
             })
             success = subprocess.run(
                 ["/usr/bin/bash", "-c", script], cwd=ROOT, env=env,
@@ -1539,7 +1539,11 @@ exit 0
                 [sys.executable, "tools/repo/affected_owners.py", "--all", "--format", "queue-tasks"],
                 cwd=repo, text=True, timeout=15,
             ).splitlines()
-            roots = ["packages/ci-probe", "services/ci-probe"]
+            for path in ("domains/game", "capabilities/distribution"):
+                self.assertEqual(previous.count("//" + path + ":verify"), 1)
+                self.assertNotIn(path.split("/")[1] + ":verify", previous)
+            name = root.name
+            roots = ["packages/" + name, "services/" + name]
             native = ["//" + path + ":verify" for path in roots]
             for path in roots:
                 (repo / path).mkdir()
@@ -1568,7 +1572,7 @@ exit 0
             # is still incomplete for a full-scope event.
             omit = (
                 'python3() { if [[ "$1" == tools/repo/affected_owners.py && "$2" == --all ]]; '
-                'then command python3 "$@" | grep -v "^//services/ci-probe"; '
+                f'then command python3 "$@" | grep -v "^//{roots[1]}"; '
                 'else command python3 "$@"; fi; }\n'
             )
             missing = invoke(omit + select, EVENT_NAME="schedule")
@@ -1591,8 +1595,8 @@ exit 0
                 for script in (install, verify):
                     result = invoke(script, OWNER_TASKS_JSON=json.dumps(lane["tasks"]))
                     self.assertEqual(result.returncode, 0, result.stderr)
-            for rejected in ([native[0], native[0]], ["//packages/absent:verify"],
-                             ["//services/runtime:verify"]):
+            for rejected in ([native[0], native[0]], [f"//packages/{name}-missing:verify"],
+                             ["//services/runtime:verify"], ["game:verify"]):
                 for script in (install, verify):
                     result = invoke(script, OWNER_TASKS_JSON=json.dumps(rejected))
                     self.assertNotEqual(result.returncode, 0, rejected)
@@ -1602,6 +1606,23 @@ exit 0
                 self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertCountEqual(installs.read_text().splitlines(), roots)
             self.assertCountEqual(trace.read_text().splitlines(), roots)
+
+            # Exercise the real migrated project and its test-only consumer
+            # through the same Git range, selector and matrix as the probes.
+            git("restore", "--", roots[0] + "/mise.toml")
+            with (repo / "domains/game/mise.toml").open("a") as manifest:
+                manifest.write("\n# Game-only source change\n")
+            git("-c", "user.name=Test", "-c", "user.email=test@local.invalid",
+                "commit", "-qm", "exercise Game consumer", "--", "domains/game/mise.toml")
+            changed = git("rev-parse", "HEAD")
+            output.write_text("")
+            selection = invoke(select, EVENT_NAME="merge_group", MERGE_GROUP_BASE=head,
+                               MERGE_GROUP_HEAD=changed, GITHUB_SHA=changed, EVENT_HEAD=changed)
+            self.assertEqual(selection.returncode, 0, selection.stderr)
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            lanes = json.loads(outputs["shards"])["include"]
+            self.assertCountEqual([task for lane in lanes for task in lane["tasks"]],
+                                  ["//domains/game:verify", "workstation:ci"])
 
     def test_actual_github_selector_qualifies_all_known_local_source_inputs(self) -> None:
         """Real GitHub selection script rejects any dirty direct producer or policy."""
@@ -1995,10 +2016,7 @@ exit 0
         self.assertFalse((ROOT / legacy).exists(),
                          "old nested CI is not an active GitHub Actions workflow")
         registered = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        distribution = [o for o in registered["owners"] if o["name"] == "distribution"]
-        self.assertEqual(len(distribution), 1)
-        self.assertEqual(distribution[0]["root"], "capabilities/distribution/")
-        self.assertEqual(distribution[0]["verify_task"], "distribution:verify")
+        self.assertNotIn("capabilities/distribution/", [o["root"] for o in registered["owners"]])
         root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
         self.assertEqual(root_tasks["distribution:verify"]["depends"], ["//capabilities/distribution:verify"])
         native = tomllib.loads(
@@ -2027,7 +2045,7 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(route.returncode, 0, route.stderr)
-        self.assertEqual(route.stdout.strip(), "distribution:verify")
+        self.assertEqual(route.stdout.strip(), "//capabilities/distribution:verify")
 
     def test_release_policy_uses_pinned_native_cargo_deny_and_exact_rust(self) -> None:
         """A cached archive is untrusted; source identity and exact digest are required."""
@@ -2982,8 +3000,14 @@ exit 0
             "pnpm run ci", "shellcheck",
         ):
             self.assertIn(required, ci)
-        self.assertIn("--ignore=tests/test_workstation_consequences.py", ci)
-        self.assertIn("tests/test_workstation_consequences.py", native["tasks"]["verify"]["run"])
+        self.assertNotIn("--ignore=tests/test_workstation_consequences.py", ci)
+        self.assertIn("env -u ORDIVON_PICT_EXECUTABLE uv run python -m pytest -m 'not workstation_host'",
+                      ci.splitlines())
+        self.assertIn("uv run python -m pytest -q -m workstation_host tests/test_workstation_consequences.py",
+                      native["tasks"]["verify"]["run"].splitlines())
+        config = tomllib.loads((ROOT / "platform/workstation/pyproject.toml").read_text())
+        self.assertTrue(any(marker.split(":", 1)[0] == "workstation_host"
+                            for marker in config["tool"]["pytest"]["ini_options"]["markers"]))
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools/repo/affected_owners.py"),
              "--changed-file", "platform/workstation/.github/workflows/ci.yml",

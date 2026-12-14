@@ -12,7 +12,7 @@ set -euo pipefail
 uv lock --check
 uv sync --locked
 uv run ruff check .
-env -u ORDIVON_PICT_EXECUTABLE uv run python -m pytest --ignore=tests/test_workstation_consequences.py
+env -u ORDIVON_PICT_EXECUTABLE uv run python -m pytest -m 'not workstation_host'
 (
   cd providers/cloudflare
   pnpm install --frozen-lockfile
@@ -34,7 +34,7 @@ git ls-files -z -- '*.sh' | xargs -0 -r shellcheck
 depends = ["ci", "pict:native-verify"]
 run = """
 set -euo pipefail
-uv run python -m pytest -q tests/test_workstation_consequences.py
+uv run python -m pytest -q -m workstation_host tests/test_workstation_consequences.py
 """
 
 [tasks."codex:materialize"]

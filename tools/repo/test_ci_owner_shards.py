@@ -511,8 +511,7 @@ class ShardQueueTests(unittest.TestCase):
 
     def test_cost_hints_change_placement_not_admission(self) -> None:
         tasks = [owner.queue_task for owner in affected_owners.verification_projects()]
-        weights = {task: ci_owner_shards.HISTORICAL_SECONDS.get(
-            task, ci_owner_shards.DEFAULT_SECONDS) for task in tasks}
+        weights = ci_owner_shards.placement_seconds(tasks)
         for count in range(1, ci_owner_shards.MAX_SHARDS + 1):
             with self.subTest(count=count):
                 canonical = ci_owner_shards.shard_queue(tasks, count)
@@ -530,12 +529,60 @@ class ShardQueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci_owner_shards.shard_queue(tasks, ci_owner_shards.MAX_SHARDS + 1)
 
+    def test_only_unique_pure_delegates_inherit_measured_seconds(self) -> None:
+        from unittest.mock import patch
+        task = "//packages/probe:verify"
+        pure = {"depends": [task]}
+        for declared, expected in (
+            ({"game:verify": pure}, 238),
+            ({"game:verify": pure, "runtime:verify": pure}, ci_owner_shards.DEFAULT_SECONDS),
+            ({"game:verify": {**pure, "run": "extra"}}, ci_owner_shards.DEFAULT_SECONDS),
+            ({"game:verify": {"depends": [task, "more"]}}, ci_owner_shards.DEFAULT_SECONDS),
+            ({}, ci_owner_shards.DEFAULT_SECONDS),
+        ):
+            with self.subTest(declared=declared), patch.object(
+                ci_owner_shards.tomllib, "load", return_value={"tasks": declared}
+            ):
+                self.assertEqual(ci_owner_shards.placement_seconds([task]), {task: expected})
+
+    def test_game_delegation_inherits_only_placement_cost(self) -> None:
+        from ci_owner_cost_frontier import cost_frontier
+        from ci_owner_task_observation import observe_task_cohort
+        legacy, native = "game:verify", "//domains/game:verify"
+        self.assertEqual(ci_owner_shards.HISTORICAL_SECONDS[legacy], 238)
+        self.assertNotIn(native, ci_owner_shards.HISTORICAL_SECONDS)
+        selected = ["runtime:verify", native, "finance:verify", "workstation:ci"]
+        expected = dict(zip(selected, [285, 238, 89, 12]))
+        self.assertEqual(ci_owner_shards.placement_seconds(selected), expected)
+        for cap in range(1, ci_owner_shards.MAX_SHARDS + 1):
+            self.assertEqual(ci_owner_shards.shard_queue(selected, cap),
+                             ci_owner_shards.shard_queue(selected, cap, task_weights=expected))
+        for rejected in ([legacy], [legacy, native]):
+            with self.subTest(rejected=rejected), self.assertRaises(ValueError):
+                ci_owner_shards.shard_queue(rejected, task_weights=dict.fromkeys(rejected, 1))
+        for task in (legacy, native):
+            with self.subTest(task=task):
+                run, job, plan, log = task_group_fixture()
+                plan["tasks"][0] = task
+                observed = observe_task_cohort(
+                    run, [job], {"include": [plan]}, {job["id"]: log.replace(b"data:verify", task.encode())},
+                )["scenario"]
+                self.assertEqual(observed["taskMilliseconds"], {task: 1250, "web:verify": 2750})
+                report = cost_frontier(observed["tasks"], observed["taskMilliseconds"],
+                                       observed["fixedMilliseconds"])
+                self.assertEqual(report["taskMilliseconds"], observed["taskMilliseconds"])
+                self.assertEqual(report["candidates"][0]["matrix"]["include"][0]["tasks"],
+                                 ["web:verify", task])
+        for rejected in ([legacy, native], ["missing:verify"], [legacy, legacy]):
+            with self.subTest(rejected=rejected), self.assertRaises(ValueError):
+                cost_frontier(rejected, dict.fromkeys(rejected, 1), 0)
+
     def test_explicit_cost_scenario_changes_placement_not_obligations(self) -> None:
-        tasks = ["runtime:verify", "game:verify", "finance:verify"]
+        tasks = ["runtime:verify", "//domains/game:verify", "finance:verify"]
         weights = dict(zip(tasks, (100, 900, 300)))
         result = ci_owner_shards.shard_queue(tasks, 2, task_weights=weights)
         self.assertEqual(result["include"], [
-            {"shard": 0, "tasks": ["game:verify"]},
+            {"shard": 0, "tasks": ["//domains/game:verify"]},
             {"shard": 1, "tasks": ["finance:verify", "runtime:verify"]},
         ])
         self.assertEqual(result, ci_owner_shards.shard_queue(
@@ -607,6 +654,38 @@ class ShardQueueTests(unittest.TestCase):
                 expected = [m for a,b,m in points if not any(
                     x<=a and y<=b and (x<a or y<b) for x,y,_ in points)]
                 self.assertEqual(report["frontierCaps"], expected)
+
+    def test_production_queue_requires_an_actual_task_list(self) -> None:
+        for invalid in ("", {}, {"//domains/game:verify": 1}, None, True, [None]):
+            with self.subTest(tasks=invalid), self.assertRaises(ValueError):
+                ci_owner_shards.shard_queue(invalid)
+        self.assertEqual(ci_owner_shards.shard_queue([]), {"include": [{"shard": 0, "tasks": []}]})
+
+    def test_cost_cli_rejects_duplicate_fields_before_label_selection(self) -> None:
+        cli = Path(__file__).with_name("ci_owner_cost_frontier.py")
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "scenario.json"
+
+            def invoke(text):
+                source.write_text(text, encoding="utf-8")
+                return subprocess.run([sys.executable, str(cli), str(source)],
+                                      text=True, capture_output=True, timeout=10)
+
+            valid = ('{"tasks":["game:verify"],"taskMilliseconds":{"game:verify":238},'
+                     '"fixedMilliseconds":0}')
+            result = invoke(valid)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["taskMilliseconds"], {"game:verify": 238})
+            for invalid in (
+                '{"tasks":["//domains/game:verify","game:verify"],' + valid[1:],
+                valid.replace('"game:verify":238', '"game:verify":99,"game:verify":238'),
+                valid.replace('"fixedMilliseconds":0', '"fixedMilliseconds":1,"fixedMilliseconds":0'),
+            ):
+                with self.subTest(scenario=invalid):
+                    rejected = invoke(invalid)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertIn("duplicate", rejected.stderr)
+                    self.assertFalse(rejected.stdout)
 
     def test_cost_scenario_rejects_invalid_fixed_overhead(self) -> None:
         from ci_owner_cost_frontier import cost_frontier

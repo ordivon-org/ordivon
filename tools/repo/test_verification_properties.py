@@ -26,6 +26,12 @@ TASKS_BY_OWNER = {
     owner["name"]: owner.get("queue_verify_task", owner["verify_task"])
     for owner in OWNERS
 }
+# A path-qualified dependency supplies its own expected project identity.
+# Derive the oracle from both ends of the edge, independently of discovery.
+for project in sorted({seam[end] for seam in SEAMS for end in ("from_owner", "to_owner")
+                       if seam[end].startswith("//")}):
+    ROOTS[project] = project[2:] + "/"
+    TASKS_BY_OWNER[project] = project + ":verify"
 TASKS = tuple(TASKS_BY_OWNER.values())
 EXACT_SEAMS = tuple(
     seam for seam in SOURCE_CONTRACTS if seam.get("selection_scope") == "PATH"
@@ -51,6 +57,13 @@ SOURCE_CASES = tuple(
     if any(path.startswith(ROOTS[seam["to_owner"]]) for seam in SOURCE_CONTRACTS)
     and not path.startswith(NATIVE_PROVIDER_ROOTS)
 )
+
+
+@pytest.mark.parametrize(("project", "root"), sorted(ROOTS.items()))
+def test_declared_project_has_its_own_queue_route(project, root):
+    plan = convergence_plan.build_plan(changed_files=[root + "mise.toml"])
+    assert plan["directOwners"] == [project]
+    assert plan["queueVerifyTasks"].count(TASKS_BY_OWNER[project]) == 1
 
 
 def expected_source_consumers(paths):
@@ -127,16 +140,41 @@ def test_path_alias_preserves_consumer_selection(paths, aliases):
     assert selection(list(reversed(current))) == expected
 
 
+@settings(max_examples=80, deadline=None, derandomize=True)
+@given(st.lists(st.sampled_from(PATH_CASES), min_size=1, max_size=6, unique=True))
+def test_verification_closure_is_invariant_under_project_relabeling(paths):
+    # OrdivonR21.impact_relabel over the actual graph. Use physical roots as
+    # labels and solve by set iteration independently of the production BFS.
+    plan = convergence_plan.build_plan(changed_files=paths)
+    assert plan["queueClass"] == "SCOPED"
+    projects = convergence_plan.affected_owners.verification_projects()
+    roots = {p.name: p.root for p in projects}
+    tasks = {p.queue_task: p.root for p in projects}
+    assert len(set(roots.values())) == len(roots) == len(tasks) == len(projects)
+    graph = convergence_plan.load_dependency_graph(owners=projects)
+    edges = {(roots[a], roots[b]) for a, neighbors in graph.items() for b in neighbors}
+    reached = {roots[name] for name in plan["directOwners"]}
+    while more := {b for a, b in edges if a in reached} - reached:
+        reached.update(more)
+    reached.update(roots[name] for name in plan["taskLocalTestConsumers"])
+    assert sorted(reached) == sorted(roots[name] for name in plan["verificationOwners"])
+    assert sorted(reached) == sorted(tasks[task] for task in plan["queueVerifyTasks"])
+
+
 @settings(max_examples=50, deadline=None, derandomize=True)
 @given(st.lists(st.sampled_from(PATH_CASES), min_size=1, max_size=4, unique=True),
        st.sets(st.sampled_from(("apps", "packages", "services")), min_size=1))
 def test_isolated_verifiers_extend_impact_without_changing_other_consumers(paths, groups):
     # The OrdivonR21.impact_add_closed_roots case with no new dependency seams.
     selector = convergence_plan.affected_owners
-    old = selector.OWNERS
+    old = selector.verification_projects()
+    roots = {p.root for p in old}
+    suffix = 0
+    while any(f"{g}/probe-{suffix}/" in roots for g in groups):
+        suffix += 1
     added = tuple(
-        selector.Owner(f"//{g}/probe", f"{g}/probe/", f"//{g}/probe:verify", f"//{g}/probe:verify")
-        for g in sorted(groups)
+        selector.Owner(f"//{path}", f"{path}/", f"//{path}:verify", f"//{path}:verify")
+        for path in (f"{g}/probe-{suffix}" for g in sorted(groups))
     )
     original = convergence_plan.build_plan(changed_files=paths, owners=old)
     extended = convergence_plan.build_plan(

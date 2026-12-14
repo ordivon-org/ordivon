@@ -71,11 +71,6 @@ verify_task = "artifact:verify"
 queue_verify_task = "artifact:queue"
 
 [[owners]]
-name = "distribution"
-root = "capabilities/distribution/"
-verify_task = "distribution:verify"
-
-[[owners]]
 name = "media"
 root = "capabilities/media/"
 verify_task = "media:verify"
@@ -84,11 +79,6 @@ verify_task = "media:verify"
 name = "preservation"
 root = "capabilities/preservation/"
 verify_task = "preservation:verify"
-
-[[owners]]
-name = "game"
-root = "domains/game/"
-verify_task = "game:verify"
 
 [[owners]]
 name = "finance"

@@ -10,7 +10,10 @@ import argparse
 import json
 from pathlib import Path
 
-from ci_owner_shards import MAX_SHARDS, shard_queue
+from ci_owner_shards import (
+    HISTORICAL_SECONDS, MAX_SHARDS, measured_delegates, partition, validate_current,
+)
+from ci_owner_task_observation import _unique_object
 
 
 def dominates(left: dict, right: dict) -> bool:
@@ -35,13 +38,16 @@ def cost_frontier(
         raise ValueError("fixed overhead must be a nonnegative integer")
     if not isinstance(task_milliseconds, dict):
         raise ValueError("explicit task costs required")
-    # Validate task identities, duplicates and complete weights via the
-    # same admission and partition operator as the real matrix projection.
-    baseline = shard_queue(tasks, 1, task_weights=task_milliseconds)
+    # Keep measured labels in archived scenarios, including their tie order.
+    # A delegated check cannot be counted twice under its old and current names.
+    validate_current([task for task in tasks if task not in HISTORICAL_SECONDS])
+    if set(tasks).intersection(measured_delegates(tasks)):
+        raise ValueError("duplicate measured verification task")
+    baseline = partition(tasks, 1, task_weights=task_milliseconds)
     n = sum(len(row["tasks"]) for row in baseline["include"])
     rows = []
     for cap in range(1, max(1, min(n, MAX_SHARDS)) + 1):
-        matrix = baseline if cap == 1 else shard_queue(tasks, cap, task_weights=task_milliseconds)
+        matrix = baseline if cap == 1 else partition(tasks, cap, task_weights=task_milliseconds)
         work = [sum(task_milliseconds[t] for t in row["tasks"])
                 for row in matrix["include"] if row["tasks"]]
         rows.append({
@@ -72,7 +78,7 @@ def main() -> None:
     parser.add_argument("scenario", type=Path)
     args = parser.parse_args()
     with args.scenario.open(encoding="utf-8") as stream:
-        scenario = json.load(stream)
+        scenario = json.load(stream, object_pairs_hook=_unique_object)
     if not isinstance(scenario, dict) or set(scenario) != {
         "tasks", "taskMilliseconds", "fixedMilliseconds"
     }:

@@ -9,6 +9,12 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from tools.repo import check_architecture_docs as module
+from tools.repo.test_architecture_docs import (
+    _copy_formal_issue_sources,
+    _copy_verification_fixture,
+    _record_plan_fixture,
+    formal_issue_inputs,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -496,33 +502,14 @@ def test_repo_mechanics_owner_plan_is_always_structurally_admitted() -> None:
     ):
         module.validate_repository(ROOT)
 
-def _record_plan_fixture(root: Path) -> None:
-    import subprocess
-
-    def git(*args):
-        subprocess.run(["git", "-C", str(root), *args], check=True,
-                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-
-    if not (root / ".git").exists():
-        git("init", "-q")
-        git("config", "user.name", "Plan inventory fixture")
-        git("config", "user.email", "fixture@local.invalid")
-    git("add", "-A")
-    git("commit", "-qm", "fixture source")
-
-
 def _plan_inventory_fixture(root: Path) -> tuple[str, ...]:
     ordinary = module.validate_owner_plan_inventory(ROOT)
-    for relative in (*ordinary, *module.OWNER_LEGO_PLAN_PROJECTIONS, "tools/repo/owners.toml"):
-        candidate = root / relative
-        candidate.parent.mkdir(parents=True, exist_ok=True)
-        candidate.write_bytes((ROOT / relative).read_bytes())
-    _record_plan_fixture(root)
+    _copy_verification_fixture(root, (*ordinary, *module.OWNER_LEGO_PLAN_PROJECTIONS))
     return ordinary
 
 
 def test_native_verification_root_is_visible_to_plans_and_issue_census(tmp_path: Path) -> None:
-    from tools.repo.test_architecture_docs import _copy_formal_issue_sources, formal_issue_inputs
+    from tempfile import mkdtemp
 
     _plan_inventory_fixture(tmp_path)
     census, plans = formal_issue_inputs()
@@ -533,15 +520,15 @@ def test_native_verification_root_is_visible_to_plans_and_issue_census(tmp_path:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((ROOT / skill).read_bytes())
     gap = next(i for i in census["issues"] if i["registration"]["state"] == "UNREGISTERED")
-    gap["naturalOwner"] = "packages/probe"
-    relative = "packages/probe/planning/lego-plan-r1.json"
+    packages = tmp_path / "packages"
+    packages.mkdir(exist_ok=True)
+    project = Path(mkdtemp(prefix="probe-", dir=packages))
+    gap["naturalOwner"] = project.relative_to(tmp_path).as_posix()
+    relative = gap["naturalOwner"] + "/planning/lego-plan-r1.json"
     plan = tmp_path / relative
     plan.parent.mkdir(parents=True)
     plan.write_text("{}")
-    (tmp_path / "mise.toml").write_text(
-        'monorepo_root=true\n[monorepo]\nconfig_roots=["packages/*"]\n'
-    )
-    config = tmp_path / "packages/probe/mise.toml"
+    config = project / "mise.toml"
     config.write_text('[tasks.inspect]\nrun="exit 97"\n')
     _record_plan_fixture(tmp_path)
     with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
@@ -550,6 +537,11 @@ def test_native_verification_root_is_visible_to_plans_and_issue_census(tmp_path:
         module.validate_formal_issue_census(census, plans, root=tmp_path)
 
     config.write_text('[tasks.verify]\nrun="exit 97"\n')
+    # The provider's inventory and a local edit cannot admit a project.
+    with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
+        module.validate_owner_plan_inventory(tmp_path)
+    with pytest.raises(module.ArchitectureDocsError, match="undeclared naturalOwner"):
+        module.validate_formal_issue_census(census, plans, root=tmp_path)
     _record_plan_fixture(tmp_path)
     assert relative in module.validate_owner_plan_inventory(tmp_path)
     module.validate_formal_issue_census(census, plans, root=tmp_path)
