@@ -17,7 +17,9 @@
       "src/ordivon_gateway/capabilities/execution/observations.py",
       "src/ordivon_gateway/logic/execution_refs.py",
       "src/ordivon_gateway/logic/capability_projection.py",
-      "src/ordivon_gateway/logic/owner_protocol.py"
+      "src/ordivon_gateway/logic/owner_protocol.py",
+      "src/ordivon_gateway/security/authorization_targets.py",
+      "src/ordivon_gateway/security/access_auth.py"
     ],
     "consumerLeadExternalSource": "extensions/ordivon-control-plane/mcp.json"
   },
@@ -29,6 +31,12 @@
       "responsibility": "Expose a replaceable, non-authoritative MCP northbound interface for existing Runtime, Host and registered capability providers; adapt but never duplicate their semantic truth.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/mcp_server.py"
+      },
       "inputs": [
         "Authenticated MCP call and explicitly configured owner capability routes."
       ],
@@ -74,6 +82,12 @@
       "responsibility": "Map public capabilities to explicit natural-owner routes while preventing advertised/target identity substitution and implicit expansion of an empty configuration.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/logic/routing.py"
+      },
       "inputs": [
         "Configured CapabilityRoute map or None default catalog, source-owned research capability references."
       ],
@@ -112,6 +126,12 @@
       "responsibility": "Project an on-demand, read-only qualified capability view by observing selected Runtime and Host owners; keep unavailability distinct from missing configuration and never cache owner truth across requests.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/capabilities/discovery.py"
+      },
       "inputs": [
         "Qualified G01 route selection, configured owner endpoints, owner runtime.describe or host.status responses, bounded observation budget."
       ],
@@ -154,6 +174,12 @@
       "responsibility": "Lower execution submit/resolve/get/cancel to the selected Runtime owner and preserve exact Job, request and operation reference identity, including terminal and artifact state uncertainty.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/logic/execution_refs.py"
+      },
       "inputs": [
         "Admitted Runtime execution capability, caller request id / exact public operationRef, provider-defined execution context."
       ],
@@ -213,6 +239,12 @@
       "responsibility": "Route artifact.read to the exact Runtime operation owner while preserving artifact identity and rejecting invented or owner-mismatched artifact evidence.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/capabilities/execution/observations.py"
+      },
       "inputs": [
         "Qualified Runtime operationRef and artifactId, existing Runtime artifact.read provider response."
       ],
@@ -256,6 +288,12 @@
       "responsibility": "Expose stable Host Work/Social/Attention operations as thin northbound read/write routing without recreating Host state or reinterpretation of WorkingCheckpoint schema.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/service.py"
+      },
       "inputs": [
         "Explicit Host continuation/social tool request and opaque owner-managed checkpoint/message or pagination arguments."
       ],
@@ -294,6 +332,12 @@
       "responsibility": "Derive an exact protected Runtime-artifact authorization resource from trusted Gateway operation reference semantics before invoking the existing Security authorizer; reject unknown targets closed.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/security/authorization_targets.py"
+      },
       "inputs": [
         "Verified ingress request state; artifact.read tool name; exact Runtime operationRef/artifactId; trusted Security policy interface."
       ],
@@ -308,6 +352,7 @@
         "Native Security PEP tests cover server-derived resource identity, malformed/foreign references, principal mismatch, denial and unavailable authorizer."
       ],
       "evidence": [
+        "src/ordivon_gateway/security/authorization_targets.py",
         "src/ordivon_gateway/security/capability_authz.py",
         "src/ordivon_gateway/security/authzen_authorizer.py",
         "tests/test_capability_authz_middleware.py",
@@ -343,6 +388,12 @@
       "responsibility": "Verify the declared northbound Cloudflare Access or loopback service identity and inject bounded authenticated request identity for subsequent optional authorization/routing.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/security/access_auth.py"
+      },
       "inputs": [
         "Incoming Gateway request headers, configured verifier issuer/audience/key material or local loopback token file."
       ],

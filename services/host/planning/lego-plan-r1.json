@@ -38,6 +38,12 @@
       "responsibility": "Persist Work identity, complete revisioned snapshots and semantic relations for cross-agent re-entry.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/work_queries.py"
+      },
       "sharedRefs": [
         "L12"
       ],
@@ -101,6 +107,12 @@
       "responsibility": "Persist independent Space/Topic/Message collaboration records and typed relations.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/social_store.py"
+      },
       "sharedRefs": [],
       "evidence": [
         "src/ordivon_host_v2/collaboration_inputs.py",
@@ -170,6 +182,12 @@
       "responsibility": "Project actor-scoped change navigation and topic re-entry from committed Host rows.",
       "authority": "Host projection",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/attention_reentry_queries.py"
+      },
       "sharedRefs": [
         "L11"
       ],
@@ -235,6 +253,12 @@
       "responsibility": "Provide PostgreSQL transactions, schema qualification and RFC8785 JSON identity for Host schema 13.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/service.py"
+      },
       "sharedRefs": [
         "L10"
       ],
@@ -294,6 +318,12 @@
       "responsibility": "Commit and read exact complete Work snapshots under revision fencing.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/work_store.py"
+      },
       "sharedRefs": [],
       "dependencies": [
         "O04"
@@ -361,6 +391,12 @@
       "responsibility": "Validate actual persisted message content before exposing it through any content consumer.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "tests/test_social_message_digest_postgres.py"
+      },
       "sharedRefs": [],
       "dependencies": [
         "O04"
@@ -424,6 +460,12 @@
       "responsibility": "Resume a bounded topic conversation from its actor-topic message cursor.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/social_topic_queries.py"
+      },
       "sharedRefs": [],
       "dependencies": [
         "O04",
@@ -492,6 +534,12 @@
       "responsibility": "Route actor-scoped committed changes without skipping unseen relevant events.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/attention_delta_queries.py"
+      },
       "sharedRefs": [],
       "dependencies": [
         "O04"
