@@ -2,6 +2,7 @@
 
 import pathlib
 import subprocess
+import tomllib
 import unittest
 
 from tools.repo import exhaustive_coverage as M
@@ -10,6 +11,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class FullCoverageTests(unittest.TestCase):
+    def current_policy(self):
+        policy = M.read_policy(ROOT, M.git(ROOT, "rev-parse", "HEAD").decode().strip())
+        self.assertTrue(policy["owners"])
+        return policy
+
     def test_native_git_inventory_obeys_explicit_repo_under_foreign_git_env(self):
         # The actual convergence_plan consumer calls these source-projection
         # functions against an explicit repo. Inherited GIT_DIR or object-store
@@ -77,9 +83,7 @@ class FullCoverageTests(unittest.TestCase):
     def test_formal_source_region_has_real_task_but_no_owner_authority(self):
         # The existing root formal:verify task consumes tools/formal, yet this
         # path was mechanically unclassified. The region is navigation only.
-        import tomllib
-        policy = tomllib.loads(
-            (ROOT / "tools/repo/owners.toml").read_text(encoding="utf-8"))
+        policy = self.current_policy()
         classified = M.source_partition("tools/formal/verify.py", policy)
         self.assertEqual(classified["classification"],
                          "REGION:formal-verification-source")
@@ -90,8 +94,8 @@ class FullCoverageTests(unittest.TestCase):
         root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
         formal_tasks = tomllib.loads(
             (ROOT / "tools/formal/mise.toml").read_text())["tasks"]
-        self.assertEqual(root_tasks["formal:verify"]["run"],
-                         "cd tools/formal && mise run verify")
+        self.assertEqual(root_tasks["formal:verify"]["depends"],
+                         ["//tools/formal:verify"])
         # Accept an isolated KANI_HOME shell prologue (Formal toolchain PR)
         # without confusing source task routing with an exact shell string.
         verify_run = formal_tasks["verify"]["run"]
@@ -106,9 +110,7 @@ class FullCoverageTests(unittest.TestCase):
                          ["standing"], "UNASSIGNED")
 
     def test_repository_mechanics_source_region_is_not_separate_owner(self):
-        import tomllib
-        policy = tomllib.loads(
-            (ROOT / "tools/repo/owners.toml").read_text(encoding="utf-8"))
+        policy = self.current_policy()
         assert M.source_partition(
             "tools/repo/exhaustive_coverage.py", policy)["classification"] == (
                 "REGION:repository-mechanics-source")
@@ -128,10 +130,8 @@ class FullCoverageTests(unittest.TestCase):
             M.source_partition("services/runtime/main.rs", {"owners": [
                 {"name": "one", "root": "services/"}, {"name": "two", "root": "services/runtime/"}]})
 
-    def test_project_skill_source_regions_preserve_normative_boundary(self):
-        import tomllib
-        policy = tomllib.loads(
-            (ROOT / "tools/repo/owners.toml").read_text(encoding="utf-8"))
+    def test_project_skill_source_region_is_uniform_advisory_content(self):
+        policy = self.current_policy()
 
         method = M.source_partition(".agents/skills/method-router/SKILL.md", policy)
         calculus = M.source_partition(
@@ -141,16 +141,14 @@ class FullCoverageTests(unittest.TestCase):
         self.assertEqual(method["classification"], "REGION:agent-method-content")
         self.assertEqual(calculus["standing"], "CLASSIFIED")
         self.assertEqual(
-            calculus["classification"], "REGION:lego-specification-and-calculus")
+            calculus["classification"], "REGION:agent-method-content")
         self.assertFalse(any(
             owner["root"].startswith(".agents/skills/")
             for owner in policy["owners"]
         ))
 
     def test_knowledge_catalog_is_source_region_not_owner_authority(self):
-        import tomllib
-        policy = tomllib.loads(
-            (ROOT / "tools/repo/owners.toml").read_text(encoding="utf-8"))
+        policy = self.current_policy()
         classified = M.source_partition(
             "catalogs/knowledge/lessons/temporal-durable-execution-kernel.md",
             policy,
@@ -300,7 +298,7 @@ class LiveRecursiveCellsTests(unittest.TestCase):
         ])
         plugin = out["lookups"][0]
         self.assertEqual(plugin["carrierType"], "plugin.json")
-        self.assertEqual(plugin["sourceCell"]["sourceZone"], "ROOT:control-plugin")
+        self.assertEqual(plugin["sourceCell"]["sourceZone"], "ROOT://extensions/ordivon-control-plane")
         self.assertEqual(plugin["semanticStanding"], "UNKNOWN")
         self.assertIsNone(out["lookups"][2]["sourceIdentity"])
 

@@ -15,7 +15,8 @@ classifiers = [
   "Programming Language :: Python :: 3",
 ]
 dependencies = [
-  "httpx==0.28.1",
+  "httpx2==2.13.0",
+  "certifi==2026.10.23",
   "psycopg[binary]>=3.3",
   "jsonschema>=4.26,<5",
   "referencing>=0.37,<1",
@@ -67,6 +68,7 @@ line-length = 100
 select = ["E4", "E7", "E9", "F"]
 
 [tool.pytest.ini_options]
+addopts = "-p no:cacheprovider"
 markers = ["node_qualification: requires exact node-local provider/equipment materialization"]
 testpaths = ["tests"]
 pythonpath = ["scripts"]

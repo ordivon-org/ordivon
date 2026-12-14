@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "kind": "ordivon.capital.accounting.postgres-first-substrate",
+  "standing": "PG_NATIVE_NONLIVE_QUALIFIED_INSTALLED_CUTOVER_PENDING",
+  "runtime": {
+    "python": "3.15.1",
+    "databaseOwner": "PostgreSQL",
+    "databaseClient": "psycopg 3.3.9",
+    "postgresServerQualified": "18.7",
+    "currentSourceCutover": "PENDING_ACTUAL_CONSUMER_AND_DATA_PROOF"
+  },
+  "storage": {
+    "isolation": "PostgreSQL SERIALIZABLE with bounded transaction retry",
+    "identity": "PG unique account/transfer keys and exact typed replay",
+    "migration": "read-only sealed SQLite source to PG verified copy; installed cutover pending"
+  },
+  "responsibility": [
+    "atomic local accounting transactions",
+    "no-overdraft accounting scarcity",
+    "pending reservation mechanics",
+    "post-or-void pending reservation mechanics",
+    "idempotent transfer identity",
+    "durable state across intact database restart"
+  ],
+  "explicitNonResponsibilities": [
+    "settlement finality",
+    "legal ownership",
+    "withdrawability",
+    "venue execution truth",
+    "external write policy",
+    "distributed replication",
+    "multi-host consensus"
+  ],
+  "externalFinancialWrites": "NOT_ADMITTED",
+  "historicalQualification": "PASS_BOUNDED_SQLITE_WAL_ACCOUNTING under Python 3.14.7 / SQLite 3.53.1; historical mechanics evidence, not current latest release admission"
+}

@@ -277,3 +277,26 @@ The old cross-format toolchain smoke lock remains historical; the Python
 doctor and Temporal deployment use the current managed carrier commitments.
 Source acceptance, materialization in scratch, installed currentness and
 consumer/Temporal history replay remain separate.
+
+### Refreshing the delivery Python lock
+
+After updating the two uv locks, generate the runtime manifest projection from
+the delivery lock, from this owner directory:
+
+```bash
+manifest=artifact-delivery/artifact-python-runtime-v1.lock.json
+candidate=$(mktemp "${manifest}.XXXXXX")
+if python -B -m scripts.artifact_python_environment --emit-uv-projection > "$candidate"; then
+  chmod --reference="$manifest" "$candidate" && mv -f "$candidate" "$manifest"
+else
+  rm -f "$candidate"
+  exit 1
+fi
+```
+
+The command prints source JSON only: no network, install, pointer switch or
+service action. It updates the recorded versions and delivery uv.lock digest
+without changing the accepted distribution set, its spelling, the pinned
+interpreter, or policy. Review added/removed distributions or a changed
+pyproject separately. The existing owner tests and installer independently
+check both uv locks, installed distributions and interpreter identity.

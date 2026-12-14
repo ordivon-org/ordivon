@@ -3,18 +3,16 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
+from tools.repo import check_structure_r2 as module
+from tools.repo import source_content_facets as scanner
+
 ROOT = Path(__file__).resolve().parents[2]
 PLAN = ROOT / "docs" / "architecture" / "structure-r2-transition-r1.json"
-MODULE_PATH = ROOT / "tools" / "repo" / "check_structure_r2.py"
-
-spec = importlib.util.spec_from_file_location("check_structure_r2", MODULE_PATH)
-assert spec is not None and spec.loader is not None
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
 
 
 def load_plan() -> dict:
@@ -102,6 +100,92 @@ def test_historical_provenance_names_do_not_constrain_current_placement() -> Non
     module.validate_plan(value)
 
 
+@pytest.mark.parametrize(("mapping_id", "task"), [
+    ("control-plugin", "control-plugin:verify"),
+    ("chaoxing-app-native-owner", "chaoxing-autosign:verify"),
+])
+def test_deployed_directory_follows_physical_project_and_keeps_root_runner(mapping_id, task):
+    from tools.repo import affected_owners
+
+    row = next(item for item in load_plan()["mappings"] if item["id"] == mapping_id)
+    old, = row["sourcePaths"]
+    current, = row["targetPaths"]
+    assert row["owner"] == "//" + current.rstrip("/")
+    for path in (old + "removed.py", current + "changed.py"):
+        project, = affected_owners.owners_for_paths([path])
+        assert project.name == row["owner"] and project.root == current
+        assert project.task == project.queue_task == task
+
+
+def test_deployed_file_move_does_not_match_a_sibling(monkeypatch):
+    from tools.repo import affected_owners
+
+    row = next(m for m in load_plan()["mappings"] if m["id"] == "chaoxing-app-native-tests")
+    (old, current), = module.deployed_source_moves(row)
+    project, = affected_owners.owners_for_paths([old])
+    assert project.name == row["owner"]
+    assert not affected_owners.owners_for_paths([old + ".bak"])
+
+    cut = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
+    rows = scanner.exact_tree(ROOT, cut)
+    target = next(entry for entry in rows if entry["path"] == current)
+    monkeypatch.setattr(scanner, "exact_tree", lambda repo, revision: rows)
+    rows.append({**target, "path": old + ".bak"})
+    # This neighbor revives the retired parent, not the moved file.
+    with pytest.raises(ValueError, match="deployed source split retains old tracked SourceCut: meta/next/"):
+        scanner.compile_projection(ROOT, cut)
+    rows.pop()
+    target["path"] = current + ".bak"
+    with pytest.raises(ValueError, match="Deployed source relocation contradicts Git SourceCut: " + old):
+        scanner.compile_projection(ROOT, cut)
+
+
+def test_file_zone_does_not_reclassify_neighbors():
+    zones = [{"sourceRef": "app", "sourcePrefix": "apps/"},
+             {"sourceRef": "one", "sourcePrefix": "apps/test.py"}]
+    assert scanner.candidate_zone("apps/test.py", zones) == "one"
+    assert scanner.candidate_zone("apps/test.py.bak", zones) == "app"
+
+
+def test_split_placement_cannot_expand_a_file_target_to_a_directory():
+    value = load_plan()
+    mapping = next(m for m in value["mappings"] if m["id"] == "next-residual")
+    mapping["targetPaths"] = ["apps/probe.py"]
+    mapping["currentPlacementPaths"] = ["apps/probe.py.bak/"]
+    with pytest.raises(module.StructureR2Error, match="outside declared targets"):
+        module.validate_plan(value)
+
+
+def test_renamed_owner_routes_deleted_paths_without_activating_future_placement() -> None:
+    from tools.repo import affected_owners
+
+    row = next(m for m in load_plan()["mappings"] if m["id"] == "finance")
+    old, current, target = "domains/capital/", "domains/finance/", "packages/finance/"
+    assert module.deployed_source_moves(row) == ((old, current),)
+    assert module.deployed_source_moves({**row, "standing": "DEPLOYED"}) == (
+        (current, target), (old, target),
+    )
+    changed = [old + "README.md", current + "README.md"]
+    affected_owners.require_registered_execution_paths(changed)
+    for path in changed:
+        project, = affected_owners.owners_for_paths([path])
+        assert project.root == current
+        assert project.task == project.queue_task == "//domains/finance:verify"
+    with pytest.raises(ValueError, match="unregistered owner path"):
+        affected_owners.require_registered_execution_paths([target + "README.md"])
+
+
+@pytest.mark.parametrize("former", [
+    "domains/finance/", "domains/game/", "services/capital/", "domains/../capital/",
+    "domains/capital", "domains/", "domains/old/capital/", "/domains/capital/",
+])
+def test_owner_rename_cannot_steal_another_source_or_jump_roots(former: str) -> None:
+    plan = load_plan()
+    next(m for m in plan["mappings"] if m["id"] == "finance")["renamedFrom"] = former
+    with pytest.raises(module.StructureR2Error, match="renamedFrom"):
+        module.validate_plan(plan)
+
+
 def test_duplicate_mapping_id_fails_closed() -> None:
     value = load_plan()
     value["mappings"].append(copy.deepcopy(value["mappings"][0]))
@@ -165,8 +249,6 @@ def test_deployed_move_target_can_change_within_its_admitted_owner_root() -> Non
 
 def test_exhaustive_source_cut_has_distinct_semantic_truth_boundary() -> None:
     """Existing Structure R2 CI consumer: source placement != LEGO proof."""
-    import subprocess
-
     spec = importlib.util.spec_from_file_location(
         "ordivon_exhaustive_coverage",
         ROOT / "tools" / "repo" / "exhaustive_coverage.py",
@@ -214,14 +296,6 @@ def test_exhaustive_coverage_overlapping_roots_fail_closed() -> None:
 
 
 def test_phase1_content_scan_exact_source_complete_and_non_authoritative():
-    import importlib.util
-    import subprocess
-
-    module_path = ROOT / "tools" / "repo" / "source_content_facets.py"
-    spec = importlib.util.spec_from_file_location("phase1_source_content", module_path)
-    assert spec is not None and spec.loader is not None
-    scanner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(scanner)
     cut = subprocess.check_output(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
     ).strip()
@@ -269,16 +343,6 @@ def test_phase1_content_scan_exact_source_complete_and_non_authoritative():
 
 def test_new_owner_source_region_uses_existing_manifest_and_rejects_unknown_paths():
     """Exact-cut mechanical Owner roots can extend frozen naming evidence only lexically."""
-    import importlib.util
-
-    module_path = ROOT / "tools" / "repo" / "source_content_facets.py"
-    spec = importlib.util.spec_from_file_location(
-        "source_content_owner_zone", module_path
-    )
-    assert spec is not None and spec.loader is not None
-    scanner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(scanner)
-
     zones = [
         {"sourcePrefix": "services/runtime/", "sourceRef": "zone/physical-execution"}
     ]

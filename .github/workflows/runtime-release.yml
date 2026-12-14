@@ -73,6 +73,7 @@ jobs:
           git merge-base --is-ancestor "$owner_commit" "$repository_commit"
           owner_tree=$(git rev-parse "$owner_commit:services/runtime")
           test -n "$owner_tree"
+          test "$(git rev-parse "$repository_commit:services/runtime")" = "$owner_tree"
           {
             echo "version=$version"
             echo "repository_commit=$repository_commit"
@@ -122,6 +123,8 @@ jobs:
           version: 2026.9.12
           sha256: e79ae57945034903aee8aa2ea66b4c7ca9cd4f4edd5a8a78a589cbae6d0f428a
           install: true
+          monorepo: false
+          working_directory: services/runtime
           # A publishing job never restores caches from a PR/default branch.
           cache: false
 
@@ -533,6 +536,9 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
+    env:
+      OWNER_COMMIT: ${{ needs.release-source.outputs.owner_commit }}
+      OWNER_TREE: ${{ needs.release-source.outputs.owner_tree }}
     steps:
       - name: Checkout exact protected Runtime tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -551,7 +557,7 @@ jobs:
         id: windows-package
         shell: pwsh
         run: |
-          python services/runtime/scripts/prepare_windows_pg_release.py --commit $env:GITHUB_SHA --output (Join-Path $env:RUNNER_TEMP "ordivon-windows-runtime-release")
+          python services/runtime/scripts/prepare_windows_pg_release.py --commit $env:GITHUB_SHA --owner-commit $env:OWNER_COMMIT --owner-tree $env:OWNER_TREE --output (Join-Path $env:RUNNER_TEMP "ordivon-windows-runtime-release")
           exit $LASTEXITCODE
 
       - name: Attest the Windows PostgreSQL package
@@ -567,8 +573,18 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP "ordivon-windows-runtime-release"
           $archive = Join-Path $root "ordivon-runtime-windows-pg-$env:GITHUB_SHA.zip"
           $workflow = "$env:GITHUB_REPOSITORY/.github/workflows/runtime-release.yml"
-          gh attestation verify $archive --repo $env:GITHUB_REPOSITORY --signer-workflow $workflow --source-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF
-          exit $LASTEXITCODE
+          foreach ($subject in @($archive, (Join-Path $root "candidate-manifest.json"))) {
+            gh attestation verify $subject --repo $env:GITHUB_REPOSITORY --predicate-type https://slsa.dev/provenance/v1 --signer-workflow $workflow --source-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Retain signed Windows PostgreSQL deployment manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ordivon-windows-runtime-descriptor-${{ github.ref_name }}
+          path: ${{ runner.temp }}/ordivon-windows-runtime-release/candidate-manifest.json
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Retain the Windows PostgreSQL release and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

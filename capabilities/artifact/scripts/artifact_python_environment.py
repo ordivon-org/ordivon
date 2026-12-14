@@ -7,8 +7,10 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +62,40 @@ def load_lock()->dict[str,Any]:
 
 
 def run(args:list[str],**kwargs:Any)->subprocess.CompletedProcess[str]:return subprocess.run(args,text=True,capture_output=True,check=False,**kwargs)
+
+
+def project_uv_lock(lock: dict[str, Any], project: Path) -> dict[str, Any]:
+    """Emit a source-maintenance projection; selection and policy changes need review."""
+    config = lock["uvProject"]
+    if "sha256:" + sha(project / "pyproject.toml") != config["pyprojectSha256"]:
+        raise ValueError("review the changed delivery pyproject before projecting its lock")
+    raw = (project / "uv.lock").read_bytes()
+    rows = tomllib.loads(raw.decode())["package"]
+
+    def key(name: str) -> str:
+        return re.sub(r"[-_.]+", "-", name).lower()
+
+    versions = {}
+    virtual = 0
+    for row in rows:
+        if row["source"] == {"virtual": "."}:
+            virtual += 1
+            continue
+        if "registry" not in row["source"]:
+            raise ValueError("unsupported delivery source selection")
+        name = key(row["name"])
+        if name in versions:
+            raise ValueError(f"ambiguous distribution selection: {name}")
+        versions[name] = row["version"]
+    selected = lock["pythonPackages"]
+    names = {key(name) for name in selected}
+    if virtual != 1 or len(names) != len(selected) or names != versions.keys():
+        raise ValueError("review changed distribution selection before projecting its lock")
+    return {
+        **lock,
+        "pythonPackages": {name: versions[key(name)] for name in selected},
+        "uvProject": {**config, "uvLockSha256": "sha256:" + hashlib.sha256(raw).hexdigest()},
+    }
 
 
 def project_status(lock:dict[str,Any])->dict[str,str]:
@@ -243,8 +279,19 @@ def plan()->dict[str,Any]:
     return {'schemaVersion':1,'kind':'artifact-python-environment-plan','mainSourceAuthority':authorized,'stableRoot':lock['stableRoot'],'stablePython':current['stablePython'],'uvProjectReady':project is not None,'pythonReady':python is not None,'generationSpec':spec,'desiredGenerationId':desired_generation_id,'current':current,'currentMatchesDesired':current_matches_desired,'issues':issues,'applyEligible':authorized and project is not None and python is not None}
 
 
-def main()->int:
-    p=argparse.ArgumentParser();p.add_argument('--apply',action='store_true');args=p.parse_args();value=apply() if args.apply else plan();print(json.dumps(value,sort_keys=True,indent=2));return 0
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--apply", action="store_true")
+    actions.add_argument("--emit-uv-projection", action="store_true",
+                         help="print updated source lock JSON without installing or writing anything")
+    args = parser.parse_args()
+    if args.emit_uv_projection:
+        lock = load_lock()
+        print(json.dumps(project_uv_lock(lock, ROOT / lock["uvProject"]["path"]), indent=2))
+        return 0
+    print(json.dumps(apply() if args.apply else plan(), sort_keys=True, indent=2))
+    return 0
 if __name__=='__main__':
     try:raise SystemExit(main())
     except Exception as error:print(json.dumps({'schemaVersion':1,'kind':'artifact-python-environment-error','error':str(error)},sort_keys=True),file=os.sys.stderr);raise SystemExit(1)

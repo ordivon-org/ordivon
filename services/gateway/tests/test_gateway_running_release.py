@@ -182,3 +182,90 @@ def test_readiness_observer_runs_without_publisher(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert "--expected-sourcecut" in result.stdout
+
+
+def test_policy_pair_offline_cli_correlates_only_supplied_observations() -> None:
+    import base64
+    import copy
+    import hashlib
+    import json
+    import subprocess
+    import sys
+    import time
+    import uuid
+
+    def digest(b: bytes) -> str:
+        return "sha256:" + hashlib.sha256(b).hexdigest()
+
+    instance, policy = str(uuid.uuid4()), digest(b"fixture policy")
+    data = "hmac-sha256:" + "e" * 64
+    inputs = [b'{"fixture":"allow"}', b'{ "fixture" : "deny" }']
+    pairs = []
+    for pos, raw in enumerate(inputs):
+        rid = str(uuid.uuid4())
+        standing = {
+            "schemaVersion": 1,
+            "standing": "OBSERVED_FOR_DECISION",
+            "requestId": rid,
+            "instanceId": instance,
+            "policySha256": policy,
+            "policyDataCommitment": data,
+            "inputSha256": digest(raw),
+            "evaluatedAtEpochMs": time.time_ns() // 1_000_000,
+        }
+        pairs.append(
+            {
+                "requestId": rid,
+                "requestBodyB64": base64.b64encode(raw).decode(),
+                "responseStatus": 200,
+                "responseRequestId": rid,
+                "responseBody": {
+                    "decision": pos == 0,
+                    "context": {"ordivonPolicyStanding": standing},
+                },
+            }
+        )
+
+    def check(observations, expected_policy=policy, expected_inputs=inputs, extra=()):
+        return subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(PACKAGING / "check_running_release.py"),
+                "--check-policy-pair",
+                expected_policy,
+                *(digest(b) for b in expected_inputs),
+                "60",
+                *extra,
+            ],
+            input=json.dumps(observations),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    good = check(pairs)
+    assert good.returncode == 0, good.stderr
+    assert json.loads(good.stdout)["status"] == "SUPPLIED_OBSERVATIONS_CONSISTENT"
+    assert "fixture" not in good.stdout and "READY" not in good.stdout
+    for extra in (("--previous-pid", "42"), ("--timeout-seconds=16",), ("--previous-p=42",)):
+        mixed = check(pairs, extra=extra)
+        assert mixed.returncode == 2 and mixed.stdout == "", extra
+    for key, value in (
+        ("instanceId", str(uuid.uuid4())),
+        ("policyDataCommitment", "hmac-sha256:" + "a" * 64),
+        ("requestId", pairs[0]["requestId"]),
+        ("policySha256", digest(b"other")),
+        ("inputSha256", digest(inputs[1].replace(b" ", b""))),
+        ("evaluatedAtEpochMs", 0),
+        ("schemaVersion", True),
+    ):
+        other = copy.deepcopy(pairs)
+        other[1]["responseBody"]["context"]["ordivonPolicyStanding"][key] = value
+        assert check(other).returncode == 3, key
+    for key, value in (("responseStatus", 503), ("responseRequestId", pairs[0]["requestId"])):
+        other = copy.deepcopy(pairs)
+        other[1][key] = value
+        assert check(other).returncode == 3, key
+    assert check(pairs, expected_policy=digest(b"not captured")).returncode == 3
+    assert check(pairs, expected_inputs=inputs[::-1]).returncode == 3

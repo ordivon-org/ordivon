@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Literal, TypedDict
 
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCTION_SERVER = "temporal.service"
@@ -15,14 +16,14 @@ WORKER = "ordivon-agent-temporal-worker.service"
 SYSTEMD = Path("/etc/systemd/system")
 CONFIG = Path("/etc/ordivon/agent-automation-browserless.json")
 VENV_PY = Path(
-    "/root/.local/share/ordivon-workstation/temporal-agent-automation/py315-sqlite354-r19-release/bin/python"
+    "/root/.local/share/ordivon-workstation/temporal-agent-automation/py315-sqlite354-r20-httpx2-release/bin/python"
 )
 UV = Path("/usr/bin/uv")
 REQUIREMENTS = ROOT / "config" / "agent-automation-temporal-requirements.txt"
 TEMPORAL = Path("/opt/ordivon/external/temporal-cli/1.8.3/temporal")
 TEMPORAL_SHA = "76aea8d71fafe2d39c1104bef3ce86c1600d9adbff79953d102f60e535ae1413"
 PRODUCTION_ADDRESS = "127.0.0.1:17233"
-RUNTIME_PACKAGES = ("temporalio", "rfc8785", "mcp", "httpx", "psycopg")
+RUNTIME_PACKAGES = ("temporalio", "rfc8785", "mcp", "httpx2", "psycopg")
 RUNTIME_ENVIRONMENT = {"pythonVersion": "3.15.1", "sqliteVersion": "3.54.0"}
 
 
@@ -76,16 +77,22 @@ def cluster_health(address: str) -> bool:
     )
 
 
-def runtime_versions() -> dict[str, str] | None:
-    if not VENV_PY.is_file():
-        return None
-    code = (
-        "import importlib.metadata as m,json,sqlite3,sys;"
+def runtime_version_probe() -> str:
+    """One native import and metadata observation for both deployment gates."""
+    return (
+        "import importlib,importlib.metadata as m,json,sqlite3,sys;"
         f"names={list(RUNTIME_PACKAGES)!r};"
+        "[importlib.import_module(n) for n in names];"
         "v={n:m.version(n) for n in names};"
         "v.update({'pythonVersion':sys.version.split()[0],'sqliteVersion':sqlite3.sqlite_version});"
         "print(json.dumps(v,sort_keys=True))"
     )
+
+
+def runtime_versions() -> dict[str, str] | None:
+    if not VENV_PY.is_file():
+        return None
+    code = runtime_version_probe()
     proc = subprocess.run(
         [str(VENV_PY), "-c", code],
         capture_output=True,
@@ -110,6 +117,75 @@ def provision_runtime_dependencies() -> None:
         check=True,
         timeout=180,
     )
+
+
+class BoundWorkerRuntime(TypedDict):
+    kind: Literal["bound"]
+    pid: int
+    invocationId: str
+    interpreter: str
+
+
+class MismatchedWorkerRuntime(TypedDict):
+    kind: Literal["mismatch"]
+    pid: int
+    invocationId: str
+    interpreter: str
+    executableMatches: bool
+
+
+class UnobservedWorkerRuntime(TypedDict):
+    kind: Literal["unobserved"]
+    reason: Literal["manager_unavailable", "inactive", "process_unavailable", "invocation_changed"]
+
+
+WorkerRuntimeBinding = BoundWorkerRuntime | MismatchedWorkerRuntime | UnobservedWorkerRuntime
+
+
+def worker_invocation() -> tuple[int, str] | None:
+    try:
+        observed = subprocess.run(
+            ["/usr/bin/systemctl", "show", "--property=MainPID",
+             "--property=InvocationID", WORKER],
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+        if observed.returncode:
+            return None
+        fields = dict(line.split("=", 1) for line in observed.stdout.splitlines())
+        pid = int(fields["MainPID"])
+        invocation = fields["InvocationID"]
+        if pid < 0 or (pid and not invocation):
+            return None
+        return pid, invocation
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+        return None
+
+
+def worker_runtime_binding() -> WorkerRuntimeBinding:
+    # The interpreter installed at VENV_PY is not necessarily the running
+    # systemd Worker. Observe the actual invocation and both process identities.
+    first = worker_invocation()
+    if first is None:
+        return {"kind": "unobserved", "reason": "manager_unavailable"}
+    pid, invocation = first
+    if not pid:
+        return {"kind": "unobserved", "reason": "inactive"}
+    proc = Path("/proc") / str(pid)
+    try:
+        with (proc / "cmdline").open("rb") as stream:
+            argv0, separator, _ = stream.read(4096).partition(b"\0")
+        if not separator or not argv0:
+            return {"kind": "unobserved", "reason": "process_unavailable"}
+        interpreter = os.fsdecode(argv0)
+        executable_matches = (proc / "exe").samefile(VENV_PY)
+    except OSError:
+        return {"kind": "unobserved", "reason": "process_unavailable"}
+    if worker_invocation() != first:
+        return {"kind": "unobserved", "reason": "invocation_changed"}
+    identity = {"pid": pid, "invocationId": invocation, "interpreter": interpreter}
+    if interpreter == str(VENV_PY) and executable_matches:
+        return {"kind": "bound", **identity}
+    return {"kind": "mismatch", **identity, "executableMatches": executable_matches}
 
 
 def config_address() -> str | None:
@@ -145,6 +221,7 @@ def plan() -> dict:
             and source.is_file()
             and installed.read_bytes() == source.read_bytes(),
             "active": active(WORKER),
+            "runtimeBinding": worker_runtime_binding(),
         },
     }
 
@@ -155,6 +232,10 @@ def apply() -> dict:
         raise RuntimeError("Temporal CLI exact binary is unavailable")
     if not current["temporalSdkPresent"]:
         raise RuntimeError("Temporal SDK venv is unavailable")
+    if current["worker"]["active"] and current["worker"].get("runtimeBinding", {}).get("kind") != "bound":
+        raise RuntimeError(
+            "active Temporal worker uses another interpreter; require quiescent release activation"
+        )
     # Never mutate importable packages under a currently polling Worker.
     # Stop and drain via the existing release admission fence first; otherwise
     # an in-place pip install can corrupt the live process and its recovery.
@@ -189,6 +270,8 @@ def apply() -> dict:
     result = plan()
     if not result["worker"]["installed"] or not result["worker"]["active"]:
         raise RuntimeError("production Agent Automation Temporal worker did not converge")
+    if result["worker"]["runtimeBinding"]["kind"] != "bound":
+        raise RuntimeError("production Temporal worker interpreter differs from the candidate")
     return result
 
 

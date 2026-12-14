@@ -1,6 +1,6 @@
 [tools]
 python = "3.15.1"
-uv = "latest"
+uv = "0.13.15"
 opa = "1.21.4"
 
 [tasks.verify]
@@ -11,13 +11,13 @@ set -euo pipefail
 export UV_PYTHON="$(mise which python)"
 uv lock --check
 uv sync --locked
-uv run ruff check src tests scripts
-uv run ruff format --check src tests scripts
+uv run --locked --no-sync ruff check src tests scripts
+uv run --locked --no-sync ruff format --check src tests scripts
 # Required owner tests must not inherit a caller's selection or plugin policy.
 unset PYTEST_ADDOPTS PYTEST_PLUGINS
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-uv run --locked python -m pytest -p hypothesis.extra.pytestplugin -o addopts='' -q --strict-markers --strict-config tests
-uv run python scripts/check_standard_native_enterprise_r2.py
+uv run --locked --no-sync python -m pytest -p hypothesis.extra.pytestplugin -o addopts='' -q --strict-markers --strict-config tests
+uv run --locked --no-sync ordivon-standard-native-acceptance
 mise run formal:verify
 mise run formal:effect:verify
 """
@@ -40,6 +40,8 @@ run = """
 set -euo pipefail
 runtime_root="$(realpath ../../services/runtime)"
 export ORDIVON_TLA_TOOLS_JAR="$("$runtime_root/scripts/tla-formal" ensure)"
+tlc_scratch="$(mktemp -d)"
+trap 'rm -rf "$tlc_scratch"' EXIT
 (
   cd formal
   # Local bounded temporal input fence. The Runtime formal tool verifies the
@@ -59,12 +61,12 @@ export ORDIVON_TLA_TOOLS_JAR="$("$runtime_root/scripts/tla-formal" ensure)"
   trap 'rm -rf "$cover_dir"' EXIT
   cp Lego21OwnerBoundary.tla "$cover_dir/"
   for cfg in Lego21OwnerBoundary.cfg Lego21OwnerBoundary.direct-local.cfg Lego21OwnerBoundary.direct-egress.cfg Lego21OwnerBoundary.harness-local.cfg; do
-    java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config "$cfg" Lego21OwnerBoundary.tla
+    java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config "$cfg" Lego21OwnerBoundary.tla
     # Safety can pass vacuously when normal completion is unreachable.
     cp "$cfg" "$cover_dir/"
     printf '\nINVARIANT HostAcceptanceUnreachable\n' >> "$cover_dir/$cfg"
     cover_rc=0
-    (cd "$cover_dir"; java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config "$cfg" Lego21OwnerBoundary.tla) >"$cover_dir/cover.log" 2>&1 || cover_rc=$?
+    (cd "$cover_dir"; java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config "$cfg" Lego21OwnerBoundary.tla) >"$cover_dir/cover.log" 2>&1 || cover_rc=$?
     if [[ "$cover_rc" -ne 12 ]] ||
        ! grep -Fxq 'Error: Invariant HostAcceptanceUnreachable is violated.' "$cover_dir/cover.log" ||
        ! grep -Fq 'host = "accepted"' "$cover_dir/cover.log"; then
@@ -80,7 +82,7 @@ export ORDIVON_TLA_TOOLS_JAR="$("$runtime_root/scripts/tla-formal" ensure)"
   # This intentionally false invariant must be falsified by native TLC.
   probe_output="$(mktemp)"
   trap 'rm -f "$probe_output"' EXIT
-  if java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config Lego21OwnerBoundary.readiness-probe.cfg Lego21OwnerBoundary.tla >"$probe_output" 2>&1; then
+  if java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config Lego21OwnerBoundary.readiness-probe.cfg Lego21OwnerBoundary.tla >"$probe_output" 2>&1; then
     echo "TLC freshness non-vacuity probe unexpectedly passed" >&2
     exit 1
   fi
@@ -92,7 +94,7 @@ export ORDIVON_TLA_TOOLS_JAR="$("$runtime_root/scripts/tla-formal" ensure)"
   echo "TLC post-admission Network degradation non-vacuity: PASS"
   # Fail closed if the model no longer exposes the rejected foreign-witness
   # state: a vacuous safety PASS would otherwise hide a missing adversarial path.
-  if java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config Lego21OwnerBoundary.foreign-evidence-probe.cfg Lego21OwnerBoundary.tla >"$probe_output" 2>&1; then
+  if java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config Lego21OwnerBoundary.foreign-evidence-probe.cfg Lego21OwnerBoundary.tla >"$probe_output" 2>&1; then
     echo "TLC foreign consumer evidence non-vacuity probe unexpectedly passed" >&2
     exit 1
   fi
@@ -102,7 +104,7 @@ export ORDIVON_TLA_TOOLS_JAR="$("$runtime_root/scripts/tla-formal" ensure)"
     exit 1
   fi
   echo "TLC foreign consumer evidence non-vacuity: PASS"
-  if java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config Lego21OwnerBoundary.sourcecut-probe.cfg Lego21OwnerBoundary.tla >"$probe_output" 2>&1; then
+  if java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config Lego21OwnerBoundary.sourcecut-probe.cfg Lego21OwnerBoundary.tla >"$probe_output" 2>&1; then
     echo "TLC wrong-source evidence non-vacuity probe unexpectedly passed" >&2
     exit 1
   fi
@@ -115,7 +117,7 @@ export ORDIVON_TLA_TOOLS_JAR="$("$runtime_root/scripts/tla-formal" ensure)"
   # Distinguish a terminal state from a durable, committed Runtime receipt.
   # An actual matching Consumer witness can arrive before that commit; the
   # Host safety invariant must block acceptance in this reachable state.
-  if java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config Lego21OwnerBoundary.receipt-probe.cfg Lego21OwnerBoundary.tla >"$probe_output" 2>&1; then
+  if java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config Lego21OwnerBoundary.receipt-probe.cfg Lego21OwnerBoundary.tla >"$probe_output" 2>&1; then
     echo "TLC pending terminal receipt non-vacuity probe unexpectedly passed" >&2
     exit 1
   fi
@@ -139,7 +141,7 @@ export ORDIVON_TLA_TOOLS_JAR="$("$runtime_root/scripts/tla-formal" ensure)"
   # Require the model to reach foreign receipt + matching Work/SourceCut,
   # keep authoritative commit independent of an untrusted presented Attempt
   # receipt; the separate Attempt-binding gate guards Host acceptance.
-  if java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config Lego21OwnerBoundary.foreign-receipt-probe.cfg Lego21OwnerBoundary.tla >"$probe_output" 2>&1; then
+  if java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config Lego21OwnerBoundary.foreign-receipt-probe.cfg Lego21OwnerBoundary.tla >"$probe_output" 2>&1; then
     echo "TLC foreign terminal receipt reachability probe unexpectedly passed" >&2
     exit 1
   fi
@@ -179,7 +181,7 @@ path.write_text(source[:start] + block.replace(old, new, 1) + source[end:], enco
 PY_FOREIGN_RECEIPT_RED
   if (
     cd "$red_dir"
-    java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config Lego21OwnerBoundary.direct-local.cfg Lego21OwnerBoundary.tla
+    java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config Lego21OwnerBoundary.direct-local.cfg Lego21OwnerBoundary.tla
   ) >"$probe_output" 2>&1; then
     echo "TLC Host receipt guard mutation unexpectedly passed" >&2
     exit 1
@@ -210,7 +212,7 @@ path.write_text(source[:start] + block.replace(old, new, 1) + source[end:], enco
 PY_FOREIGN_RECOVERY_RED
   if (
     cd "$red_dir"
-    java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config Lego21OwnerBoundary.direct-local.cfg Lego21OwnerBoundary.tla
+    java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config Lego21OwnerBoundary.direct-local.cfg Lego21OwnerBoundary.tla
   ) >"$probe_output" 2>&1; then
     echo "TLC foreign receipt recovery mutation unexpectedly passed" >&2
     exit 1
@@ -228,7 +230,7 @@ PY_FOREIGN_RECOVERY_RED
   for pair in "bad-evidence-recovery-probe BadEvidenceWithAvailableRecoveryIsUnreachable" "qualified-acceptance-probe QualifiedAcceptanceIsUnreachable"; do
     read -r probe_name invariant <<< "$pair"
     rc=0
-    java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config "Lego21OwnerBoundary.$probe_name.cfg" Lego21OwnerBoundary.tla >"$probe_output" 2>&1 || rc=$?
+    java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config "Lego21OwnerBoundary.$probe_name.cfg" Lego21OwnerBoundary.tla >"$probe_output" 2>&1 || rc=$?
     if [[ "$rc" -ne 12 ]] || ! grep -Fq "Error: Invariant $invariant is violated." "$probe_output" ||
        ! grep -Fq 'qualifiedEvidenceAvailable = TRUE' "$probe_output"; then
       cat "$probe_output" >&2
@@ -255,7 +257,7 @@ if block.count(old) != 1:
 path.write_text(source[:start] + block.replace(old, new) + source[end:], encoding="utf-8")
 PY_CONSUMER_RECOVERY_RED
   rc=0
-  (cd "$red_dir"; java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config Lego21OwnerBoundary.direct-local.cfg Lego21OwnerBoundary.tla) >"$probe_output" 2>&1 || rc=$?
+  (cd "$red_dir"; java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config Lego21OwnerBoundary.direct-local.cfg Lego21OwnerBoundary.tla) >"$probe_output" 2>&1 || rc=$?
   if [[ "$rc" -ne 12 ]] || ! grep -Fq "Error: Invariant NoBadEvidenceBlocksQualifiedRecovery is violated." "$probe_output"; then
     cat "$probe_output" >&2
     echo "TLC consumer recovery mutation failed to falsify invariant" >&2
@@ -265,7 +267,7 @@ PY_CONSUMER_RECOVERY_RED
   # Weak fairness does not force acceptance when repeated foreign receipts
   # intermittently disable HostAccept. Require an actual liveness counterexample.
   rc=0
-  java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config Lego21OwnerBoundary.weak-acceptance-probe.cfg Lego21OwnerBoundary.tla >"$probe_output" 2>&1 || rc=$?
+  java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config Lego21OwnerBoundary.weak-acceptance-probe.cfg Lego21OwnerBoundary.tla >"$probe_output" 2>&1 || rc=$?
   if [[ "$rc" -ne 13 ]] || ! grep -Fq "Temporal properties were violated" "$probe_output" ||
      ! grep -Fq "Back to state" "$probe_output" ||
      ! grep -Fq 'qualifiedEvidenceAvailable = TRUE' "$probe_output"; then
@@ -279,7 +281,7 @@ PY_CONSUMER_RECOVERY_RED
   for pair in "foreign-after-acceptance-probe ForeignAfterAcceptanceIsUnreachable" "revoked-history-probe RevokedHistoricalAcceptanceIsUnreachable" "requalified-epoch-probe RequalifiedSecondEpochIsUnreachable" "unbound-matching-probe MatchingPresentationWithoutBindingIsUnreachable"; do
     read -r probe_name invariant <<< "$pair"
     rc=0
-    java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config "Lego21OwnerBoundary.$probe_name.cfg" Lego21OwnerBoundary.tla >"$probe_output" 2>&1 || rc=$?
+    java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config "Lego21OwnerBoundary.$probe_name.cfg" Lego21OwnerBoundary.tla >"$probe_output" 2>&1 || rc=$?
     if [[ "$rc" -ne 12 ]] || ! grep -Fq "Error: Invariant $invariant is violated." "$probe_output"; then
       cat "$probe_output" >&2
       exit 1
@@ -301,7 +303,7 @@ assert block.count(old) == 1
 p.write_text(s[:start] + block.replace(old, '    /' + chr(92) + ' verifiedEpoch > 0') + s[end:])
 PY_STALE_EPOCH_RED
   rc=0
-  (cd "$red_dir"; java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config Lego21OwnerBoundary.direct-local.cfg Lego21OwnerBoundary.tla) >"$probe_output" 2>&1 || rc=$?
+  (cd "$red_dir"; java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -metadir "$(mktemp -d "$tlc_scratch/run-XXXXXXXX")" -workers 1 -config Lego21OwnerBoundary.direct-local.cfg Lego21OwnerBoundary.tla) >"$probe_output" 2>&1 || rc=$?
   if [[ "$rc" -ne 12 ]] || ! grep -Fq "Error: Invariant NoHostAcceptanceWithoutAttemptBoundReceipt is violated." "$probe_output" ||
      ! grep -Fq 'epoch = 2' "$probe_output" || ! grep -Fq 'verifiedEpoch = 1' "$probe_output"; then
     cat "$probe_output" >&2

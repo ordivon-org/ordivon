@@ -20,7 +20,8 @@ mod workspace_content;
 pub use workspace_content::{
     CompactWorkspaceReadResult, CompactWorkspaceSliceResult, WorkspaceContentMetadata,
     WorkspaceContentReadResult, WorkspaceContentRequest, WorkspaceFileMetadata,
-    WorkspaceFileReadResult, WorkspaceFileRequest, WorkspaceReadRequest, WorkspaceReadSliceRequest,
+    WorkspaceFileReadResult, WorkspaceFileRequest, WorkspaceImageHeaderEvidence,
+    WorkspaceImageMediaType, WorkspaceReadRequest, WorkspaceReadSliceRequest,
 };
 pub(crate) use workspace_content::{
     WorkspaceReadResult, WorkspaceReadSliceResult, WorkspaceWriteRequest, WorkspaceWriteResult,

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import glob
 import json
+import re
 import subprocess
 import tomllib
 from collections.abc import Callable
@@ -12,7 +14,8 @@ from functools import cache
 from pathlib import Path
 
 import pg_issuer_consumer
-from affected_owners import Owner, load_owners
+from affected_owners import MANIFEST_PATH, Owner, verification_projects
+from selector_source_contract import registration_gaps
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = Path(__file__).with_name("dependency_contracts.toml")
@@ -90,6 +93,8 @@ def is_active_path(path: str) -> bool:
     candidate = Path(path)
     if candidate.suffix not in ACTIVE_EXTENSIONS:
         return False
+    if path == "catalogs/authorities/pyproject.toml":
+        return True
     if any(path.startswith(prefix) for prefix in IGNORED_PREFIXES):
         return False
     if any(component in IGNORED_COMPONENTS for component in candidate.parts):
@@ -97,28 +102,27 @@ def is_active_path(path: str) -> bool:
     return True
 
 
-def tracked_active_files() -> tuple[str, ...]:
+def tracked_files() -> tuple[str, ...]:
     # Git paths are byte strings: its default quoted presentation can hide
     # an active source file from the actual cross-Owner consumer scan.
     # NUL records preserve embedded newlines and non-UTF-8 path bytes.
     output = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "-z"])
-    return tuple(
-        path
-        for part in output.split(b"\0")
-        if part
-        for path in (part.decode("utf-8", errors="surrogateescape"),)
-        if is_active_path(path)
-    )
+    return tuple(part.decode("utf-8", errors="surrogateescape")
+                 for part in output.split(b"\0") if part)
+
+
+@cache
+def _source_pattern(pattern: str) -> re.Pattern[str]:
+    return re.compile(glob.translate(pattern, recursive=False, include_hidden=True, seps="/"))
 
 
 def _matches_source_glob(path: str, pattern: str) -> bool:
-    """A source_glob is an owner-local file pattern: '*' cannot cross '/'."""
-    parts = path.split("/")
-    globs = pattern.split("/")
-    return len(parts) == len(globs) and all(
-        fnmatch.fnmatchcase(part, glob)
-        for part, glob in zip(parts, globs, strict=True)
-    )
+    # Even a nonrecursive glob's [!x] and [.-0] can consume a Git path separator.
+    if path.count("/") != pattern.count("/"):
+        return False
+    if not hasattr(glob, "translate"):  # Standalone Python 3.11 and 3.12.
+        return all(map(fnmatch.fnmatchcase, path.split("/"), pattern.split("/")))
+    return _source_pattern(pattern).fullmatch(path) is not None
 
 
 def _locate_issuer_source() -> str | None:
@@ -141,7 +145,7 @@ def _source_matches_registered_consumer(
     if seam.source_glob == pg_issuer_consumer.RUNTIME_PG_CORE_ROOT:
         if not (
             seam.kind == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
-            and (seam.from_owner, seam.to_owner) == ("runtime", "harness")
+            and (seam.from_owner, seam.to_owner) == ("//services/runtime", "//services/harness")
             and seam.contract_ref
             == "services/harness/tests/original_pg_issuer_native_fixture.py"
             and seam.allowed_fragment in {
@@ -486,7 +490,7 @@ def python_import_findings_for_text(
 
 
 def main() -> int:
-    owners = load_owners()
+    owners = verification_projects(ROOT)
     owner_names = {owner.name for owner in owners}
     seams = load_policy()
 
@@ -500,7 +504,15 @@ def main() -> int:
             raise AssertionError(f"dependency seam contract_ref missing: {seam.contract_ref}")
 
     all_findings: list[Finding] = []
-    active_paths = tracked_active_files()
+    paths = tracked_files()
+    # Classify and scan seams against the same verification roots.
+    policy = tomllib.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    policy["owners"] = [{"name": o.name, "root": o.root} for o in owners]
+    gaps = registration_gaps(paths, policy)
+    if gaps:
+        print(json.dumps({"kind": "ordivon.source-registration-gaps", "gaps": gaps}))
+        return 1
+    active_paths = tuple(filter(is_active_path, paths))
     python_packages = python_package_owners(active_paths, owners)
     npm_packages, cargo_packages = package_manifest_owners(active_paths, owners)
     for source_path in active_paths:

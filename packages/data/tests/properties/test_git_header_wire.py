@@ -4,16 +4,11 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
-
-PACKAGE = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(PACKAGE / "src"))
 
 from ordivon_data.git_identity import qualify_batch_sizes
 

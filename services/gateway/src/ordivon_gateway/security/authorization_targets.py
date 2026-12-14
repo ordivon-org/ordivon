@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ..logic.execution_refs import GatewayError, parse_execution_ref
+from ..logic.execution_refs import GatewayError, parse_execution_ref, valid_artifact_id
 from ..logic.host_tool_contracts import (
     HOST_READ_SELECTORS as _HOST_READ_SELECTORS,
 )
@@ -319,13 +319,7 @@ def _validate_artifact_id(value: object) -> str:
             "artifact.read requires a string artifactId before authorization.",
             capability="artifact.runtime",
         )
-    encoded = value.encode("utf-8")
-    if (
-        not value.strip()
-        or len(encoded) > 256
-        or "\x00" in value
-        or any(unicodedata.category(ch) == "Cc" for ch in value)
-    ):
+    if not valid_artifact_id(value):
         raise CapabilityAuthorizationTargetError(
             "CAPABILITY_AUTHZ_TARGET_INVALID",
             "artifact.read artifactId is outside the Runtime identifier contract.",

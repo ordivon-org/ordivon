@@ -22,6 +22,12 @@
       "responsibility": "Expose scoped Skill metadata, exact binding, and revision-fenced advisory resource reads over the existing MCP/SEP-2640 protocols; never run or authorize a Skill.",
       "authority": "Skills bridge; MCP SDK owns transport protocol",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "scripts/skills_mcp.py"
+      },
       "inputs": [
         "MCP skill discovery/resolve/read requests",
         "configured SkillSource set and caller context"
@@ -71,6 +77,12 @@
       "responsibility": "Represent filesystem SkillSource inventories as provenance-bound SkillRecord and source health facts without pretending the inventory is installed Skill truth.",
       "authority": "Skills source catalog and declared source policy",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_skills/catalog.py"
+      },
       "inputs": [
         "SkillSource locations and trust policy",
         "filesystem Skill packages"
@@ -118,6 +130,12 @@
       "responsibility": "Expose a context-scoped, precedence-qualified Skill listing and lexical-search projection without installing, selecting, or executing a Skill.",
       "authority": "Skills SkillCatalog.view/effective/search",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "scripts/skills_mcp.py"
+      },
       "inputs": [
         "workspace/agent context",
         "implicit invocation policy",
@@ -169,6 +187,12 @@
       "responsibility": "Resolve an explicit Skill identity or a friendly name to one stable effective Skill binding with deterministic precedence and fail-closed snapshot fencing.",
       "authority": "Skills SkillCatalog.resolve",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_skills/catalog.py"
+      },
       "inputs": [
         "Skill ref or name",
         "workspace context",
@@ -216,6 +240,12 @@
       "responsibility": "Read a specified Skill resource under exact package/instruction/snapshot checks and deliver an advisory projection with bounded UTF-8 reads; no script execution.",
       "authority": "Skills SkillCatalog.read_text",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "tests/test_skill_catalog_r2.py"
+      },
       "inputs": [
         "Skill ID and relative path",
         "expected instruction/package/snapshot revisions",
@@ -264,6 +294,12 @@
       "responsibility": "Assess package hazards and declared environment eligibility before Skill implicit discovery while keeping advisory text separate from execution authority.",
       "authority": "Skills package scanner and eligibility adapter",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_skills/scanner.py"
+      },
       "inputs": [
         "Skill package bytes/metadata",
         "declared requirements and context eligibility policy"
@@ -307,6 +343,12 @@
       "responsibility": "Project an eligible Skill into SEP-2640-compatible resource metadata and exact advertised-bytes retrieval while deferring MCP transport to its official SDK.",
       "authority": "Skills SEP-2640 adapter; Agent Skills/MCP standards external",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_skills/sep2640.py"
+      },
       "inputs": [
         "SkillRecord and package resource tree",
         "advertised resource URI"

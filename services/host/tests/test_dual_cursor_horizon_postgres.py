@@ -6,6 +6,7 @@ An invalid Topic cursor must not masquerade as an empty successfully read page.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import contextmanager
@@ -14,10 +15,12 @@ from threading import Event
 from uuid import uuid4
 
 import pytest
+from mcp import Client
 
 from ordivon_host_v2.attention_store import AttentionStore
 from ordivon_host_v2.collaboration_inputs import MessageInput, SpaceInput, TopicInput
 from ordivon_host_v2.errors import ConflictError
+from ordivon_host_v2.mcp_server import build_server
 from ordivon_host_v2.references.actor_store import ActorReferenceStore
 from ordivon_host_v2.social_errors import TopicResumeCursorAhead
 from ordivon_host_v2.social_store import SocialStore
@@ -229,3 +232,55 @@ def test_inflight_cursor_key_survives_fresh_process(domain, same_payload):
         assert social.get_topic_cursor(actor_ref=actor, topic_ref=topic)["cursor"] == 2
     else:
         assert AttentionStore(DSN).get(actor)["afterSequence"] == 2
+
+
+def test_reentry_topic_resume_by_bound_item_without_ack() -> None:
+    actor, space, topic, other, social, _ = _create_topic_pair()
+    first = _post(social, actor, space, topic, number=1)
+    _post(social, actor, space, other, number=2)
+    last = _post(social, actor, space, topic, number=3)
+
+    async def scenario():
+        assert DSN is not None
+        async with Client(build_server(DSN), raise_exceptions=False) as client:
+            async def read(tool, **arguments):
+                response = await client.call_tool(tool, arguments)
+                assert not response.is_error
+                data = response.structured_content
+                assert isinstance(data, dict)
+                return data
+
+            page = await read("attention.reentry", actorRef=actor, afterSequence=0)
+            assert page["actorRef"] == actor and page["afterSequence"] == 0
+            entry = next(i for i in page["items"] if i["navigationKind"] == "topic"
+                         and i["navigationRef"] == topic)
+            assert entry["resumeCursor"] == {"topicRef": topic, "afterSequence": 0}
+            result = await read("topic.resume", **entry["resumeCursor"], limit=1)
+            assert result["topic"]["topicRef"] == topic and result["hasMore"]
+            assert [m["sequence"] for m in result["messages"]] == [first["sequence"]]
+            later = await read("topic.resume", topicRef=topic, afterSequence=result["nextCursor"])
+            assert later == await read("topic.resume", **result["nextCursor"])
+            assert [m["sequence"] for m in later["messages"]] == [last["sequence"]]
+            assert later["nextCursor"] == {"topicRef": topic, "afterSequence": last["sequence"]}
+            empty = await read("topic.resume", **later["nextCursor"])
+            assert empty["messages"] == [] and empty["nextCursor"] == later["nextCursor"]
+
+            foreign = await read("topic.resume", topicRef=other)
+            assert first["sequence"] < foreign["nextAfterSequence"] < last["sequence"]
+            mismatch = await client.call_tool(
+                "topic.resume", {"topicRef": topic, "afterSequence": foreign["nextCursor"]}
+            )
+            assert mismatch.is_error
+            assert mismatch.structured_content["error"]["reason"] == "cursor_scope_mismatch"
+
+            head = await read("attention.get", actorRef=actor, limit=1)
+            assert head["afterSequence"] == 0
+            delta = await read("attention.delta", **head["nextCursor"])
+            assert delta["afterSequence"] == head["nextAfterSequence"]
+            continued = await read("attention.reentry", actorRef=actor, afterSequence=page["nextCursor"])
+            assert continued["items"] == [] and not continued["hasMore"]
+            assert (await read("attention.get", actorRef=actor))["afterSequence"] == 0
+            cursor = await read("topic.cursor.get", actorRef=actor, topicRef=topic)
+            assert cursor["cursor"] == entry["resumeAfterSequence"] == 0
+
+    asyncio.run(scenario())

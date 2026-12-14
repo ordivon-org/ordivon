@@ -8,6 +8,11 @@ tasks:
       - bash -n consumers/model-provider/ready.sh
       - systemd-analyze verify consumers/model-provider/systemd/network-v2-model-provider-egress.service consumers/model-provider/systemd/network-v2-model-provider.target
 
+  consumer:model-provider:materialize:
+    desc: Stage the five installed-consumer files in an explicit non-live DESTDIR without contacting systemd
+    cmds:
+      - bash consumers/materialize-egress-files.sh model-provider
+
   consumer:model-provider:verify:
     desc: Verify installed Model Provider source and exact provider HTTPS admission
     deps: [consumer:model-provider:validate]

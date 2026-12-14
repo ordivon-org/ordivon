@@ -13,8 +13,77 @@ MODULE = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
-OWNERS = MODULE.load_owners()
+OWNERS = MODULE.verification_projects()
 SEAMS = MODULE.load_policy()
+
+
+class RegistrationTests(unittest.TestCase):
+    def test_native_project_is_classified_and_checked_for_cross_project_references(self):
+        import tempfile
+        from unittest.mock import patch
+        from exhaustive_coverage import read_policy
+        from source_content_facets import add_current_owner_source_zones
+        from source_history_legos import owners
+        from source_history_test_support import git
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            manifest = root / "tools/repo/owners.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_bytes(MODULE.MANIFEST_PATH.read_bytes())
+            (root / "mise.toml").write_text(
+                'monorepo_root=true\n[monorepo]\nconfig_roots=["packages/*"]\n'
+            )
+            path = "packages/probe/source.py"
+            source = root / path
+            source.parent.mkdir(parents=True)
+            source.write_text("value = 1\n")
+            project = source.parent / "mise.toml"
+            provider = root / "packages/provider/mise.toml"
+            provider.parent.mkdir()
+            provider.write_text('[tasks.verify]\nrun="exit 98"\n')
+            git(root, "init", "-q")
+            cuts = []
+            for task in ("inspect", "verify"):
+                project.write_text(f'[tasks.{task}]\nrun="exit 97"\n')
+                git(root, "add", "-A")
+                git(root, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", task)
+                cuts.append(git(root, "rev-parse", "HEAD"))
+
+            for cut, enabled in zip(cuts, (False, True), strict=True):
+                with self.subTest(cut=cut):
+                    policy = read_policy(root, cut)
+                    self.assertEqual(bool(MODULE.registration_gaps((path,), policy)), not enabled)
+                    zones = []
+                    add_current_owner_source_zones(zones, policy, {path})
+                    self.assertEqual([z["sourceRef"] for z in zones],
+                                     ["zone/packages/probe"] if enabled else [])
+                    self.assertEqual(("packages/probe/", "//packages/probe") in owners(root, cut),
+                                     enabled)
+            with (patch.object(MODULE, "ROOT", root), patch.object(MODULE, "MANIFEST_PATH", manifest),
+                  patch.object(MODULE, "load_policy", return_value=())):
+                self.assertEqual(MODULE.main(), 0)
+                source.write_text('other = "packages/provider"\n')
+                with self.assertRaisesRegex(AssertionError, "//packages/probe->//packages/provider"):
+                    MODULE.main()
+
+    def test_unknown_and_ambiguous_paths_have_distinct_structured_errors(self):
+        policy = {
+            "owners": [{"name": "repo", "root": "pkg/"}],
+            "source_regions": [
+                {"name": "test", "paths": ["tests/"]},
+                {"name": "test-data", "paths": ["tests/data/"]},
+            ],
+        }
+        actual = MODULE.registration_gaps(
+            ("pkg/lib.py", "tests/example.py", "tests/data/a.csv", "new/path.md"), policy
+        )
+        self.assertEqual(actual, [
+            {"path": "tests/data/a.csv", "standing": "AMBIGUOUS",
+             "matches": ["REGION:test", "REGION:test-data"]},
+            {"path": "new/path.md", "standing": "UNASSIGNED", "matches": []},
+        ])
 
 
 class OwnerBoundaryTests(unittest.TestCase):
@@ -42,13 +111,16 @@ class OwnerBoundaryTests(unittest.TestCase):
                 target.write_text('const source = "platform/security";\n', encoding="utf-8")
             subprocess.run(["git", "-C", folder, "add", "--all"], check=True)
             with patch.object(MODULE, "ROOT", root):
-                actual = set(MODULE.tracked_active_files())
+                actual = set(filter(MODULE.is_active_path, MODULE.tracked_files()))
                 self.assertEqual(actual, set(paths))
                 for name in paths:
                     source = (root / name).read_text(encoding="utf-8")
                     observed = MODULE.findings_for_text(name, source, OWNERS)
                     self.assertEqual(len(observed), 1)
-                    self.assertEqual(observed[0].to_owner, "security")
+                    self.assertEqual(
+                        (observed[0].from_owner, observed[0].to_owner),
+                        ("//apps/web", "//platform/security"),
+                    )
 
     def test_identical_cross_owner_seam_is_rejected(self) -> None:
         """A repeated source/consumer relation is one LEGO, never two grants."""
@@ -143,9 +215,9 @@ class OwnerBoundaryTests(unittest.TestCase):
             "prefixservices/runtime-src\n"
         )
         actual = MODULE.findings_for_text(source, text, OWNERS)
-        expected = [(2, "runtime")] + [
+        expected = [(2, "//services/runtime")] + [
             (4, owner.name) for owner in OWNERS
-            if owner.name in {"gateway", "runtime"}
+            if owner.root in {"services/gateway/", "services/runtime/"}
         ]
         self.assertEqual([(f.line, f.to_owner) for f in actual], expected)
 
@@ -156,7 +228,7 @@ class OwnerBoundaryTests(unittest.TestCase):
             OWNERS,
         )
         self.assertEqual(len(observed), 1)
-        self.assertEqual(observed[0].to_owner, "gateway")
+        self.assertEqual(observed[0].to_owner, "//services/gateway")
 
     def test_native_harness_issuer_behavior_follows_module_move_but_never_grants_directory(self) -> None:
         """Real one-test consumer, not a source-file-name or directory permission."""
@@ -193,6 +265,13 @@ class OwnerBoundaryTests(unittest.TestCase):
             with patch.object(MODULE, "ROOT", root):
                 known = observed(first)
                 self.assertEqual(len(known), 3)
+                from dataclasses import replace
+                for edge in seams:
+                    for invalid in (replace(edge, from_owner="runtime"),
+                                    replace(edge, to_owner="//services/host")):
+                        self.assertFalse(MODULE._source_matches_registered_consumer(
+                            known[0], invalid, lambda: known[0].source_path
+                        ))
                 # The mandatory production CLI scans all active files and
                 # rejects stale, ambiguous and unregistered seams. Exercise
                 # the independent lookup-amortization obligation here instead
@@ -287,6 +366,30 @@ class OwnerBoundaryTests(unittest.TestCase):
             "a single '*' in a source_glob must not authorize a different directory",
         )
 
+    def test_source_glob_matches_git_names_without_path_normalization(self) -> None:
+        for pattern, path, expected in (
+            ("lib/*.py", "lib/.hidden.py", True),
+            ("lib/*.py", "lib/line\nbreak.py", True),
+            ("lib/*.py", "lib/\udcff.py", True),
+            ("lib/*.py", r"lib/a\b.py", True),
+            ("lib/*.py", "lib/Foo.PY", False),
+            ("lib/*/x", "lib/.config/x", True),
+            ("lib/**/x", "lib/a/x", True),
+            ("lib/**/x", "lib/x", False),
+            ("lib/**/x", "lib/a/b/x", False),
+            ("lib/a?b", "lib/a/b", False),
+            ("lib/a[!x]b", "lib/ayb", True),
+            ("lib/a[!x]b", "lib/a/b", False),
+            ("lib/a[.-0]b", "lib/a/b", False),
+            ("lib/a[/]b", "lib/a/b", False),
+            ("lib/[[]x]", "lib/[x]", True),
+            ("lib//x", "lib/x", False),
+            ("lib/./x", "lib/x", False),
+            ("lib/x/", "lib/x", False),
+        ):
+            with self.subTest(pattern=pattern, path=path):
+                self.assertEqual(MODULE._matches_source_glob(path, pattern), expected)
+
     def test_web_cold_ci_consumes_security_owner_lock_once(self) -> None:
         """Direct pnpm ci and mise verify must reach one Security lock authority."""
         import json
@@ -317,6 +420,15 @@ class OwnerBoundaryTests(unittest.TestCase):
         )
         self.assertFalse(MODULE._allowed(finding, SEAMS))
 
+    def test_authority_project_dependency_is_checked_independently_of_records(self) -> None:
+        manifest = "catalogs/authorities/pyproject.toml"
+        self.assertTrue(MODULE.is_active_path(manifest))
+        edge, = MODULE.findings_for_text(manifest, (MODULE.ROOT / manifest).read_text(), OWNERS)
+        self.assertEqual((edge.from_owner, edge.to_owner), ("//catalogs/authorities", "//packages/composition"))
+        self.assertTrue(MODULE._allowed(edge, SEAMS))
+        other = self.finding(manifest, 'other = {path="../../packages/data"}')
+        self.assertFalse(MODULE._allowed(other, SEAMS))
+
     def test_external_authority_records_are_navigation_not_runtime_edges(self) -> None:
         self.assertFalse(MODULE.is_active_path(
             "catalogs/authorities/records/iso/iso-28500-2017.json"
@@ -335,27 +447,29 @@ class OwnerBoundaryTests(unittest.TestCase):
         )
         self.assertEqual(
             MODULE.python_package_owners(paths, OWNERS),
-            {"ordivon_host_v2": "host", "ordivon_harness": "harness"},
+            {"ordivon_host_v2": "//services/host", "ordivon_harness": "//services/harness"},
         )
 
     def test_internal_npm_dependency_cannot_hide_behind_package_name(self) -> None:
-        path = "apps/web/package.json"
-        source = '''{
-  "name": "@ordivon/web",
-  "dependencies": {
-    "@ordivon/visuals": "workspace:*"
-  }
-}
-'''
-        findings = MODULE.package_dependency_findings_for_text(
-            path, source, OWNERS, {"@ordivon/visuals": "media"}, {}
-        )
-        self.assertEqual(len(findings), 1)
-        self.assertEqual(
-            (findings[0].from_owner, findings[0].to_owner), ("web", "media")
-        )
-        self.assertIn("@ordivon/visuals", findings[0].text)
-        self.assertFalse(MODULE._allowed(findings[0], SEAMS))
+        import json
+        from itertools import permutations
+
+        # Exercise both an unscoped and a scoped NPM provider from real manifests.
+        for consumer, provider in permutations(("apps/web", "capabilities/media")):
+            with self.subTest(consumer=consumer, provider=provider):
+                npm, cargo = MODULE.package_manifest_owners((f"{provider}/package.json",), OWNERS)
+                (package,) = npm
+                source = json.dumps({"dependencies": {package: "workspace:*"}})
+                findings = MODULE.package_dependency_findings_for_text(
+                    f"{consumer}/package.json", source, OWNERS, npm, cargo
+                )
+                self.assertEqual(len(findings), 1)
+                self.assertEqual(
+                    (findings[0].from_owner, findings[0].to_owner),
+                    (f"//{consumer}", f"//{provider}"),
+                )
+                self.assertIn(package, findings[0].text)
+                self.assertFalse(MODULE._allowed(findings[0], SEAMS))
 
     def test_internal_cargo_dependency_cannot_hide_behind_crate_name(self) -> None:
         path = "services/runtime/Cargo.toml"
@@ -366,11 +480,11 @@ name = "runtime-probe"
 harness = { package = "ordivon-harness-core", version = "0.1" }
 '''
         findings = MODULE.package_dependency_findings_for_text(
-            path, source, OWNERS, {}, {"ordivon-harness-core": "harness"}
+            path, source, OWNERS, {}, {"ordivon-harness-core": "//services/harness"}
         )
         self.assertEqual(len(findings), 1)
         self.assertEqual(
-            (findings[0].from_owner, findings[0].to_owner), ("runtime", "harness")
+            (findings[0].from_owner, findings[0].to_owner), ("//services/runtime", "//services/harness")
         )
         self.assertIn("ordivon-harness-core", findings[0].text)
         self.assertFalse(MODULE._allowed(findings[0], SEAMS))
@@ -404,18 +518,18 @@ harness = { package = "ordivon-harness-core", version = "0.1" }
     def test_ast_catches_cross_owner_import_without_path_literal(self) -> None:
         path = "services/harness/src/ordivon_harness/foreign_effect.py"
         text = "from ordivon_host_v2.work_store import WorkStore"
-        namespaces = {"ordivon_host_v2": "host"}
+        namespaces = {"ordivon_host_v2": "//services/host"}
         self.assertEqual(MODULE.findings_for_text(path, text, OWNERS), ())
         findings = MODULE.python_import_findings_for_text(
             path, text, OWNERS, namespaces
         )
         self.assertEqual(len(findings), 1)
-        self.assertEqual((findings[0].from_owner, findings[0].to_owner), ("harness", "host"))
+        self.assertEqual((findings[0].from_owner, findings[0].to_owner), ("//services/harness", "//services/host"))
         self.assertFalse(MODULE._allowed(findings[0], SEAMS))
 
     def test_import_alias_and_own_package_do_not_depend_on_model_wording(self) -> None:
         path = "services/harness/src/ordivon_harness/foreign_effect.py"
-        namespaces = {"ordivon_host_v2": "host", "ordivon_harness": "harness"}
+        namespaces = {"ordivon_host_v2": "//services/host", "ordivon_harness": "//services/harness"}
         foreign = MODULE.python_import_findings_for_text(
             path, "import ordivon_host_v2.work_store as storage", OWNERS, namespaces
         )
@@ -427,9 +541,9 @@ harness = { package = "ordivon-harness-core", version = "0.1" }
 
     def test_public_python_import_needs_source_and_contract_bound_seam(self) -> None:
         path = "services/harness/src/ordivon_harness/public_bridge.py"
-        namespaces = {"ordivon_host_v2": "host"}
+        namespaces = {"ordivon_host_v2": "//services/host"}
         seam = MODULE.Seam(
-            "harness", "host", path, "ordivon_host_v2.public_api",
+            "//services/harness", "//services/host", path, "ordivon_host_v2.public_api",
             "PUBLIC_PACKAGE_DEPENDENCY", "services/host/README.md",
         )
         def inspect(source_path: str, text: str):

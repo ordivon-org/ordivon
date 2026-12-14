@@ -22,11 +22,21 @@ Acceptance is capability-based rather than round-based.
 | Local topology | netns + veth | PASS |
 | Whole-platform cold start | stop/start target + functional readiness | PASS |
 | Process recovery | kill live sing-box and observe systemd recovery | PASS |
-| WSL reboot recovery | real WSL boot boundary + post-boot live verify | PASS |
+| WSL reboot recovery | paired WSL boots + live verification before repair | Not witnessed by `accept:local` |
 | Control-plane independence | R0 stopped while Runtime/Cloudflare remain healthy | PASS |
 | Packet delay/loss/reorder | tc/netem on standard-Linux KVM reference | PASS on reference Linux |
 | Full topology fidelity | containerlab two-node Linux topology + data-link reachability | PASS on reference Linux |
 | Kernel WireGuard differential | kernel WG lifecycle vs direct wireguard-go TUN/UAPI lifecycle | PASS on reference Linux |
+
+A target restart or process recovery stays inside the same WSL boot.
+For a separate reboot acceptance, an observer outside the distro must retain
+the distro identity, source revision and kernel boot ID with a successful
+`task core:verify` **before** the boundary. After a naturally occurring
+WSL restart, observe a different kernel boot ID on the same distro and
+source, and run `task core:verify` before any converge, start or repair.
+If that ordering cannot be established, the cross-boot result is not
+witnessed. A Windows host reboot with distro autolaunch is a separate
+Workstation obligation. Historical reports are not reissued as new evidence.
 
 ## Public task entry points
 

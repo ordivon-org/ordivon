@@ -32,7 +32,7 @@ impl PgRuntime {
         let plan = decode_accepted_candidate(&row.get::<_, String>(0))?;
         let spec = self.scheduling_contract(&plan)?;
         let attempt_state: Option<String> = row.get(1);
-        let allocated: bool = row.get(2);
+        let allocated = row.get::<_, Option<&str>>("allocation_state") == Some("active");
         let desired: String = row.get(3);
         let resolution: Option<String> = row.get(4);
         let issue_json: Option<String> = row.get(5);
@@ -43,7 +43,16 @@ impl PgRuntime {
             &desired,
             resolution.as_deref(),
             allocated,
+            PgAdmissionStore::reservation_from_row(&row),
         );
+        if projection.is_null() {
+            return Err(super::RuntimeError::new(
+                super::RuntimeErrorCode::ReconciliationRequired,
+                "capacity has missing or conflicting settlement evidence",
+                Some("attemptId"),
+                false,
+            ));
+        }
         // A persisted issue is an observation of an earlier scheduler event,
         // not proof that the same predicate still prevents allocation now.
         // Preserve its identity from the same SQL cut and never attach it
@@ -239,7 +248,26 @@ fn observe_pending_placement_with(
                 return Ok(PlacementOutcome::SubjectChanged);
             }
             Ok(match preflight.decision(candidate, &node) {
-                Ok(()) => PlacementOutcome::FeasibleAdvisory,
+                Ok(()) => match candidate
+                    .spec
+                    .resources
+                    .exclusive_gpu_uuid
+                    .as_deref()
+                    .map(super::native_capacity::gpu_observation)
+                {
+                    Some(super::native_capacity::GpuObservation::Busy) => {
+                        PlacementOutcome::Blocked {
+                            blocker: crate::resource_scheduling::PreflightBlocker::GpuBusy,
+                        }
+                    }
+                    Some(super::native_capacity::GpuObservation::Unknown) => {
+                        PlacementOutcome::Blocked {
+                            blocker:
+                                crate::resource_scheduling::PreflightBlocker::GpuSupplyUnavailable,
+                        }
+                    }
+                    _ => PlacementOutcome::FeasibleAdvisory,
+                },
                 Err(blocker) => PlacementOutcome::Blocked { blocker },
             })
         })();

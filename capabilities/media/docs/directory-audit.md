@@ -44,7 +44,7 @@ destructive Media cleanup command.
 | `processing/` | Digest-selected FFprobe/FFmpeg, OTIO and TTML adapter scripts; profile JSON and native consumer smoke checks | KEEP. Exact Profile/Adapter digests and real provider readback are already the LEGO seam. No second media decoder or executor. |
 | `schemas/` | Existing Production, Asset, Claims, timed text and receipt formats | KEEP. These are wire/data contracts; do not rename live IDs for cosmetic consistency. |
 | `formal/` | Lean/SMT abstraction of selected processing admission and numerical soundness | KEEP AS MODEL, NOT END-TO-END PROOF. An implementation-refinement/physical-provider gap remains UNKNOWN. |
-| `planning/` | Existing `lego-plan-r1.json` evidence/contract map used by Agents | KEEP as current planning carrier. Do not duplicate into new catalog/registry. Audit statuses against actual source, installed provider and consumers before claiming operation. |
+| `planning/` | Work-specific historical and current refinement evidence | Retain specific investigations and obligations; use actual native interfaces, tests and selected consumer evidence rather than a duplicate capability graph. |
 | `productions/` | 13 named Productions; exact editorial/project source, Claims, Outputs and work-specific evidence | KEEP by selected Production consumer, not a blanket archive. `live-relay-001` contains a ~40 MB MKV master and ~16 MB MP4 source: independently named work roles, not automatic cache. |
 | `creative-library/` | Source boundary and browseable creative work navigation | KEEP. Search/index projections do not own the referenced source facts. |
 | `artifacts/` | Current creative-index catalog, preserved archive snapshot, derived previews and provenance receipts | AUDIT AS DERIVED DATA, NOT AUTO-DELETE. Current catalog/derived receipts refer to these exact paths; regenerate/repoint and prove consumer reachability before removing any tracked payload. |
@@ -75,7 +75,7 @@ negligible bytes and could lose context.
 
 ## LEGO selection 鈥?not a new registry
 
-Use the existing `planning/lego-plan-r1.json`, the actual `studio_*`
+Use the actual `studio_*`
 tool definitions, `processing/profiles/*.json`, selected Production source
 and native tool evidence.
 

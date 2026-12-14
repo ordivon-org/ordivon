@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from mcp.server import MCPServer
-from pydantic import Field, StrictInt
 
 from ...logic.host_tool_contracts import (
     HostCollectionBytes,
     HostMessageBytes,
+    HostPageLimit,
+    HostSmallPageLimit,
+    HostSpaceBytes,
     current_public_tool_call,
 )
-from .numeric_wire import HostNonnegativeInteger, HostReadBigint
+from .numeric_wire import HostNonnegativeInteger, HostReadBigint, TopicContinuation
 
 
 def register_host_social_tools(
@@ -38,9 +40,9 @@ def register_host_social_tools(
     @server.tool(name="space.get")
     async def space_get(
         spaceRef: str,
-        participantLimit: int = 200,
-        topicLimit: int = 200,
-        maxBytes: Annotated[int, Field(ge=1_048_576, le=4_194_304)] = 2_097_152,
+        participantLimit: HostSmallPageLimit = 200,
+        topicLimit: HostSmallPageLimit = 200,
+        maxBytes: HostSpaceBytes = 2_097_152,
     ) -> dict[str, Any]:
         return await _host(
             "space.get",
@@ -56,7 +58,7 @@ def register_host_social_tools(
     async def space_list(
         actorRef: str | None = None,
         subjectRef: str | None = None,
-        limit: int = 50,
+        limit: HostSmallPageLimit = 50,
         beforeCreatedAt: str | None = None,
         beforeSpaceRef: str | None = None,
         maxBytes: HostCollectionBytes = 262_144,
@@ -77,7 +79,7 @@ def register_host_social_tools(
     async def space_subject_list(
         spaceRef: str,
         afterSubjectRef: str | None = None,
-        limit: int = 100,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:
         return await _host(
@@ -94,7 +96,7 @@ def register_host_social_tools(
     async def space_participation_list(
         spaceRef: str,
         afterActorRef: str | None = None,
-        limit: int = 100,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:
         return await _host(
@@ -172,7 +174,7 @@ def register_host_social_tools(
     async def topic_list(
         spaceRef: str,
         afterTopicRef: str | None = None,
-        limit: int = 100,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = 262_144,
         includeArchived: bool = False,
     ) -> dict[str, Any]:
@@ -202,9 +204,9 @@ def register_host_social_tools(
     @server.tool(name="topic.resume")
     async def topic_resume(
         topicRef: str,
-        afterSequence: StrictInt = 0,
-        limit: int = 50,
-        maxBytes: Annotated[int, Field(ge=131_072, le=4_194_304)] = 524_288,
+        afterSequence: HostNonnegativeInteger | TopicContinuation = 0,
+        limit: HostPageLimit = 50,
+        maxBytes: HostMessageBytes = 524_288,
     ) -> dict[str, Any]:
         return await _host(
             "topic.resume",
@@ -256,7 +258,7 @@ def register_host_social_tools(
         spaceRef: str | None = None,
         topicRef: str | None = None,
         beforeSequence: HostReadBigint | None = None,
-        limit: int = 50,
+        limit: HostSmallPageLimit = 50,
         maxBytes: HostMessageBytes = 524_288,
     ) -> dict[str, Any]:
         return await _host(
@@ -298,8 +300,8 @@ def register_host_social_tools(
             "reply_to", "mentions", "references", "acknowledges", "supersedes", "about"
         ]
         | None = None,
-        afterChangeSequence: StrictInt = 0,
-        limit: int = 100,
+        afterChangeSequence: HostNonnegativeInteger = 0,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:
         return await _host(

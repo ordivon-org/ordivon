@@ -137,6 +137,41 @@ class PgReleaseDispatchTests(unittest.TestCase):
             ["ordivon-runtime-runner", "ordivon-runtime-pg"],
         )
 
+    def test_release_budget_is_finite_positive_json_number_before_any_pg_effect(self) -> None:
+        # Both native configuration loading and the importable dispatcher entry
+        # must reject budgets that cannot give a meaningful bounded drain/probe.
+        invalid = (None, True, False, "90", "nan", 0, -1, float("nan"),
+                   float("inf"), -float("inf"), 10**400, [], {})
+        for key in ("drainSeconds", "waitSeconds"):
+            for value in invalid:
+                with self.subTest(key=key, value=value):
+                    self.config[key] = value
+                    self.path.write_text(json.dumps(self.config), encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        self.owner_config()
+                    del self.config[key]
+                    self.path.write_text(json.dumps(self.config), encoding="utf-8")
+                    config = self.owner_config()
+                    config[key] = value
+                    with patch.object(dispatcher.operator, "pg_connection") as connect:
+                        with self.assertRaisesRegex(RuntimeError, key):
+                            dispatcher.sweep(config)
+                        connect.assert_not_called()
+
+    def test_release_budget_preserves_default_and_exact_site_values(self) -> None:
+        row = {"principal": "pg-consumer", "client_request_id": "r1",
+               "effect_id": "b" * 64, "commit_revision": "c" * 40,
+               "candidate_manifest_digest": "sha256:" + "d" * 64,
+               "expected_tool_count": 23}
+        with patch.dict(os.environ, {"ORDIVON_PG_RELEASE_OPERATOR_DSN": "operator-only"}):
+            default = dispatcher.release_effect_to_args(self.owner_config(), row)
+            self.assertEqual((default.drain_seconds, default.wait_seconds), (30., 60.))
+            for drain, wait in ((90, 60), (0.25, 2.5), (600, 180)):
+                self.config.update(drainSeconds=drain, waitSeconds=wait)
+                self.path.write_text(json.dumps(self.config), encoding="utf-8")
+                args = dispatcher.release_effect_to_args(self.owner_config(), row)
+                self.assertEqual((args.drain_seconds, args.wait_seconds), (drain, wait))
+
     def test_programmatic_sweep_cannot_bypass_full_native_binary_set(self) -> None:
         # The native timer calls main(), but sweep() is also an importable
         # entry point. It must fail before even opening the PG connection.
@@ -329,7 +364,7 @@ class PgReleaseDispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"invalid release commit"):
             dispatcher.release_effect_to_args(config,row)
 
-    def test_dispatch_preserves_duration_types_for_native_operator_validation(self) -> None:
+    def test_dispatch_rejects_invalid_duration_before_constructing_operator_args(self) -> None:
         config = self.owner_config()
         row = {
             "principal": "pg-consumer", "client_request_id": "duration-contract",
@@ -337,15 +372,13 @@ class PgReleaseDispatchTests(unittest.TestCase):
             "candidate_manifest_digest": "sha256:" + "d" * 64,
             "expected_tool_count": 21,
         }
-        for name, field in (("drainSeconds", "drain_seconds"), ("waitSeconds", "wait_seconds")):
+        for name in ("drainSeconds", "waitSeconds"):
             for value in (True, "60", None, 0, -1, float("nan"), float("inf")):
                 with self.subTest(name=name, value=value), patch.dict(
                     os.environ, {"ORDIVON_PG_RELEASE_OPERATOR_DSN": "operator-only"}
                 ), patch.object(dispatcher.operator, "pg_connection") as connect:
-                    args = dispatcher.release_effect_to_args({**config, name: value}, row)
-                    self.assertIs(getattr(args, field), value)
-                    with self.assertRaisesRegex(RuntimeError, field + " must be a finite positive number"):
-                        dispatcher.operator.apply_release(args)
+                    with self.assertRaisesRegex(RuntimeError, name + " must be a finite positive JSON number"):
+                        dispatcher.release_effect_to_args({**config, name: value}, row)
                     connect.assert_not_called()
         with patch.dict(os.environ, {"ORDIVON_PG_RELEASE_OPERATOR_DSN": "operator-only"}):
             args = dispatcher.release_effect_to_args(

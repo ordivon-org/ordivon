@@ -1,124 +1,11 @@
-schema_version = 1
+schema_version = 2
 kind = "ordivon.repo-owner-manifest"
 truth_role = "repository-mechanics-only-not-domain-authority"
 
-[[owners]]
-name = "authority-catalog"
-root = "catalogs/authorities/"
-verify_task = "authority-catalog:verify"
-
-[[owners]]
-name = "capability-catalog"
-root = "catalogs/capabilities/"
-verify_task = "capability-catalog:verify"
-
-[[owners]]
-name = "composition"
-root = "packages/composition/"
-verify_task = "composition:verify"
-
-[[owners]]
-name = "control-plugin"
-root = "extensions/ordivon-control-plane/"
-verify_task = "control-plugin:verify"
-
-[[owners]]
-name = "runtime"
-root = "services/runtime/"
-verify_task = "runtime:verify"
-
-[[owners]]
-name = "host"
-root = "services/host/"
-verify_task = "host:verify"
-queue_verify_task = "host:queue"
-
-[[owners]]
-name = "harness"
-root = "services/harness/"
-verify_task = "harness:verify"
-queue_verify_task = "harness:queue"
-
-[[owners]]
-name = "gateway"
-root = "services/gateway/"
-verify_task = "gateway:verify"
-
-[[owners]]
-name = "skills"
-root = "extensions/chatgpt-skills-mcp/"
-verify_task = "skills:verify"
-
-[[owners]]
-name = "security"
-root = "platform/security/"
-verify_task = "security:verify"
-
-[[owners]]
-name = "workstation"
-root = "platform/workstation/"
-verify_task = "workstation:ci"
-
-[[owners]]
-name = "network"
-root = "platform/network/"
-verify_task = "network:ci"
-
-[[owners]]
-name = "artifact"
-root = "capabilities/artifact/"
-verify_task = "artifact:verify"
-queue_verify_task = "artifact:queue"
-
-[[owners]]
-name = "distribution"
-root = "capabilities/distribution/"
-verify_task = "distribution:verify"
-
-[[owners]]
-name = "media"
-root = "capabilities/media/"
-verify_task = "media:verify"
-
-[[owners]]
-name = "preservation"
-root = "capabilities/preservation/"
-verify_task = "preservation:verify"
-
-[[owners]]
-name = "game"
-root = "domains/game/"
-verify_task = "game:verify"
-
-[[owners]]
-name = "capital"
-root = "domains/capital/"
-verify_task = "capital:verify"
-
-[[owners]]
-name = "data"
-root = "packages/data/"
-verify_task = "data:verify"
-
-[[owners]]
-name = "web"
-root = "apps/web/"
-verify_task = "web:verify"
-
-[[owners]]
-name = "chaoxing-autosign"
-root = "apps/chaoxing-autosign/"
-verify_task = "chaoxing:verify"
-
-# Keep the normative Recursive LEGO calculus separate from advisory/domain Skills.
-[[source_regions]]
-name = "lego-specification-and-calculus"
-paths = [".agents/skills/recursive-lego-calculus/"]
-
+# All project Skills are advisory source content.
 [[source_regions]]
 name = "agent-method-content"
 paths = [".agents/skills/"]
-exclude = [".agents/skills/recursive-lego-calculus/"]
 
 # S5-deployed reusable knowledge source. Edited Git bytes and provenance remain
 # non-authoritative catalog material; current consumers keep their own authority.
@@ -133,3 +20,43 @@ paths = ["tools/formal/"]
 [[source_regions]]
 name = "repository-mechanics-source"
 paths = ["tools/repo/"]
+
+[[source_regions]]
+name = "repository-root"
+paths = [".gitignore", ".gitleaksignore", "mise.toml", "renovate.json", "AGENTS.md", "CONTRIBUTING.md", "LICENSE", "README.md", "SECURITY.md"]
+
+[[source_regions]]
+name = "github-integration"
+paths = [".github/"]
+
+[[source_regions]]
+name = "architecture-and-migration"
+paths = ["docs/architecture/", "docs/migration/", "docs/start/", "docs/AGENT_EXECUTION_CAUSAL_CHAIN_R2.md", "docs/AGENT_NATIVE_SOURCE_CAUSAL_GRAPH_R1.md"]
+
+[[source_regions]]
+name = "data-product-catalog"
+paths = ["catalogs/data-products/"]
+
+[[source_regions]]
+name = "domain-profiles"
+paths = ["profiles/domains/"]
+
+[[source_regions]]
+name = "research-profiles"
+paths = ["profiles/research/"]
+
+[[source_regions]]
+name = "data-lifecycle-study"
+paths = ["studies/data-lifecycle/"]
+
+[[source_regions]]
+name = "experimental-episode-study"
+paths = ["studies/experimental-episodes/experiments/", "studies/experimental-episodes/evidence/"]
+
+[[source_regions]]
+name = "catalog-contract-tests"
+paths = ["tests/catalogs/"]
+
+[[source_regions]]
+name = "research-test-fixtures"
+paths = ["tests/fixtures/research/"]

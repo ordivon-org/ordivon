@@ -497,16 +497,18 @@ def test_reconstructed_trace_must_not_import_foreign_run_segments() -> None:
 
 
 @pytest.mark.parametrize(
-    ("stop_reason", "termination_code", "event_kind"),
+    ("stop_reason", "termination_code", "event_kind", "error"),
     [
-        ("stopped", RunStopCode.HARNESS_FAILED.value, "harness.run-stopped"),
-        ("failed", RunStopCode.NEEDS_INPUT.value, "harness.run-failed"),
+        ("stopped", RunStopCode.HARNESS_FAILED.value, "harness.run-stopped", "terminal Event kind differs"),
+        ("failed", RunStopCode.NEEDS_INPUT.value, "harness.run-failed", "terminal Event kind differs"),
+        ("stopped", RunStopCode.RUNTIME_UNKNOWN.value, "harness.run-stopped", "terminal stop reason differs"),
     ],
 )
 def test_terminal_event_kind_remains_bound_to_termination_code(
     stop_reason: str,
     termination_code: str,
     event_kind: str,
+    error: str,
 ) -> None:
     """Readback preserves the historical terminationCode authority."""
     digest = "sha256:" + "a" * 64
@@ -569,7 +571,7 @@ def test_terminal_event_kind_remains_bound_to_termination_code(
         privacy=SimpleNamespace(allow_model_content=False, allow_tool_content=True),
     )
     recorder.store = MismatchedTerminalStore()
-    with pytest.raises(ValueError, match="terminal Event kind differs"):
+    with pytest.raises(ValueError, match=error):
         recorder.load_terminal_result()
 
 

@@ -109,3 +109,20 @@ def test_network_report_rejects_unmodelled_claims_and_untyped_provenance(
     result = invoke("verify-local", report)
     assert result.returncode != 0, (field, result.stdout, result.stderr)
     assert "stale/invalid capability report" in result.stderr + result.stdout
+
+
+def test_local_report_cannot_certify_a_wsl_reboot_in_one_boot(tmp_path):
+    """Running only the report CLI cannot supply a cross-boot observation."""
+    report = tmp_path / "single-boot.json"
+    assert invoke("write-local", report).returncode == 0
+    payload = json.loads(report.read_text())
+    assert "wslRebootRecovery" not in payload["generic"]
+    assert payload["externalFidelity"]["wslRebootRecovery"] == (
+        "REQUIRES_PAIRED_WSL_BOOTS_AND_PRE_CONVERGE_LIVE_VERIFICATION"
+    )
+    assert invoke("verify-local", report).returncode == 0
+    payload["generic"]["wslRebootRecovery"] = "PASS"
+    report.write_text(json.dumps(payload))
+    rejected = invoke("verify-local", report)
+    assert rejected.returncode != 0
+    assert "generic" in rejected.stderr + rejected.stdout

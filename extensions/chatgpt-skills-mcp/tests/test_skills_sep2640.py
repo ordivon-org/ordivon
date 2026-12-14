@@ -14,7 +14,7 @@ for candidate in (ROOT / "src", ROOT / "scripts"):
         sys.path.insert(0, str(candidate))
 
 try:
-    import httpx
+    import httpx2
 except ImportError as exc:  # pragma: no cover
     raise unittest.SkipTest(f"Skills MCP runtime dependencies unavailable: {exc}")
 
@@ -241,8 +241,8 @@ class Sep2640SkillsTests(unittest.TestCase):
 
         async def exercise(app, enabled: bool) -> None:
             async with app.app.router.lifespan_context(app.app):
-                transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(
+                transport = httpx2.ASGITransport(app=app)
+                async with httpx2.AsyncClient(
                     transport=transport, base_url="http://127.0.0.1:8895"
                 ) as client:
                     async def call(method: str, params: dict, request_id: int):
@@ -397,8 +397,8 @@ class Sep2640SkillsTests(unittest.TestCase):
 
         async def exercise():
             async with app.app.router.lifespan_context(app.app):
-                transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(
+                transport = httpx2.ASGITransport(app=app)
+                async with httpx2.AsyncClient(
                     transport=transport, base_url="http://127.0.0.1:8895"
                 ) as client:
                     listed = await call(client, "skills/list", {}, 1)
@@ -469,8 +469,8 @@ class Sep2640SkillsTests(unittest.TestCase):
 
         async def exercise():
             async with app.app.router.lifespan_context(app.app):
-                transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(
+                transport = httpx2.ASGITransport(app=app)
+                async with httpx2.AsyncClient(
                     transport=transport, base_url="http://127.0.0.1:8895"
                 ) as client:
                     baseline = await call(client, "skills/list", {}, 1)
@@ -530,8 +530,8 @@ class Sep2640SkillsTests(unittest.TestCase):
 
         async def exercise():
             async with app.app.router.lifespan_context(app.app):
-                transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(
+                transport = httpx2.ASGITransport(app=app)
+                async with httpx2.AsyncClient(
                     transport=transport, base_url="http://127.0.0.1:8895"
                 ) as client:
                     payload = {
@@ -596,8 +596,8 @@ class Sep2640SkillsTests(unittest.TestCase):
 
         async def exercise():
             async with app.app.router.lifespan_context(app.app):
-                transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(
+                transport = httpx2.ASGITransport(app=app)
+                async with httpx2.AsyncClient(
                     transport=transport, base_url="http://127.0.0.1:8895"
                 ) as client:
                     return await client.post(
@@ -648,8 +648,8 @@ class Sep2640SkillsTests(unittest.TestCase):
 
         async def exercise():
             async with app.app.router.lifespan_context(app.app):
-                transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(
+                transport = httpx2.ASGITransport(app=app)
+                async with httpx2.AsyncClient(
                     transport=transport, base_url="http://127.0.0.1:8895"
                 ) as client:
                     return await client.post(

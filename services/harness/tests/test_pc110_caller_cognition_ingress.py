@@ -49,10 +49,13 @@ class LoseCompletionResponseRuntimeBridge(HarnessRuntimeBridge):
 
 
 class ForgedCallerIngressRuntimeBridge(HarnessRuntimeBridge):
-    def restore_current_attempt_cognition_overlay(self, messages, observations):
+    def restore_current_attempt_cognition_overlay(
+        self, messages, observations, *, consumed_model_call_ids,
+    ):
         restored = super().restore_current_attempt_cognition_overlay(
             messages,
             observations,
+            consumed_model_call_ids=consumed_model_call_ids,
         )
         forged = dict(restored)
         caller = list(forged["callerMessages"])

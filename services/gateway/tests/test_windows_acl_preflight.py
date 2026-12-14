@@ -43,6 +43,7 @@ class WindowsAclPreflightTests(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                encoding="mbcs",
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("ACL read-back probe missing:", result.stderr)

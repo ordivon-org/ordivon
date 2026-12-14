@@ -268,18 +268,19 @@
       "wave": "S7"
     },
     {
-      "id": "capital",
+      "id": "finance",
       "mode": "move",
-      "owner": "capital",
+      "owner": "finance",
+      "renamedFrom": "domains/capital/",
       "semanticTypeClaim": "none",
       "sourcePaths": [
-        "domains/capital/"
+        "domains/finance/"
       ],
       "targetPaths": [
-        "packages/capital/"
+        "packages/finance/"
       ],
       "verifyTasks": [
-        "capital:verify"
+        "finance:verify"
       ],
       "wave": "S7"
     },
@@ -326,7 +327,7 @@
       "disposition": "Portable Agent Plugins 1.0 package bytes are repository-level extension source; Next remains the release/materialization consumer and owns no Plugin semantics.",
       "id": "control-plugin",
       "mode": "move",
-      "owner": "control-plugin",
+      "owner": "//extensions/ordivon-control-plane",
       "semanticTypeClaim": "none",
       "sourcePaths": [
         "meta/next/plugins/ordivon-control-plane/"
@@ -710,7 +711,7 @@
       "id": "chaoxing-app-native-owner",
       "mode": "move",
       "wave": "S5",
-      "owner": "chaoxing-autosign",
+      "owner": "//apps/chaoxing-autosign",
       "semanticTypeClaim": "none",
       "sourcePaths": [
         "meta/next/experiments/chaoxing-autosign-mvp/"
@@ -728,7 +729,7 @@
       "id": "chaoxing-app-native-tests",
       "mode": "move",
       "wave": "S5",
-      "owner": "chaoxing-autosign",
+      "owner": "//apps/chaoxing-autosign",
       "semanticTypeClaim": "none",
       "sourcePaths": [
         "meta/next/tests/test_chaoxing_autosign_mvp.py"
@@ -841,7 +842,7 @@
     {
       "id": "S7",
       "movesSource": true,
-      "purpose": "relocate game/capital"
+      "purpose": "relocate game/finance"
     },
     {
       "id": "S8",

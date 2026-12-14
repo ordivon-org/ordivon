@@ -1,7 +1,19 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
-  "enabledManagers": ["pep621", "mise"],
+  "enabledManagers": ["pep621", "mise", "gomod"],
+  "pep621": {
+    "includePaths": [
+      "catalogs/authorities/pyproject.toml",
+      "domains/finance/pyproject.toml",
+      "packages/composition/pyproject.toml",
+      "platform/workstation/pyproject.toml",
+      "services/gateway/pyproject.toml",
+      "services/harness/pyproject.toml",
+      "studies/experimental-episodes/episode-store/pyproject.toml"
+    ]
+  },
+  "gomod": {"includePaths": ["platform/network/providers/surfshark/go.mod"]},
   "lockFileMaintenance": {
     "enabled": true
   },

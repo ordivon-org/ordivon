@@ -9,7 +9,7 @@ import re
 import subprocess
 import tomllib
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import affected_owners
@@ -24,18 +24,35 @@ DEPENDENCY_PATH = Path(__file__).with_name("dependency_contracts.toml")
 ROOT_TASKS_PATH = Path(__file__).resolve().parents[2] / "mise.toml"
 
 
-# Finite readset for this Owner's positive readiness witness, not a repository-wide gate.
+_TLA_TOOL_INPUTS = ("services/runtime/formal/toolchain.lock.json", "services/runtime/scripts/tla-formal")
+
+
+# gatewayOwnerObservationFormal drives the whole gateway:formal:verify suite.
+# Keep its inputs independent of worktree existence: a deleted model or
+# counterexample must select the same checker as a modification.
 _GATEWAY_OBSERVATION_INPUTS = {
-    *("services/gateway/formal/GatewayOwnerObservationR1" + ext for ext in
-      (".tla", ".cfg", ".unsafe.cfg", ".reachability.cfg")),
+    *(f"services/gateway/formal/Gateway{model}R1{ext}"
+      for model in ("Routing", "OwnerObservation", "CapabilityAuthz",
+                    "HostCutover", "AgentWorkspaceBinding")
+      for ext in (".tla", ".cfg", ".unsafe.cfg", ".reachability.cfg")),
+    "services/gateway/formal/GatewayCapabilityAuthzR1.unsafe-obligation.cfg",
+    "services/gateway/formal/GatewayHostCutoverR1.bearer-unsafe.cfg",
     "services/gateway/formal/check_owner_status_contract.py",
     "services/gateway/src/ordivon_gateway/logic/capability_projection.py",
     "services/gateway/src/ordivon_gateway/logic/runtime_status.py",
     "services/gateway/src/ordivon_gateway/capabilities/discovery.py",
     "services/gateway/src/ordivon_gateway/capabilities/owner_observation.py",
-    "services/runtime/formal/toolchain.lock.json", "services/runtime/scripts/tla-formal",
+    *_TLA_TOOL_INPUTS,
     "mise.toml", ".github/workflows/ci.yml", "tools/repo/convergence_plan.py",
 }
+
+
+def gateway_observation_project(
+    projects: Iterable[affected_owners.Owner], paths: Iterable[str]
+) -> affected_owners.Owner | None:
+    if _GATEWAY_OBSERVATION_INPUTS.isdisjoint(map(affected_owners._normalize, paths)):
+        return None
+    return next((project for project in projects if project.root == "services/gateway/"), None)
 
 
 def _git(*args: str) -> str:
@@ -43,16 +60,7 @@ def _git(*args: str) -> str:
         # Pin SourceCut/tree identity to Git objects, not locally configured
         # replacement refs which could spoof a selected task's provenance.
         ["git", "--no-replace-objects", *args],
-        # Preserve the same graft-free immutable Git SourceCut used by the
-        # native affected-owner delta selector.
-        # SourceCut identity must come from the cwd repository. Inherited
-        # GIT_DIR/GIT_OBJECT_DIRECTORY/GIT_CONFIG_* can point to a foreign
-        # object database even when replacing refs and grafts are disabled.
-        env={
-            **{key: value for key, value in os.environ.items()
-               if not key.startswith("GIT_")},
-            "GIT_GRAFT_FILE": os.devnull,
-        },
+        env=affected_owners._source_git_env(),
         check=True,
         text=True,
         capture_output=True,
@@ -64,14 +72,33 @@ def _digest(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _authority_verifier_uses_composition(source: Path) -> bool:
+    """Verify the source-only uv dependency without scanning Python providers."""
+    try:
+        manifest = tomllib.loads(source.read_text(encoding="utf-8"))
+        dependencies = manifest["project"]["dependencies"]
+        uv = manifest["tool"]["uv"]
+        return (
+            isinstance(dependencies, list) and "ordivon-composition" in dependencies
+            and uv["package"] is False
+            and uv["sources"]["ordivon-composition"] == {"path": "../../packages/composition"}
+        )
+    except (KeyError, TypeError, tomllib.TOMLDecodeError):
+        return False
+
+
 def load_dependency_graph(
-    owners: tuple[affected_owners.Owner, ...] = affected_owners.OWNERS,
+    owners: tuple[affected_owners.Owner, ...] | None = None,
     path: Path = DEPENDENCY_PATH,
     *, test_only_consumers: list[tuple[str, str, str, str]] | None = None,
     migration_consumers: list[tuple[str, str, str, str]] | None = None,
 ) -> dict[str, set[str]]:
-    names = {owner.name for owner in owners}
-    graph = {name: set() for name in names}
+    # A standalone graph uses the selector's own projects. A range or scoped
+    # call supplies the subject explicitly, including a possibly empty tuple.
+    if owners is None:
+        owners = affected_owners.verification_projects()
+    roots = {owner.name: owner.root for owner in owners}
+    graph = {name: set() for name in roots}
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     if data.get("schema_version") != 1:
         raise ValueError("dependency contract schema_version must be 1")
@@ -86,10 +113,11 @@ def load_dependency_graph(
             raise ValueError(f"dependency seam {index} must be a table")
         left = seam.get("from_owner")
         right = seam.get("to_owner")
-        if left not in names or right not in names:
+        if left not in roots or right not in roots:
             raise ValueError(f"dependency seam {index} references unknown owner: {left!r}->{right!r}")
         if left == right:
             raise ValueError(f"dependency seam {index} must cross owner boundaries")
+        consumer_root, provider_root = roots[left], roots[right]
         # A pinned upstream verifier is a Tool dependency, not a live
         # Runtime/Composition consumer edge. Admit only its exact declared
         # public toolchain source; other kinds retain conservative closure.
@@ -99,20 +127,22 @@ def load_dependency_graph(
             # wildcard (which could erase an actual Runtime dependency).
             approved_tool_consumers = {
                 (
-                    "composition", "runtime", "packages/composition/mise.toml",
+                    "packages/composition/", "services/runtime/", "packages/composition/mise.toml",
                     "../../services/runtime", "services/runtime/formal/README.md",
                 ),
                 (
-                    "harness", "runtime", "services/harness/mise.toml",
+                    "services/harness/", "services/runtime/", "services/harness/mise.toml",
                     "../../services/runtime", "services/runtime/formal/README.md",
                 ),
             }
             declared = (
-                left, right, seam.get("source_glob"),
+                consumer_root, provider_root, seam.get("source_glob"),
                 seam.get("allowed_fragment"), seam.get("contract_ref"),
             )
             if declared not in approved_tool_consumers:
                 raise ValueError("unapproved upstream toolchain-only seam")
+            if test_only_consumers is not None:
+                test_only_consumers.extend((left, right, tool, "PATH") for tool in _TLA_TOOL_INPUTS)
             continue
         if seam.get("kind") == "RESEARCH_SOURCE_PROJECTION":
             # A pinned source-corpus citation is not an executable or runtime
@@ -120,15 +150,12 @@ def load_dependency_graph(
             # to downgrade a live Owner dependency to read-only. Existing
             # READ_ONLY_OWNER_PROJECTION runtime consumers retain their graph
             # edge and mandatory verification closure.
-            reference_root = next(
-                owner.root for owner in owners if owner.name == right
-            )
             if (
-                left != "capability-catalog"
+                consumer_root != "catalogs/capabilities/"
                 or seam.get("source_glob") != "catalogs/capabilities/ele/studies.py"
                 or seam.get("contract_ref") != "catalogs/capabilities/ele/README.md"
                 or not isinstance(seam.get("allowed_fragment"), str)
-                or not seam["allowed_fragment"].startswith(reference_root)
+                or not seam["allowed_fragment"].startswith(provider_root)
             ):
                 raise ValueError("unapproved source-only research projection seam")
             continue
@@ -139,7 +166,7 @@ def load_dependency_graph(
         # source+module+contract witness rather than an Owner-pair wildcard.
         if (
             seam.get("kind") == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
-            and (left, right) == ("gateway", "harness")
+            and (consumer_root, provider_root) == ("services/gateway/", "services/harness/")
         ):
             source = "services/gateway/tests/test_pg_real_runtime_owner.py"
             contract = (
@@ -177,7 +204,7 @@ def load_dependency_graph(
         # production Runtime-Harness owner-component dependency.
         if (
             seam.get("kind") == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
-            and (left, right) == ("runtime", "harness")
+            and (consumer_root, provider_root) == ("services/runtime/", "services/harness/")
         ):
             # The original Harness issuer is a *physical test behavior*,
             # not a permanent file address. Its bounded Rust owner source
@@ -233,9 +260,9 @@ def load_dependency_graph(
             contract = "services/runtime/docs/operations.md"
             repo = Path(__file__).resolve().parents[2]
             if (
-                (left, right, seam.get("source_glob"), seam.get("allowed_fragment"),
+                (consumer_root, provider_root, seam.get("source_glob"), seam.get("allowed_fragment"),
                  seam.get("contract_ref")) !=
-                ("workstation", "runtime", source, migration, contract)
+                ("platform/workstation/", "services/runtime/", source, migration, contract)
                 or not all(
                     (repo / path).is_file() and not (repo / path).is_symlink()
                     for path in (source, migration, contract)
@@ -251,12 +278,6 @@ def load_dependency_graph(
             # contract without establishing a bidirectional business edge.
             # Derive the finite consumer/provider roots from the existing
             # mechanical Owner manifest, not one hard-coded test filename.
-            consumer_root = next(
-                owner.root for owner in owners if owner.name == left
-            )
-            provider_root = next(
-                owner.root for owner in owners if owner.name == right
-            )
             source = seam.get("source_glob")
             fragment = seam.get("allowed_fragment")
             contract = seam.get("contract_ref")
@@ -294,7 +315,22 @@ def load_dependency_graph(
                 target = repo / path
                 return target.exists() and not target.is_symlink()
 
-            if not (
+            # This checker installs one local package. Its TOML
+            # source denotes the whole physical root, never a sibling prefix.
+            if source == "catalogs/authorities/pyproject.toml":
+                if not (
+                    consumer_root == "catalogs/authorities/"
+                    and provider_root == "packages/composition/"
+                    and fragment == provider_root.rstrip("/")
+                    and contract == "catalogs/authorities/scripts/check_authority_catalog_r1.py"
+                    and seam.get("selection_scope") == "PATH"
+                    and exact_regular_file(source) and exact_regular_file(contract)
+                    and scoped_provider_fragment(fragment)
+                    and _authority_verifier_uses_composition(repo / source)
+                ):
+                    raise ValueError("unapproved test-only source contract")
+                fragment = provider_root
+            elif not (
                 exact_regular_file(source)
                 and source.startswith(consumer_root)
                 and "tests" in source[len(consumer_root):].split("/")
@@ -343,6 +379,100 @@ def _is_cross_cutting(paths: Iterable[str]) -> bool:
     )
 
 
+def _mise_tasks(directory: Path, *args: str) -> object:
+    try:
+        native = subprocess.run(
+            ["mise", "--cd", str(directory), "tasks", *args, "--json"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError("selected queue tasks require native mise task validation") from exc
+    if native.returncode != 0:
+        raise ValueError("selected queue tasks fail native mise task validation")
+    try:
+        return json.loads(native.stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError("selected queue tasks require structured native mise validation") from exc
+
+
+def _project_ci_lookup(name: str, rows: list[dict]) -> str | None:
+    """Match the selector's local TOML marker against the native namespace."""
+    project, _, role = name.rpartition(":")
+    alias = affected_owners.CI_ALIAS
+    lookup = f"{project}:{alias}"
+    targets = []
+    for row in rows:
+        task = row.get("name")
+        if not isinstance(task, str) or not task.startswith(project + ":"):
+            continue
+        aliases = row.get("aliases")
+        # Native validate permits a real task to shadow an alias. An alias
+        # declared inside a script is also outside the Git TOML contract.
+        if (task == lookup or not isinstance(aliases, list)
+                or not all(isinstance(a, str) for a in aliases)
+                or (alias in aliases and row.get("file") is not None)):
+            raise ValueError(f"native project alias conflict: {lookup}")
+        targets.extend(task for a in aliases if a == alias)
+    marked = role in ("queue", "ci")
+    if targets != ([name] if marked else []):
+        raise ValueError(f"native project alias binding mismatch: {lookup}")
+    return lookup if marked else None
+
+
+def _validate_task_bindings(
+    tasks: list[str], projects: dict[str, affected_owners.Owner],
+) -> Callable[[], None] | None:
+    repo = ROOT_TASKS_PATH.parent
+    recheck = None
+    if projects:
+        from ci_mise_source_witness import check_project_source, project_script, qualify
+
+        recheck = qualify(repo)
+    rows = _mise_tasks(repo, "ls", "--all", "--hidden")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("invalid native mise task validation inventory")
+    selected = []
+    for name in tasks:
+        project = projects.get(name)
+        directory = repo / project.root if project else None
+        # Mise reports a lexical dir even for missing or redirected trees.
+        if directory is not None and (not directory.is_dir() or directory.resolve() != directory):
+            raise ValueError(f"native project working directory mismatch: {name}")
+        source = repo / (project.queue_source if project else "mise.toml")
+        child = name.startswith("//")
+        keys = (name,) if child else (name, "//:" + name)
+        matches = [row for row in rows if row.get("name") in keys]
+        file = None
+        if project and child:
+            check_project_source(source, directory, name.rpartition(":")[2])
+            if project_script(source):
+                file = str(source)
+        if (len(matches) != 1 or matches[0].get("global") is not False
+                or matches[0].get("source") != str(source)
+                or matches[0].get("config_sources") != [str(source)]
+                or matches[0].get("file") != file
+                or (directory and matches[0].get("dir") != str(directory))):
+            if child:
+                raise ValueError(f"native project task binding mismatch: {name}")
+            raise ValueError(f"selected queue task has no root mise runner: {name}")
+        row = matches[0]
+        if file is not None:
+            if row.get("run") != []:
+                raise ValueError(f"native project file task binding mismatch: {name}")
+        elif not row.get("run") and not row.get("depends"):
+            raise ValueError(f"native mise task validation found no local execution: {name}")
+        if project:
+            selected.append((row["name"], row))
+            if child and (lookup := _project_ci_lookup(name, rows)):
+                selected.append((lookup, row))
+    fields = ("name", "aliases", "source", "config_sources", "dir", "file", "run", "depends")
+    for lookup, row in selected:
+        info = _mise_tasks(repo, "info", lookup)
+        if not isinstance(info, dict) or any(k not in info or info[k] != row.get(k) for k in fields):
+            raise ValueError(f"native project task info mismatch: {lookup}")
+    return recheck
+
+
 def validate_queue_task_selection(
     selected_owners: list[str],
     requested_tasks: list[str],
@@ -353,9 +483,9 @@ def validate_queue_task_selection(
     The only source-only verification task is the existing formal:verify. It
     is never a fake Owner or a substitute for another Owner's queue gate.
     """
-    canonical = {
-        owner.name: owner.queue_task for owner in affected_owners.OWNERS
-    }
+    repo = ROOT_TASKS_PATH.parent
+    projects = affected_owners.verification_projects(repo)
+    canonical = {owner.name: owner.queue_task for owner in projects}
     # The queue consumes the already projected source impact, not merely the
     # producer's asserted Owner list. Otherwise a consistently empty/partial
     # (verificationOwners, queueVerifyTasks) pair would pass and silently
@@ -365,7 +495,10 @@ def validate_queue_task_selection(
     # dependency/consumer closure. It DOES NOT prove changedPaths matches Git
     # bytes, installed effects, complete dynamic consumers or formal proof.
     if changed_paths:
-        impact = build_plan(changed_files=changed_paths)
+        impact = build_plan(
+            changed_files=changed_paths, owners=projects,
+            source=(repo, "HEAD") if (repo / ".git").exists() else None,
+        )
         if selected_owners != impact["verificationOwners"]:
             raise ValueError(
                 "queue source impact must include the exact canonical "
@@ -392,47 +525,16 @@ def validate_queue_task_selection(
             "the scoped Formal-source verification task"
         )
 
-    # The queue invokes these exact task names through mise run.
-    # Name/Owner agreement alone is not a runnable contract: the root task
-    # can be removed or renamed independently of the source selector.
-    # Validate the current native manifest, without interpreting task
-    # shell text as mathematical behavior or running effects.
-    if requested_tasks:
-        try:
-            declared = tomllib.loads(ROOT_TASKS_PATH.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
-            raise ValueError("selected queue tasks require readable root mise.toml") from exc
-        root_tasks = declared.get("tasks")
-        if not isinstance(root_tasks, dict):
-            raise ValueError("selected queue tasks require a root mise task table")
-        for name in requested_tasks:
-            task = root_tasks.get(name)
-            if isinstance(task, str):
-                callable_task = bool(task.strip())
-            elif isinstance(task, dict):
-                callable_task = bool(task.get("run") or task.get("depends"))
-            else:
-                callable_task = False
-            if not callable_task:
-                raise ValueError(f"selected queue task has no root mise runner: {name}")
-        # Delegate task-language semantics to Mise. Its empty-script warning
-        # can have exit code 0, yet a selected CI verification task is then
-        # not runnable. Consume native structured diagnostics, not a second
-        # hand-written TOML task parser. No task execution is inferred here.
-        try:
-            native = subprocess.run(
-                ["mise", "--cd", str(ROOT_TASKS_PATH.parent),
-                 "tasks", "validate", "--json"],
-                capture_output=True, text=True, timeout=30, check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ValueError("selected queue tasks require native mise task validation") from exc
-        if native.returncode != 0:
-            raise ValueError("selected queue tasks fail native mise task validation")
-        try:
-            diagnostic = json.loads(native.stdout)
-        except json.JSONDecodeError as exc:
-            raise ValueError("selected queue tasks require structured native mise validation") from exc
+    if not requested_tasks:
+        return
+    repo = ROOT_TASKS_PATH.parent
+    selected = {p.queue_task: p for p in projects if p.name in selected_owners}
+    recheck = _validate_task_bindings(requested_tasks, selected)
+    direct = [repo / p.root for name, p in selected.items() if name.startswith("//")]
+
+    # Native validation in the root alone never enters monorepo children.
+    def validate(directory: Path) -> None:
+        diagnostic = _mise_tasks(directory, "validate")
         if not isinstance(diagnostic, dict) or not isinstance(diagnostic.get("issues"), list):
             raise ValueError("selected queue tasks require structured native mise validation")
         # A selected task may execute tasks named only in depends,
@@ -446,7 +548,20 @@ def validate_queue_task_selection(
             if not isinstance(issue, dict) or not isinstance(issue.get("task"), str) or not isinstance(issue.get("category"), str):
                 raise ValueError("selected queue tasks have malformed native mise diagnostics")
             if issue["category"] == "empty-script":
-                raise ValueError("root mise task has native mise empty-script warning")
+                raise ValueError(f"{directory}: native mise empty-script warning")
+
+    validate(repo)
+    if len(direct) <= 1:
+        for directory in direct:
+            validate(directory)
+    else:
+        # Keep errors in selection order while independent Mise processes run.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for _ in pool.map(validate, direct):
+                pass
+    if recheck is not None:
+        recheck()
 
 
 def build_plan(
@@ -454,20 +569,27 @@ def build_plan(
     base: str | None = None,
     head: str | None = None,
     changed_files: Iterable[str] = (),
-    owners: tuple[affected_owners.Owner, ...] = affected_owners.OWNERS,
+    owners: tuple[affected_owners.Owner, ...] | None = None,
     dependency_path: Path = DEPENDENCY_PATH,
+    source: tuple[Path, str] | None = None,
 ) -> dict[str, object]:
-    explicit_paths = tuple(path for path in changed_files if path.strip())
+    explicit_paths = tuple(path for path in changed_files if path)
     if explicit_paths:
         paths = explicit_paths
         base_revision = None
         head_revision = None
         head_tree = None
+        # A consumer may know the exact tree for a caller-supplied subset.
+        # It is still not a complete base/head Git range.
+        repo, revision = source or (affected_owners.SOURCE_REPO_ROOT, None)
     else:
+        if source is not None:
+            raise ValueError("source is only valid with explicit changed files")
         if not base or not head:
             raise ValueError("base and head are required when changed_files is empty")
         base_revision = _git("rev-parse", f"{base}^{{commit}}")
         head_revision = _git("rev-parse", f"{head}^{{commit}}")
+        revision = head_revision
         head_tree = _git("rev-parse", f"{head_revision}^{{tree}}")
         # Bind this consumer's actual Git-selected repository to the same
         # immutable object namespace as its own _git SourceCut reads.
@@ -475,12 +597,12 @@ def build_plan(
         paths = affected_owners.changed_paths(
             base_revision, head_revision, source_repo_root=repo
         )
-
-    affected_owners.require_registered_execution_paths(paths, owners=owners)
+    owners, direct = affected_owners.select_changes(
+        paths, repo=repo, revision=revision, owners=owners,
+    )
     # Preserve original changedPaths for provenance, but use the same
     # canonical representation for every selection rule.
     normalized_paths = tuple(affected_owners._normalize(path) for path in paths)
-    direct = affected_owners.owners_for_paths(normalized_paths, owners=owners)
     direct_names = tuple(owner.name for owner in direct)
     cross_cutting = _is_cross_cutting(normalized_paths)
     test_only_consumers: list[tuple[str, str, str, str]] = []
@@ -538,11 +660,11 @@ def build_plan(
         queue_class = "REPOSITORY_ONLY"
 
     by_name = {owner.name: owner for owner in owners}
-    gateway_witness = "gateway" in by_name and not _GATEWAY_OBSERVATION_INPUTS.isdisjoint(normalized_paths)
-    if gateway_witness and "gateway" not in verification_names:
+    gateway = gateway_observation_project(owners, paths)
+    if gateway is not None and gateway.name not in verification_names:
         # A change to the shared TLC runner/pin selects its real Gateway consumer,
         # not a new business dependency between the entire Runtime and Gateway.
-        verification_names = tuple(sorted((*verification_names, "gateway")))
+        verification_names = tuple(sorted((*verification_names, gateway.name)))
 
     # Formal proofs live in the existing repository Tool source region, not an
     # invented domain Owner. A changed proof/checker source must still route to
@@ -580,7 +702,7 @@ def build_plan(
         "directOwners": list(direct_names),
         "verificationOwners": list(verification_names),
         "taskLocalTestConsumers": list(supplemental),
-        "gatewayOwnerObservationFormal": gateway_witness,
+        "gatewayOwnerObservationFormal": gateway is not None,
         "verifyTasks": list(verify_tasks),
         "queueVerifyTasks": list(queue_verify_tasks),
         "scopeIds": list(scope_ids),
@@ -591,6 +713,59 @@ def build_plan(
         "dependencyContractDigest": _digest(dependency_path),
         "declaredInteractionEdges": [list(edge) for edge in declared_edges],
     }
+
+
+def _native_readbacks(
+    repo: Path, indexed: dict, selected: list[str],
+    projects: tuple[affected_owners.Owner, ...],
+) -> dict[str, list[dict]]:
+    """Selected Owner declarations only. No Mise execution or receipt qualification."""
+    from functools import partial
+    from ci_mise_source_witness import PROJECT_MANIFESTS, load_git_blobs
+    from selector_source_contract import _native
+
+    routes: dict[str, list[dict]] = {name: [] for name in selected}
+    ids: dict[tuple[affected_owners.Owner, str], bytes] = {}
+    for owner in projects:
+        if owner.name not in routes:
+            continue
+        for filename in PROJECT_MANIFESTS:
+            path = owner.root + filename
+            if path not in indexed:
+                continue
+            identity = re.fullmatch(r"100(?:644|755):blob:([0-9a-f]{40}|[0-9a-f]{64})", indexed[path]["sourceIdentity"])
+            if not identity:
+                raise ValueError("nonregular native readback manifest: " + path)
+            ids[owner, path] = identity[1].encode("ascii")
+
+    # Read immutable objects once. Live task discovery can resolve local
+    # overrides and template values absent from the requested Git source.
+    blobs: dict[bytes, bytes] = {}
+    load_git_blobs(partial(_native, repo), list(ids.values()), blobs)
+    for (owner, path), oid in ids.items():
+        source = blobs[oid]
+        manifest = repo / path
+        if manifest.resolve() != manifest or manifest.read_bytes() != source:
+            raise ValueError("native readback manifest differs from Git source: " + path)
+        for name, task in tomllib.loads(source.decode()).get("tasks", {}).items():
+            if not isinstance(task, dict) or not task.get("run"):
+                continue
+            argv = ["mise", "--cd", owner.root.rstrip("/"), "run", name]
+            if name == "readback":
+                # The producer owns its argument schema. Never guess from shell text.
+                routes[owner.name].append({
+                    "standing": "ARGUMENTS_REQUIRED", "argvPrefix": [*argv, "--"],
+                    "helpArgv": [*argv, "--", "--help"],
+                })
+            elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", name):
+                aliases = task.get("alias", [])
+                for alias in ([aliases] if isinstance(aliases, str) else aliases):
+                    match = re.fullmatch(r"readback-no-args:([a-z0-9][a-z0-9_.-]*)", alias)
+                    if match:
+                        routes[owner.name].append({
+                            "standing": "DECLARED_NOT_EXECUTED", "operation": match[1], "argv": argv,
+                        })
+    return routes
 
 
 def explain_source_impacts(
@@ -617,17 +792,24 @@ def explain_source_impacts(
     if declared_head is not None and source_cut != declared_head:
         raise ValueError("SourceCut mismatch with change plan headRevision")
     cut = source_tools.exact_commit(repo, source_cut)
-    qualify_selector_source(repo, cut, scope="projection")
+    verify_owners = plan.get("verificationOwners")
+    queue_tasks = plan.get("queueVerifyTasks")
+    if not isinstance(verify_owners, list) or not isinstance(queue_tasks, list):
+        raise ValueError("missing verification-owner/task contract")
+    projects = affected_owners.verification_projects(repo, cut)
+    from ci_mise_source_witness import PROJECT_MANIFESTS
+
+    manifests = tuple(sorted({
+        path for o in projects if o.name in verify_owners
+        for path in (o.task_source, o.queue_source, *(o.root + f for f in PROJECT_MANIFESTS))
+    }))
+    qualify_selector_source(repo, cut, scope="projection", manifests=manifests)
     changed = plan.get("changedPaths")
     if not isinstance(changed, list) or len(changed) > 32:
         raise ValueError("bounded source impact requires at most 32 changed paths")
     paths = [affected_owners._normalize(path) for path in changed]
     if len(paths) != len(set(paths)):
         raise ValueError("duplicate changed source path")
-    verify_owners = plan.get("verificationOwners")
-    queue_tasks = plan.get("queueVerifyTasks")
-    if not isinstance(verify_owners, list) or not isinstance(queue_tasks, list):
-        raise ValueError("missing verification-owner/task contract")
     validate_queue_task_selection(verify_owners, queue_tasks, paths)
     # Queue allowlisting alone proves each *provided* task is legitimate,
     # not that every affected consumer was selected. Recompute the complete
@@ -636,8 +818,8 @@ def explain_source_impacts(
     # to omit producer/policy readset qualification. Reuse the same canonical
     # plan at the identical immutable cut instead of rejecting empty input.
     canonical = (
-        build_plan(changed_files=paths) if paths
-        else build_plan(base=source_cut, head=source_cut)
+        build_plan(changed_files=paths, owners=projects, source=(repo, cut)) if paths
+        else build_plan(base=source_cut, head=source_cut, owners=projects)
     )
     for name in (
         "queueClass", "directOwners", "verificationOwners", "verifyTasks",
@@ -647,22 +829,33 @@ def explain_source_impacts(
     ):
         if plan.get(name) != canonical[name]:
             raise ValueError("noncanonical source impact: changed-path verification selection")
+    # A false/missing flag (or integer 1 equal to True) can silently drop the
+    # additional Gateway checker while every ordinary queue task still agrees.
+    if plan.get("gatewayOwnerObservationFormal") is not canonical["gatewayOwnerObservationFormal"]:
+        raise ValueError("noncanonical Gateway checker selection")
     inventory = source_tools.classification(repo, cut)
     problems = source_tools.derived_problem_legos(inventory, repo=repo)
-    imports = source_tools.static_python_import_frontier(repo, cut)
-    relations = source_tools.source_problem_relation_projection(problems, imports)
     indexed = {row["path"]: row for row in inventory["sourcePaths"]}
+    # Only a Python path in this exact tree can be an AST provider. An
+    # empty intersection says nothing about other consumers or queue tasks.
+    providers = {path for path in paths
+                 if path in indexed and source_tools.is_python_source(indexed[path])}
     by_provider: dict[str, list[dict[str, object]]] = {}
-    for edge in relations["staticPythonImportCandidates"]:
-        by_provider.setdefault(edge["providerPath"], []).append({
-            "relation": edge["relation"],
-            "consumerPath": edge["consumerPath"],
-            "consumerCellRef": edge["consumerCellRef"],
-            "consumerProblemRef": edge["consumerProblemRef"],
-            "line": edge["line"],
-            "syntax": edge["syntax"],
-            "runtimeCallStanding": "UNKNOWN",
-        })
+    if providers:
+        imports = source_tools.static_python_import_frontier(repo, cut)
+        relations = source_tools.source_problem_relation_projection(problems, imports)
+        for edge in relations["staticPythonImportCandidates"]:
+            if edge["providerPath"] not in providers:
+                continue
+            by_provider.setdefault(edge["providerPath"], []).append({
+                "relation": edge["relation"],
+                "consumerPath": edge["consumerPath"],
+                "consumerCellRef": edge["consumerCellRef"],
+                "consumerProblemRef": edge["consumerProblemRef"],
+                "line": edge["line"],
+                "syntax": edge["syntax"],
+                "runtimeCallStanding": "UNKNOWN",
+            })
     issue_by_cell = {
         row["sourceCellRef"]: row["problemRef"]
         for row in problems["problemLegos"]
@@ -691,7 +884,8 @@ def explain_source_impacts(
             "installedStanding": "UNKNOWN",
             "formalRefinementStanding": "UNKNOWN",
         })
-    qualify_selector_source(repo, cut, scope="projection")
+    readbacks = _native_readbacks(repo, indexed, verify_owners, projects)
+    qualify_selector_source(repo, cut, scope="projection", manifests=manifests)
     return {
         "schemaVersion": 1,
         "kind": "ordivon.self-bootstrap-source-impact-explanation",
@@ -702,6 +896,8 @@ def explain_source_impacts(
         "directOwners": plan["directOwners"],
         "verificationOwners": verify_owners,
         "queueVerifyTasks": queue_tasks,
+        "nativeReadbacks": readbacks,
+        "gatewayOwnerObservationFormal": canonical["gatewayOwnerObservationFormal"],
         # R2.1 nonvacuity: an empty scoped task set is not a required
         # unexecuted task. It still cannot certify globally absent consumers.
         "verificationStanding": (

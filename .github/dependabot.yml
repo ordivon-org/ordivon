@@ -20,8 +20,26 @@ updates:
         patterns: ["*"]
         group-by: dependency-name
 
-  # Renovate PEP 621 owns Python manifests and uv.lock together.
-  # Avoid issuing duplicate update PRs for the same Python consumer.
+  - package-ecosystem: uv
+    directories:
+      - "/capabilities/artifact"
+      - "/capabilities/artifact/artifact-delivery/python-uv"
+      - "/capabilities/media"
+      - "/catalogs/capabilities"
+      - "/extensions/chatgpt-skills-mcp"
+      - "/packages/data"
+      - "/platform/network"
+      - "/platform/security"
+      - "/platform/security/services/gateway-authzen"
+      - "/services/host"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 0
+    open-pull-requests-limit: 4
+    groups:
+      same-dependency:
+        group-by: dependency-name
 
   - package-ecosystem: npm
     directories:
@@ -30,7 +48,7 @@ updates:
       - "/apps/web/experiments/solid-grants-r3"
       - "/capabilities/artifact/artifact-delivery/node"
       - "/capabilities/media"
-      - "/domains/capital/tools/okx_official_cli"
+      - "/domains/finance/tools/okx_official_cli"
       - "/domains/game"
       - "/platform/security/contracts/agent-request-verifier-v1"
       - "/platform/security/labs/agent-admission-rs"
@@ -45,8 +63,10 @@ updates:
 
   - package-ecosystem: cargo
     directories:
+      - "/capabilities/media/native-parquet"
       - "/services/harness"
       - "/services/runtime"
+      - "/domains/game"
     schedule:
       interval: weekly
     groups:

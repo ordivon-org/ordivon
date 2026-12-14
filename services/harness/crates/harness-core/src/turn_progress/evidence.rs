@@ -29,6 +29,8 @@ pub struct SearchUnit<'a> {
 pub struct Observation<'a> {
     pub tool_name: &'a str,
     pub status: &'a str,
+    /// Authenticated projection: conclusive failed commands do not prove action progress.
+    pub counts_activity: bool,
     pub evidence_signature: &'a str,
     /// Some implies an actual matching search Tool call. Search evidence
     /// identities (including exit outcome) come from the canonical projection.
@@ -68,7 +70,7 @@ pub fn advance_evidence(
     let activity = classify_observed_names(
         observations
             .iter()
-            .filter(|observation| observation.status == "observed")
+            .filter(|observation| observation.status == "observed" && observation.counts_activity)
             .map(|observation| observation.tool_name),
         observation_only_names,
     );
@@ -130,6 +132,7 @@ mod tests {
         Observation {
             tool_name: tool,
             status: "observed",
+            counts_activity: true,
             evidence_signature: signature,
             search_units: None,
         }

@@ -38,14 +38,38 @@ async def verify_northbound(
     verify_ordinary_adapter: Callable[..., Awaitable[None]],
 ) -> None:
     async with Client(build_server(gateway), raise_exceptions=True) as agent:
-        tool_names = {tool.name for tool in (await agent.list_tools()).tools}
-        assert {
-            "execution.submit",
-            "execution.resolve",
-            "execution.get",
-            "execution.cancel",
-            "artifact.read",
-        } <= tool_names
+        # Supply only the live connection and the original receipt. A candidate
+        # has to satisfy the evidence goal before its real Owner is contacted.
+        known = {
+            "operationRef": receipt.operation_ref,
+            "requestId": request_id,
+            "capability": receipt.capability,
+        }
+        reply = await agent.call_tool(
+            "capability.inquire",
+            {
+                "capability": receipt.capability,
+                "readQuery": {
+                    "visibleActions": [t.name for t in reversed((await agent.list_tools()).tools)],
+                    "effectBudget": ["read"],
+                    "arguments": known,
+                    "predicate": "owner.job_snapshot_observed",
+                },
+            },
+        )
+        selection = reply.structured_content["readSelection"]
+        assert selection["scope"] == "verified_http_arguments_only"
+        assert selection["standing"] == "unique"
+        (action,) = selection["matches"]
+        snapshot = await agent.call_tool(action, known)
+        assert not snapshot.is_error
+        inspected = snapshot.structured_content
+        assert inspected["operation_ref"] == receipt.operation_ref
+        assert inspected["owner_id"] == receipt.owner_id
+        assert inspected["native_id"] == receipt.native_id
+        assert inspected["workspace_id"] == "ws-gateway-native"
+        assert inspected["semantic_completion_evaluated"] is False
+        assert inspected["attempts"] and "artifact_ids" not in inspected
         agent_request = request_id + "-agent"
         agent_output = "AGENT_VIA_GATEWAY_PG_" + agent_request
         # These are caller-declared reference bytes only. Native PG
@@ -87,6 +111,7 @@ async def verify_northbound(
         submitted = await agent.call_tool(
             "execution.submit",
             {
+                "includeRequestId": True,
                 "capability": "execution.linux",
                 "requestId": agent_request,
                 "workspaceId": "ws-gateway-native",
@@ -181,10 +206,46 @@ async def verify_northbound(
         )
         assert not found.is_error
         assert found.structured_content["operation_ref"] == north_ref
+        visible = [t.name for t in (await agent.list_tools()).tools]
+
+        async def bind(capability, evidence, predicate, **extra):
+            response = await agent.call_tool(
+                "capability.inquire",
+                {
+                    "capability": capability,
+                    "readQuery": {
+                        "visibleActions": visible,
+                        "effectBudget": ["read"],
+                        "predicate": predicate,
+                        "receipt": evidence,
+                        **extra,
+                    },
+                },
+            )
+            assert not response.is_error
+            return response.structured_content["readSelection"]
+
+        choice = await bind(north["capability"], north, "owner.job_snapshot_observed")
+        recovered = await bind(
+            found.structured_content["capability"],
+            found.structured_content,
+            "owner.job_snapshot_observed",
+        )
+        assert choice == recovered and choice["standing"] == "unique"
+        call = choice["proposal"]
+        observed = await agent.call_tool(call["name"], call["arguments"])
+        assert observed.structured_content["native_id"] == north["native_id"]
+        assert not observed.structured_content["semantic_completion_evaluated"]
         for _ in range(20):
             got = await agent.call_tool(
                 "execution.get",
-                {"operationRef": north_ref, "waitMs": 1500},
+                {
+                    "operationRef": north_ref,
+                    "capability": north["capability"],
+                    "requestId": agent_request,
+                    "includeRequestId": True,
+                    "waitMs": 1500,
+                },
             )
             assert not got.is_error, (
                 f"Owner job.observe refused current native Job: {got.structured_content}"
@@ -210,7 +271,21 @@ async def verify_northbound(
         assert native_results == "1", "terminal result must be committed as a PG Artifact"
         found_bytes = False
         terminal_result_seen = False
-        for artifact_id in got.structured_content["artifact_ids"]:
+        inventory = got.structured_content["artifact_ids"]
+        art = await bind("artifact.runtime", got.structured_content, "artifact.bytes_retrievable")
+        if len(inventory) > 1:
+            assert art["blocked"][0]["bindingIssue"] == "ambiguous" and not art.get("proposal")
+            art = await bind(
+                "artifact.runtime",
+                got.structured_content,
+                "artifact.bytes_retrievable",
+                artifactId=inventory[0],
+            )
+        first = art["proposal"]
+        assert first["arguments"]["artifactId"] == inventory[0]
+        bound_chunk = await agent.call_tool(first["name"], first["arguments"])
+        assert bound_chunk.structured_content["operation_ref"] == north_ref
+        for artifact_id in inventory:
             chunk = await agent.call_tool(
                 "artifact.read",
                 # A validated RunnerResult can exceed 1 KiB; a partial
@@ -218,6 +293,13 @@ async def verify_northbound(
                 {"operationRef": north_ref, "artifactId": artifact_id, "maxBytes": 65536},
             )
             assert not chunk.is_error
+            if artifact_id == inventory[0]:
+                assert (
+                    chunk.structured_content["digest"] == bound_chunk.structured_content["digest"]
+                )
+                assert bound_chunk.structured_content["content"].startswith(
+                    chunk.structured_content["content"]
+                )
             data = chunk.structured_content["content"]
             found_bytes |= agent_output in data
             try:

@@ -14,5 +14,6 @@ sha256sums=('b178e04388d031b583d9ee11fe81da856824c53276a77448ce12d92a8b8fac98')
 package() {
   install -Dm644 "$srcdir/source/services/runtime/packaging/systemd/ordivon-runtime-lifecycle.service" "$pkgdir/etc/systemd/system/ordivon-runtime-lifecycle.service"
   install -Dm644 "$srcdir/source/services/runtime/packaging/systemd/ordivon-runtime-lifecycle.timer" "$pkgdir/etc/systemd/system/ordivon-runtime-lifecycle.timer"
-  install -Dm644 "$srcdir/source/services/runtime/packaging/systemd/ordivon-workspace-retention.json" "$pkgdir/etc/ordivon/workspace-retention.json"
+  install -d -m700 "$pkgdir/etc/ordivon"
+  install -m600 "$srcdir/source/services/runtime/packaging/systemd/ordivon-workspace-retention.json" "$pkgdir/etc/ordivon/workspace-retention.json"
 }

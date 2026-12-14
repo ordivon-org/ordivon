@@ -5,21 +5,21 @@ description: >-
   or Paper Lab, plan contribution-only allocation, compare passive benchmarks,
   replay ETF simulations, examine price-vintage drift, or prepare a paper-only
   PostgreSQL close receipt. Reuse existing natural Owners, not brokerage effects.
-compatibility: Ordivon domains/capital; project mise/uv toolchain; native Runtime/Harness; no proprietary skill registry.
+compatibility: Ordivon domains/finance; project mise/uv toolchain; native Runtime/Harness; no proprietary skill registry.
 metadata:
   source-authority: Ordivon Finance Portfolio Markets and Accounting
 ---
 
 # Finance Investment & Paper Lab — Agent Skill
 
-This Skill is a **procedure and capability router**, not another portfolio engine, ledger, scheduler, provider client, or agent. Source remains `domains/capital`. For hypothesis freezing, holdout falsification and research candidate economics, switch to the already canonical `.agents/skills/finance-experiment-review/SKILL.md`; do not duplicate that workflow here. Human-facing operations are documented in `domains/capital/docs/FINANCE_HUMAN_GUIDE_R1.md`.
+This Skill is a **procedure and capability router**, not another portfolio engine, ledger, scheduler, provider client, or agent. Source remains `domains/finance`. For hypothesis freezing, holdout falsification and research candidate economics, switch to the already canonical `.agents/skills/finance-experiment-review/SKILL.md`; do not duplicate that workflow here. Human-facing operations are documented in `domains/finance/docs/FINANCE_HUMAN_GUIDE_R1.md`.
 
-Directory/LEGO consumer audit: domains/capital/docs/FINANCE_DIRECTORY_OWNER_AUDIT_R1.md. Resolve the current natural Owners from `domains/capital/config/capital_domain_taxonomy.json` and actual consumer paths before changing code or deleting historical files. Human and Agent routes are distinct. Use the active Skill source digest, not merely a GitHub Skill file, for deployed discoverability.
+Directory/LEGO consumer audit: domains/finance/docs/FINANCE_DIRECTORY_OWNER_AUDIT_R1.md. Resolve the current natural Owners from `domains/finance/config/capital_domain_taxonomy.json` and actual consumer paths before changing code or deleting historical files. Human and Agent routes are distinct. Use the active Skill source digest, not merely a GitHub Skill file, for deployed discoverability.
 
 ## First actual source-bound economic research case (2026-11-08)
 
 For an end-to-end **business** example, use the pinned real-data study at
-domains/capital/evidence/finance-research/spy-shy-forward-20261108/README.md.
+domains/finance/evidence/finance-research/spy-shy-forward-20261108/README.md.
 It retrieves upstream GitHub ETF history by exact source commit and Git Blob
 identity, checks raw SHA-256, calls the *existing* Markets/Portfolio Paper
 replay, and independently reproduces the economics. It records a 60/40
@@ -63,7 +63,7 @@ test the historical source consumer when it is available:
 | Evaluate exposure and effects | Risk / Governance / Trading | Actual bounded source contracts | No implicit cross-domain permission |
 | Operate external OKX Demo provider | Trading / Governance / Accounting | scripts/run-okx-demo-execution and finance-demo-execution Skill | Source consumer and admission contract; external receipt separate |
 
-All command paths above are relative to `domains/capital` except the direct reference to the other canonical Skill. Before using one, check its exact option interface (`--help`) and latest source/contract version.
+All command paths above are relative to `domains/finance` except the direct reference to the other canonical Skill. Before using one, check its exact option interface (`--help`) and latest source/contract version.
 
 
 ## Compare fund total returns without double charging fees
@@ -75,7 +75,7 @@ Require identical, contiguous return intervals for each leg; use only
 explicit external investor costs. Do not insert gross index, market-price,
 unqualified adjusted-close, annualized multi-year or price-only returns
 into this NAV basis. A source reference is not historical PIT attestation.
-See `domains/capital/docs/FINANCE_FUND_NAV_BENCHMARK_R2.md`.
+See `domains/finance/docs/FINANCE_FUND_NAV_BENCHMARK_R2.md`.
 Do not rewrite frozen legacy results based on unverified fee semantics.
 
 ## Protect dated obligations before contributing
@@ -89,12 +89,12 @@ Do not assume future earnings, market gains or asset sales. A
 `CONTRIBUTION_CAPPED` result shows the unallocated requested amount.
 Obligations outside the horizon are disclosed, not funded. No result
 authenticates account balances or grants execution. Read
-`domains/capital/docs/FINANCE_GOAL_RESERVE_R1.md` for the exact scope.
+`domains/finance/docs/FINANCE_GOAL_RESERVE_R1.md` for the exact scope.
 
 ## Algebraic investment research is not Paper settlement
 
 For normalized monthly 1r investment optimization, the canonical
-representation is `domains/capital/docs/ALGEBRAIC_FINANCE_POLICY_R1.md`
+representation is `domains/finance/docs/ALGEBRAIC_FINANCE_POLICY_R1.md`
 with bounded read-only portfolio operator
 `ordivon_capital.portfolio.algebraic_policy`. Unlike prior historical
 `research.unit_r_dca` presets, this core does not define a "safe"
@@ -102,7 +102,7 @@ percentage drawdown, multiplier, financing APR or default risk preference.
 Human owns utility/horizon, market/broker authorities own probabilities/
 borrowing/margin, and missing inputs remain UNKNOWN.
 `solve_multistage` is the bounded finite-scenario monthly-1r
-nonanticipative optimizer under `domains/capital/docs/MULTISTAGE_FINANCE_R1.md`.
+nonanticipative optimizer under `domains/finance/docs/MULTISTAGE_FINANCE_R1.md`.
 Optional `terminal_liabilities_r` requires an externally verified cash
 obligation for EVERY terminal leaf. Optimize CRRA on disposable surplus,
 report gross/obligation/net values separately; never treat future liabilities
@@ -158,7 +158,7 @@ original broker source before any Finance state claim.
 
 Do not import the old experimental `unit_r_dca` defaults (40%, 45%,
 7%, margin cushions) as issuer/broker finance requirements.
-Formal: `mise run //domains/capital:verify:formal:broker-liquidation`.
+Formal: `mise run //domains/finance:verify:formal:broker-liquidation`.
 Tests: `tests/test_broker_margin_evidence.py`.
 
 ## PostgreSQL Paper publication/read-isolation qualification
@@ -236,7 +236,7 @@ No investment forecast is certified by this adapter. No live or Demo
 trading and no PG Accounting authority is granted.
 
 Tests: test_pit_etf_eod_composition.py; full canonical verification:
-mise run //domains/capital:verify. Keep the existing Finance experiment
+mise run //domains/finance:verify. Keep the existing Finance experiment
 review Skill for frozen holdout falsification.
 
 ## Direct PIT research-to-Portfolio consumer
@@ -246,7 +246,7 @@ caller-supplied historical vintages and exact cross-ETF return scenarios.
 It calls the existing `portfolio.multistage_policy` solver directly,
 without inventing another financial optimizer or execution subsystem.
 
-From `domains/capital` run:
+From `domains/finance` run:
 `PYTHONPATH=src uv run --no-sync python -m ordivon_capital.research.pit_joint_forecast --input request.json --solve`.
 
 Without --solve the prior evidence-only JSON output is unchanged.
@@ -290,8 +290,8 @@ shadow LEGO registrations.
 From repository root:
 
 ```sh
-domains/capital/scripts/run-strategic-contribution-brief \
-  < domains/capital/examples/strategic_contribution_r1.json
+domains/finance/scripts/run-strategic-contribution-brief \
+  < domains/finance/examples/strategic_contribution_r1.json
 ```
 
 Known fixture: `allocationsMinor.BOND_CORE=10000`,
@@ -306,10 +306,10 @@ investment advice.
 
 The existing `portfolio.passive_benchmark` remains the sole descriptive
 matched-cashflow benchmark replay. Check the source-adjacent two-period Z3
-model using `mise run //domains/capital:verify:formal:passive-benchmark` and
+model using `mise run //domains/finance:verify:formal:passive-benchmark` and
 the **arbitrary-finite-period** Lean rational model using
-`mise run //domains/capital:verify:formal:passive-general`. Read
-`domains/capital/formal/README.md` for exact proof scope. Neither the model's
+`mise run //domains/finance:verify:formal:passive-general`. Read
+`domains/finance/formal/README.md` for exact proof scope. Neither the model's
 five UNSAT/one SAT results nor the Lean induction are a Python `Decimal`
 implementation-refinement proof. The
 real consumer is still the native `scripts/run-capability-python -m
@@ -353,17 +353,17 @@ differential/CLI tests are bounded consumer evidence, not a universal proof.
 
 ## Formal Accounting evidence (load only when checking cash invariants)
 
-Use `domains/capital/formal/paper_cash_settlement_r1.smt2` and the
+Use `domains/finance/formal/paper_cash_settlement_r1.smt2` and the
 owner-native `mise run formal:paper` task, composing existing Lean amount
 proofs with the remaining SMT invariants and wrong-model witnesses.
 The natural specification and proof-level caveats are in
-`domains/capital/formal/README.md`. Model proof != source refinement,
+`domains/finance/formal/README.md`. Model proof != source refinement,
 PostgreSQL persistence, deployment or capital authority. Do not create
 a second ledger, copy Z3 into a private verifier or delete meaningful
 database tests on model-only evidence.
 
 For a symbolic **source implementation** check of the two-date no-trade
-Paper settlement subset, run `mise run //domains/capital:formal:paper:source`.
+Paper settlement subset, run `mise run //domains/finance:formal:paper:source`.
 This uses the original `value_session` in upstream CrossHair under actual
 signed-int64 prior-NAV and resulting-cash admission preconditions; its task
 must explicitly report `Confirmed over all paths.`. A model-only success
@@ -395,12 +395,12 @@ Skill, checker, ledger, or formal framework.
 ## Portfolio mathematical verification (no extra proof framework)
 
 For a new-cash/no-sell allocation request, reuse
-`mise run //domains/capital:verify:formal:contribution` and
-`domains/capital/formal/README.md`. The pinned Z3 proof checks the
+`mise run //domains/finance:verify:formal:contribution` and
+`domains/finance/formal/README.md`. The pinned Z3 proof checks the
 three-symbol abstract largest-remainder model, *not* arbitrary portfolio
 size or the production Python function's refinement. Preserve the native
 `run-strategic-contribution-brief` consumer as a separate observation.
-The additional task `mise run //domains/capital:verify:formal:apportionment` proves general finite-asset quota and residual-count algebra with Lean, but it does not prove Python implementation refinement or all-asset tie-break.
+The additional task `mise run //domains/finance:verify:formal:apportionment` proves general finite-asset quota and residual-count algebra with Lean, but it does not prove Python implementation refinement or all-asset tie-break.
 Report model UNSAT/SAT, source digest and actual consumer result distinctly;
 never upgrade the model evidence to a broker or capital authority.
 
@@ -415,10 +415,10 @@ Portfolio and Research remain read-only, and Accounting may use only the Paper d
 Retain relevant module path, pinned source revision, dataset digest, actual session, observed result and real consumer evidence. Route the Human goal through its natural Owner, native call and validated receipt to independent research/risk interpretation.
 
 The source of truth for composition is
-`domains/capital/config/capital_domain_taxonomy.json`; for source responsibility planning,
-`domains/capital/planning/lego-plan-r1.json`; for source/external Owner
-census, `domains/capital/config/external_owner_census.json`. Execute
-`mise run //domains/capital:verify` for acceptance. Treat repository Skill
+`domains/finance/config/capital_domain_taxonomy.json`; for source responsibility planning,
+`domains/finance/planning/lego-plan-r1.json`; for source/external Owner
+census, `domains/finance/config/external_owner_census.json`. Execute
+`mise run //domains/finance:verify` for acceptance. Treat repository Skill
 packaging as discovery instructions only, **not** registration of a new
 runtime, scheduler, financial provider, credential authority or live
 investment mandate.
@@ -432,7 +432,7 @@ https://www.gipsstandards.org/standards/gips-standards-for-firms/gips-standards-
 Use the EXISTING Portfolio multistage CRRA solver as the only optimizer.
 For independent falsification, package its exact input JSON as problem
 and its solution JSON as solution in one research-only JSON object.
-Run from domains/capital using the native environment:
+Run from domains/finance using the native environment:
 
     PYTHONPATH=src uv run --frozen --no-sync --group test python -m ordivon_capital.research.independent_policy_replay --input /path/to/solver-pair.json
 
@@ -464,7 +464,7 @@ Use `ordivon_capital.portfolio.information_tree` for the **pure, solver-free** r
 
 Only after validation should an Agent call the **existing** `ordivon_capital.portfolio.multistage_policy.solve_multistage`; no duplicate optimizer, ledger or execution authority is created. The existing Research/PIT `multistage_policy.InformationNode` and `MultistageProblem` remain the **same Python types** as the canonical information-tree module, not shadow DTOs. Prefer the canonical `information_tree` import in new direct validators. To validate behavior, use `tests/test_multistage_policy.py`, `tests/test_pit_joint_forecast.py`, and `tests/test_capital_domain_taxonomy.py`.
 
-Human workflow and economic assumptions: `domains/capital/docs/FINANCE_HUMAN_GUIDE_R1.md` and `domains/capital/docs/MULTISTAGE_FINANCE_R1.md`. Always record source revision, original upstream market/broker evidence and resulting validation standing, separately from optimizer residuals and economic claims.
+Human workflow and economic assumptions: `domains/finance/docs/FINANCE_HUMAN_GUIDE_R1.md` and `domains/finance/docs/MULTISTAGE_FINANCE_R1.md`. Always record source revision, original upstream market/broker evidence and resulting validation standing, separately from optimizer residuals and economic claims.
 
 ## PostgreSQL-only Accounting retirement (no legacy oracle)
 
@@ -484,13 +484,13 @@ Never run mutation tests on a production financial database. Retired:
 SQLite source, data importer, differential oracle, old restart smoke and
 the unconsumed R0-R5 historical acceptance runner.
 
-Human guidance is in domains/capital/docs/FINANCE_HUMAN_GUIDE_R1.md.
+Human guidance is in domains/finance/docs/FINANCE_HUMAN_GUIDE_R1.md.
 
 ## Accounting reservation formal LEGO: model versus physical refinement
 
 For pure mathematical obligations, run the existing Capital task
 \`mise run formal:accounting-reservation\` and inspect the single source
-\`domains/capital/formal/AccountingReservationR1.smt2\`. The Z3 model
+\`domains/finance/formal/AccountingReservationR1.smt2\`. The Z3 model
 checks integer-safe transition properties and unsafe-alternative witnesses
 with the exact result gate in the native task. This is \`MODEL_PROVED\`,
 **not** source, PostgreSQL transaction, or external-provider proof.
@@ -517,7 +517,7 @@ not a new allocator: it delegates to Accounting
 `admit_etf_eod_snapshot`, Risk `review_paper_close_risk`, and Portfolio
 `plan_strategic_contribution`.
 
-For exact CLI usage see `domains/capital/docs/FINANCE_HUMAN_GUIDE_R1.md`.
+For exact CLI usage see `domains/finance/docs/FINANCE_HUMAN_GUIDE_R1.md`.
 Provide account, matching private EOD snapshot and binding,
 caller-chosen target-weight bps map, and `--invest-minor` amount
 already posted to Paper; choose `--format markdown` for users.

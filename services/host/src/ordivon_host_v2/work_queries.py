@@ -14,7 +14,12 @@ from typing import Any
 import psycopg
 
 from .canonical_json import canonical_digest
-from .collection_pagination import DEFAULT_COLLECTION_MAX_BYTES, bounded_page, validate_max_bytes
+from .collection_pagination import (
+    DEFAULT_COLLECTION_MAX_BYTES,
+    SMALL_COLLECTION_MAX_ITEMS,
+    bounded_page,
+    validate_max_bytes,
+)
 from .errors import InvalidArgumentError, WorkNotFound, WorkRevisionUnavailable
 from .postgres_bounds import HOST_WIRE_INT_MAX
 from .work_inputs import WorkState
@@ -113,7 +118,7 @@ class WorkReadQueries:
     ) -> dict[str, Any]:
         # A pagination budget is a typed integer, not numeric equality:
         # True == 1 and 1.0 == 1 must not cross the PostgreSQL boundary.
-        if type(limit) is not int or not 1 <= limit <= 200:
+        if type(limit) is not int or not 1 <= limit <= SMALL_COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,200]")
         if state is not None and state not in {item.value for item in WorkState}:
             raise InvalidArgumentError("unknown Work state")

@@ -112,42 +112,116 @@ def test_entrypoint_navigation_encoded_traversal_is_rejected(tmp_path: Path) -> 
         module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
 
 
-def test_readme_owner_navigation_matches_mechanical_owner_source() -> None:
-    module.validate_owner_navigation(ROOT)
+def test_mise_discovers_project_tasks_without_an_owner_or_root_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    import tomllib
 
-
-def test_readme_owner_navigation_cannot_omit_a_real_owner() -> None:
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    lines = readme.splitlines(keepends=True)
-    row = next(
-        i for i, value in enumerate(lines)
-        if "| [game](domains/game/README.md)" in value
+    monkeypatch.setenv("MISE_TRUSTED_CONFIG_PATHS", str(tmp_path))
+    config = tomllib.loads((ROOT / "mise.toml").read_text())
+    roots = json.dumps(config["monorepo"]["config_roots"])
+    (tmp_path / "mise.toml").write_text(
+        f'monorepo_root = true\n[monorepo]\nconfig_roots = {roots}\n'
     )
-    lines.pop(row)
-    with pytest.raises(module.ArchitectureDocsError, match="missing=.*domains/game"):
-        module.validate_owner_navigation(ROOT, readme_text="".join(lines))
+    for project in ("extensions/example", "packages/example", "node_modules/example"):
+        folder = tmp_path / project
+        folder.mkdir(parents=True)
+        (folder / "mise.toml").write_text('[tasks.inspect]\nrun = "exit 1"\n')
+    rows = json.loads(subprocess.check_output(
+        ["mise", "--cd", str(tmp_path), "tasks", "ls", "--all", "--json"], timeout=30,
+    ))
+    tasks = {row["name"]: Path(row["source"]) for row in rows}
+    for project in ("extensions/example", "packages/example"):
+        assert tasks[f"//{project}:inspect"] == tmp_path / project / "mise.toml"
+    assert "//node_modules/example:inspect" not in tasks
 
 
-def test_readme_owner_navigation_cannot_route_two_owners_to_one() -> None:
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    bad = readme.replace(
-        "[game](domains/game/README.md)",
-        "[game](domains/capital/README.md)",
+def _assert_native_owner_routes(root: Path) -> None:
+    """Resolve the effective projects against a single native Mise listing."""
+    import subprocess
+
+    from tools.repo.affected_owners import load_owners, verification_projects
+
+    rows = json.loads(subprocess.check_output(
+        ["mise", "--cd", str(root), "tasks", "ls", "--all", "--json"], timeout=30,
+    ))
+    tasks = {row["name"]: row for row in rows}
+    assert len(tasks) == len(rows)
+    declared = load_owners(root / "tools/repo/owners.toml")
+    projects = verification_projects(root, owners=declared)
+    assert projects
+    for project in projects:
+        directory = root / project.root
+        assert directory.is_dir() and directory.resolve() == directory, project.root
+        if project not in declared:
+            assert project.name == "//" + project.root.rstrip("/")
+        for name, source in ((project.task, project.task_source), (project.queue_task, project.queue_source)):
+            local = name.startswith("//")
+            entry = tasks.get(name if local else "//:" + name)
+            assert entry and Path(entry["source"]) == root / source, name
+            if project not in declared:
+                assert Path(entry["dir"]) == directory, name
+                if name == "chaoxing-autosign:verify":
+                    assert "chaoxing:verify" in entry["aliases"]
+            elif not entry["run"]:
+                sources = {Path(tasks[ref]["source"]) for ref in entry["depends"] if ref in tasks}
+                assert directory / "mise.toml" in sources, (name, project.root, entry["depends"])
+
+
+def test_project_routes_match_native_mise() -> None:
+    _assert_native_owner_routes(ROOT)
+
+
+def test_native_routes_can_split_mise_sources_without_an_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MISE_TRUSTED_CONFIG_PATHS", str(tmp_path))
+    policy = tmp_path / "tools/repo/owners.toml"
+    policy.parent.mkdir(parents=True)
+    policy.write_text('schema_version = 1\ntruth_role = "repository-mechanics-only-not-domain-authority"\n')
+    (tmp_path / "mise.toml").write_text(
+        'monorepo_root = true\n[monorepo]\nconfig_roots = ["packages/*"]\n'
+        '[tasks."test:verify"]\ndepends = ["//packages/test:verify"]\n'
+        '[tasks."test:queue"]\ndepends = ["//packages/test:queue"]\n'
     )
-    assert bad != readme
-    with pytest.raises(module.ArchitectureDocsError, match="repeated=.*domains/capital"):
-        module.validate_owner_navigation(ROOT, readme_text=bad)
+    for relative in ("test/mise-tasks/queue", "bare/mise-tasks/verify.sh"):
+        script = tmp_path / "packages" / relative
+        script.parent.mkdir(parents=True)
+        script.write_text("#!/bin/sh\nexit 1\n")
+        script.chmod(0o755)
+    (tmp_path / "packages/test/.mise.toml").write_text('[tasks.verify]\nrun = "exit 1"\n')
+    _record_plan_fixture(tmp_path)
+    _assert_native_owner_routes(tmp_path)
 
 
-def test_readme_owner_navigation_rejects_unregistered_owner_route() -> None:
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    bad = readme.replace(
-        "[game](domains/game/README.md)",
-        "[game](domains/retired-game/README.md)",
+@pytest.mark.parametrize("wrong", ["//other:queue", "//consumer:missing", None])
+def test_owner_queue_routes_need_an_actual_local_target_without_docs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrong: str | None,
+) -> None:
+    monkeypatch.setenv("MISE_TRUSTED_CONFIG_PATHS", str(tmp_path))
+    manifest = tmp_path / "tools/repo/owners.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        'schema_version = 1\ntruth_role = "repository-mechanics-only-not-domain-authority"\n'
+        '[[owners]]\nname = "consumer"\nroot = "consumer/"\n'
+        'verify_task = "consumer:verify"\nqueue_verify_task = "consumer:queue"\n',
+        encoding="utf-8",
     )
-    assert bad != readme
-    with pytest.raises(module.ArchitectureDocsError, match="unexpected=.*retired-game"):
-        module.validate_owner_navigation(ROOT, readme_text=bad)
+    for project in ("consumer", "other"):
+        (tmp_path / project).mkdir()
+        (tmp_path / project / "mise.toml").write_text('[tasks.queue]\nrun = "exit 1"\n')
+    config = (
+        'monorepo_root = true\n[monorepo]\nconfig_roots = ["consumer", "other"]\n'
+        '[tasks."consumer:verify"]\nrun = "exit 1"\n'
+    )
+    task = '[tasks."consumer:queue"]\ndepends = ["//consumer:queue"]\n'
+    path = tmp_path / "mise.toml"
+    path.write_text(config + task)
+    _assert_native_owner_routes(tmp_path)
+    path.write_text(config + (task.replace("//consumer:queue", wrong) if wrong else ""))
+    with pytest.raises(AssertionError, match="consumer:queue"):
+        _assert_native_owner_routes(tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -1151,16 +1225,53 @@ def test_ci_telemetry_collects_all_jobs_of_one_run() -> None:
     assert [job["id"] for job in observed.jobs["7"]] == list(range(1, 102))
     assert any("page=2" in endpoint and "/jobs?" in endpoint for endpoint in calls)
 
+
+def _record_plan_fixture(root: Path) -> None:
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(root), *args], check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    if not (root / ".git").exists():
+        git("init", "-q")
+        git("config", "user.name", "Plan inventory fixture")
+        git("config", "user.email", "fixture@local.invalid")
+    git("add", "-A")
+    git("commit", "-qm", "fixture source")
+
+
+def _copy_verification_fixture(source: Path, paths: tuple[str, ...]) -> None:
+    """Give the candidate its own Git-bound registry and direct Mise projects."""
+    import shutil
+    from tools.repo.affected_owners import verification_projects
+
+    projects = verification_projects(ROOT)
+    direct = sorted({path for project in projects if project.task.startswith("//")
+                     for path in (project.task_source, project.queue_source)})
+    for project in projects:
+        if not project.task.startswith("//"):
+            directory = source / project.root
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "fixture.txt").touch()
+    for relative in ("tools/repo/owners.toml", "mise.toml", *direct, *paths):
+        target = source / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / relative, target)
+    _record_plan_fixture(source)
+
+
+def _copy_formal_issue_sources(source: Path, census: dict) -> None:
+    _copy_verification_fixture(source, (
+        "docs/architecture/structure-r2-transition-r1.json",
+        *(ref["ownerPlan"] for ref in census["registrations"]),
+    ))
+
+
 def test_formal_issue_skill_is_bound_to_candidate_source(tmp_path: Path) -> None:
     """A Skill in the tool's checkout must not validate another source cut."""
     census, plans = formal_issue_inputs()
-    owner_manifest = tmp_path / "tools/repo/owners.toml"
-    owner_manifest.parent.mkdir(parents=True)
-    owner_manifest.write_bytes((ROOT / "tools/repo/owners.toml").read_bytes())
-    for ref in census["registrations"]:
-        plan = tmp_path / ref["ownerPlan"]
-        plan.parent.mkdir(parents=True, exist_ok=True)
-        plan.write_bytes((ROOT / ref["ownerPlan"]).read_bytes())
+    _copy_formal_issue_sources(tmp_path, census)
     skills = sorted({
         issue["representation"]["methodSkill"]
         for issue in census["issues"]
@@ -1183,13 +1294,7 @@ def test_formal_issue_skill_is_bound_to_candidate_source(tmp_path: Path) -> None
 def test_formal_issue_skill_symlink_cannot_escape_source_cut(tmp_path: Path) -> None:
     """Existence outside the candidate source tree is not source-bound proof."""
     census, plans = formal_issue_inputs()
-    owner_manifest = tmp_path / "tools/repo/owners.toml"
-    owner_manifest.parent.mkdir(parents=True)
-    owner_manifest.write_bytes((ROOT / "tools/repo/owners.toml").read_bytes())
-    for ref in census["registrations"]:
-        plan = tmp_path / ref["ownerPlan"]
-        plan.parent.mkdir(parents=True, exist_ok=True)
-        plan.write_bytes((ROOT / ref["ownerPlan"]).read_bytes())
+    _copy_formal_issue_sources(tmp_path, census)
     skills = sorted({
         issue["representation"]["methodSkill"]
         for issue in census["issues"]
@@ -1553,19 +1658,13 @@ def test_formal_issue_owner_plan_cannot_escape_source_cut(tmp_path: Path) -> Non
     """A plausible LEGO plan outside the candidate checkout is not an owner link."""
     census, plans = formal_issue_inputs()
     source = tmp_path / "source"
-    owner_manifest = source / "tools/repo/owners.toml"
-    owner_manifest.parent.mkdir(parents=True)
-    owner_manifest.write_bytes((ROOT / "tools/repo/owners.toml").read_bytes())
+    _copy_formal_issue_sources(source, census)
     for issue in census["issues"]:
         method = issue["representation"].get("methodSkill")
         if method:
             skill = source / method
             skill.parent.mkdir(parents=True, exist_ok=True)
             skill.write_bytes((ROOT / method).read_bytes())
-    for ref in census["registrations"]:
-        plan_path = source / ref["ownerPlan"]
-        plan_path.parent.mkdir(parents=True, exist_ok=True)
-        plan_path.write_bytes((ROOT / ref["ownerPlan"]).read_bytes())
     module.validate_formal_issue_census(census, plans, root=source)
 
     owner_plan = source / census["registrations"][0]["ownerPlan"]
@@ -1643,7 +1742,7 @@ def test_repository_mechanics_contract_consumer_bindings_are_real_and_formal_rem
         },
         "RG2_OWNER": {
             "validate_formal_issue_census",
-            "test_plan_contract_only_change_rechecks_all_declared_lego",
+            "test_repository_validation_rechecks_all_registered_plans",
         },
     }
     assert set(nodes) == set(expected)
@@ -2214,7 +2313,7 @@ def test_repo_test_function_names_are_unique() -> None:
 
 
 def test_mise_managed_uv_requests_match_execution_context() -> None:
-    """Development tracks latest; the Host immutable installer requires an exact uv."""
+    """Every managed uv uses an exact release selectable by native Renovate."""
     import re
     import subprocess
     import tomllib
@@ -2231,10 +2330,9 @@ def test_mise_managed_uv_requests_match_execution_context() -> None:
         request = config.get("tools", {}).get("uv")
         if request is not None:
             declared[relative] = request
-    assert declared.get("mise.toml") == "latest"
-    host_release = declared.pop("services/host/mise.toml")
-    assert isinstance(host_release, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", host_release)
-    assert all(request == "latest" for request in declared.values()), declared
+    assert {"mise.toml", "services/host/mise.toml"} <= declared.keys()
+    for relative, request in declared.items():
+        assert isinstance(request, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", request), (relative, request)
     for owner in ("catalogs/authorities", "studies/experimental-episodes/episode-store"):
         config = tomllib.loads((ROOT / owner / "pyproject.toml").read_text(encoding="utf-8"))
         assert "required-version" not in config["tool"]["uv"]
@@ -2272,7 +2370,7 @@ def test_git01_three_uv_owner_nonmerge_effects_use_current_verified_consumers() 
                 ROOT / owner / "evidence/r7-artifact-development-publication-intent.json"
             ).is_file()
         else:
-            assert mise["tools"]["uv"] == "latest"
+            assert "uv" in mise["tools"]
         assert task in mise["tasks"]
     module.validate_formal_issue_census(census, plans)
 
@@ -3119,3 +3217,56 @@ def test_runtime_tla_toolchain_selection_is_single_authority() -> None:
         (ROOT / "packages/composition/mise.toml").read_text(encoding="utf-8")
     )["tasks"]["formal:verify"]["run"]
     assert '"$runtime_root/formal/toolchain.lock.json"' in composition
+
+
+def test_repository_validation_rechecks_all_registered_plans(monkeypatch):
+    """The real default checker revalidates all current declarations on every run."""
+    import copy
+
+    original_load = module._load_json
+    original_graph = module.validate_owner_lego_graph
+    original_dependencies = module.validate_owner_lego_dependencies
+    original_evidence = module.validate_owner_lego_source_evidence
+    paths = set(module.validate_owner_plan_inventory(ROOT))
+    changed_path = "tools/repo/planning/lego-plan-r1.json"
+    observations = {"graph": [], "dependencies": [], "evidence": []}
+    observed = {}
+    amended = False
+
+    def load(path, **kwargs):
+        value = original_load(path, **kwargs)
+        relative = path.relative_to(ROOT).as_posix()
+        if relative in paths:
+            value = copy.deepcopy(value)
+            if amended and relative == changed_path:
+                value["nodes"][0]["acceptance"].append("Recheck all registered declarations.")
+            observed[id(value)] = (relative, value)
+        return value
+
+    def graph(plan):
+        if id(plan) in observed:
+            observations["graph"].append(observed[id(plan)][0])
+        return original_graph(plan)
+
+    def dependencies(plan, owner):
+        if id(plan) in observed:
+            observations["dependencies"].append(observed[id(plan)][0])
+        return original_dependencies(plan, owner)
+
+    def evidence(root, relative, plan):
+        observations["evidence"].append(relative)
+        if amended and relative == changed_path:
+            assert "Recheck all registered declarations." in plan["nodes"][0]["acceptance"]
+        return original_evidence(root, relative, plan)
+
+    monkeypatch.setattr(module, "_load_json", load)
+    monkeypatch.setattr(module, "validate_owner_lego_graph", graph)
+    monkeypatch.setattr(module, "validate_owner_lego_dependencies", dependencies)
+    monkeypatch.setattr(module, "validate_owner_lego_source_evidence", evidence)
+    for amended in (False, True):
+        observed.clear()
+        for values in observations.values():
+            values.clear()
+        module.validate_repository(ROOT)
+        for values in observations.values():
+            assert set(values) == paths

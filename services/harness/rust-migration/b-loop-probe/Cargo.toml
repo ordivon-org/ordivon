@@ -1,7 +1,7 @@
 [package]
 name = "ordivon-harness-loop-b-probe"
 version = "0.0.0"
-edition = "2021"
+edition.workspace = true
 publish = false
 
 [lib]
@@ -12,7 +12,7 @@ path = "src/lib.rs"
 ordivon-harness-core = { path = "../../crates/harness-core" }
 # Consume the only A-owned read-only PG Reader; no B-owned SQL or Writer.
 ordivon-harness-pg = { path = "../../crates/harness-pg" }
-postgres = "0.19.14"
+postgres.workspace = true
 
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }

@@ -1,0 +1,9 @@
+{
+  "symbol": "SNDKUSDT",
+  "stream": "finance-sndkusdt-usd-m-hourly-v1",
+  "lot": "0.25",
+  "taker_fee": "0.000400",
+  "signal": "hourly-existing-v1",
+  "maker_fee": "0",
+  "fees_observed_at_ms": 1797090607032
+}

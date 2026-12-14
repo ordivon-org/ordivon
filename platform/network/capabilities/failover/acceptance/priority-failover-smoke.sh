@@ -22,7 +22,7 @@ trap cleanup EXIT
 cleanup
 
 command -v haproxy >/dev/null
-haproxy -v | grep -q '^HAProxy version 3\.4\.'
+haproxy -v | grep '^HAProxy version 3\.4\.' >/dev/null
 
 namespace=''
 default_dev=''
@@ -45,8 +45,8 @@ for candidate in $(ip netns list | awk '{print $1}'); do
   [ -n "$side_ip" ] || continue
   root_route=$(ip -4 route get "$side_ip" 2>/dev/null | head -n 1 || true)
   [ -n "$root_route" ] || continue
-  printf '%s\n' "$root_route" | grep -q ' dev ' || continue
-  if printf '%s\n' "$root_route" | grep -q ' via '; then
+  printf '%s\n' "$root_route" | grep ' dev ' >/dev/null || continue
+  if printf '%s\n' "$root_route" | grep ' via ' >/dev/null; then
     continue
   fi
 
@@ -133,7 +133,7 @@ start_provider() {
   systemd-run --quiet --unit="$PROVIDER_UNIT" --property=Type=simple --property=Restart=no \
     /usr/bin/ip netns exec "$namespace" /usr/bin/sing-box run -c "$PROVIDER_CFG"
   for _ in $(seq 1 60); do
-    ip netns exec "$namespace" ss -ltn 2>/dev/null | grep -q ":$PROVIDER_PORT " && return 0
+    ip netns exec "$namespace" ss -ltn 2>/dev/null | grep ":$PROVIDER_PORT " >/dev/null && return 0
     sleep 0.1
   done
   return 1
@@ -143,18 +143,18 @@ start_provider
 systemd-run --quiet --unit="$NATIVE_UNIT" --property=Type=simple --property=Restart=no \
   /usr/bin/sing-box run -c "$NATIVE_CFG"
 for _ in $(seq 1 60); do
-  ss -ltn 2>/dev/null | grep -q "127.0.0.1:$NATIVE_PORT" && break
+  ss -ltn 2>/dev/null | grep "127.0.0.1:$NATIVE_PORT" >/dev/null && break
   sleep 0.1
 done
-ss -ltn | grep -q "127.0.0.1:$NATIVE_PORT"
+ss -ltn | grep "127.0.0.1:$NATIVE_PORT" >/dev/null
 
 systemd-run --quiet --unit="$HAPROXY_UNIT" --property=Type=simple --property=Restart=no \
   /usr/bin/haproxy -db -f "$HAPROXY_CFG"
 for _ in $(seq 1 60); do
-  ss -ltn 2>/dev/null | grep -q "127.0.0.1:$FAILOVER_PORT" && break
+  ss -ltn 2>/dev/null | grep "127.0.0.1:$FAILOVER_PORT" >/dev/null && break
   sleep 0.1
 done
-ss -ltn | grep -q "127.0.0.1:$FAILOVER_PORT"
+ss -ltn | grep "127.0.0.1:$FAILOVER_PORT" >/dev/null
 
 selected_ip() {
   curl -4 -fsS --proxy "http://127.0.0.1:$FAILOVER_PORT" --connect-timeout 3 --max-time 8 "$probe_url" 2>/dev/null | tr -d '[:space:]'

@@ -15,6 +15,7 @@ from ..contracts import (
     ReadinessInquiry,
     ReadinessProbeReceipt,
     ReadinessVerification,
+    status_arguments,
 )
 
 _STATUS_PROBE_BY_CATEGORY = {
@@ -23,8 +24,6 @@ _STATUS_PROBE_BY_CATEGORY = {
     "artifact": "runtime.describe",
     "continuity": "host.status",
 }
-_RUNTIME_STATUS_REQUEST = {"schemaVersion": 1}
-_HOST_STATUS_REQUEST = {"detail": "summary"}
 
 
 def status_probe_owners(category: str, owner_id: str) -> tuple[str, ...]:
@@ -123,11 +122,7 @@ def compare_readiness_observations(
             ReadinessProbeReceipt(
                 owner_id=current_owner,
                 action=action or "unknown",
-                request=(
-                    dict(_HOST_STATUS_REQUEST)
-                    if action == "host.status"
-                    else dict(_RUNTIME_STATUS_REQUEST)
-                ),
+                request=status_arguments(action),
                 outcome=outcome,  # type: ignore[arg-type]
                 execution_state=(
                     "not_executed" if outcome == "skipped_unconfigured" else "attempted_read_only"

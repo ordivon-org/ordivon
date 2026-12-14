@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -13,7 +14,9 @@ from .runtime_receipt_validation import _validate_receipt_envelope, _validate_ru
 from .timed_text import iter_cues
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHEMA_DIRECTORY = ROOT / "schemas"
+SCHEMA_DIRECTORY = Path(__file__).resolve().parent / "schemas"
+if not SCHEMA_DIRECTORY.is_dir():
+    SCHEMA_DIRECTORY = ROOT / "schemas"
 PRODUCTION_DIRECTORY = ROOT / "productions"
 
 DOCUMENT_SCHEMAS = {
@@ -58,13 +61,16 @@ def _read_document(path: Path, errors: list[str]) -> dict[str, Any] | None:
     return value
 
 
-def validate_repository() -> list[str]:
+def validate_repository(media_root: Path | None = None) -> list[str]:
     errors: list[str] = []
+    productions = PRODUCTION_DIRECTORY if media_root is None else media_root.resolve() / "productions"
+    if not productions.is_dir():
+        return [f"{productions}: production source directory is missing; select the Media source tree"]
     validators = {name: _validator(schema) for name, schema in DOCUMENT_SCHEMAS.items()}
     timed_text_validator = _validator("timed-text.schema.json")
     receipt_validator = _validator("runtime-demo-receipt.schema.json")
 
-    for production_directory in sorted(path for path in PRODUCTION_DIRECTORY.iterdir() if path.is_dir()):
+    for production_directory in sorted(path for path in productions.iterdir() if path.is_dir()):
         documents: dict[str, dict[str, Any]] = {}
         for document_name, validator in validators.items():
             if document_name == "claims.json":
@@ -108,6 +114,7 @@ def validate_repository() -> list[str]:
                     production,
                     documents["claims.json"],
                     assets,
+                    media_root=media_root,
                 )
             )
 
@@ -157,7 +164,10 @@ def validate_repository() -> list[str]:
 
 
 def main() -> None:
-    errors = validate_repository()
+    parser = argparse.ArgumentParser(description="Validate production documents in a Media source tree.")
+    parser.add_argument("--media-root", type=Path, help="Explicit Media source tree, independent of package location")
+    args = parser.parse_args()
+    errors = validate_repository(args.media_root)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         raise SystemExit(1)

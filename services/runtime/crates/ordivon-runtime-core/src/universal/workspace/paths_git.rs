@@ -242,12 +242,31 @@ fn git_output<'a>(
     })
 }
 
-fn workspace_dirty_paths(workspace: &Path) -> Result<Vec<String>, UniversalExecError> {
-    const MAX_DIRTY_PATHS: usize = 20;
-    let tracked = git_output_bytes(workspace, ["diff", "--name-only", "-z", "HEAD", "--"])?;
-    let untracked = git_output_bytes(
+pub(crate) const MAX_DIRTY_PATHS: usize = 20;
+
+pub(crate) struct WorkspaceDirtyPaths {
+    pub sample: Vec<String>,
+    pub truncated: bool,
+    pub tracked: bool,
+    pub untracked: bool,
+    pub ignored: bool,
+}
+
+pub(crate) fn workspace_dirty_paths(
+    workspace: &Path,
+) -> Result<WorkspaceDirtyPaths, UniversalExecError> {
+    // Unlike diff HEAD, porcelain checks both index and worktree. Disabling
+    // rename pairing gives exactly one NUL-delimited XY record per path.
+    let status = git_output_bytes(
         workspace,
-        ["ls-files", "--others", "--exclude-standard", "-z"],
+        [
+            "status",
+            "--porcelain=v1",
+            "--no-renames",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
     )?;
     // Git's non-forced worktree remove MAY DELETE ignored files. They are
     // absent from the tracked/untracked view above and cannot be recovered
@@ -266,25 +285,41 @@ fn workspace_dirty_paths(workspace: &Path) -> Result<Vec<String>, UniversalExecE
             "-z",
         ],
     )?;
+    // Preserve Git's byte identities until after the distinct-entry limit.
+    // An ignored directory is one root, not an inventory of its children.
     let mut paths = Vec::new();
-    for raw in tracked
-        .split(|byte| *byte == 0)
-        .chain(untracked.split(|byte| *byte == 0))
-        .chain(ignored.split(|byte| *byte == 0))
-    {
-        if raw.is_empty() {
-            continue;
+    let mut tracked = false;
+    let mut untracked = false;
+    let mut remember = |raw| {
+        if paths.len() <= MAX_DIRTY_PATHS && !paths.contains(&raw) {
+            paths.push(raw);
         }
-        let path = String::from_utf8_lossy(raw).into_owned();
-        if !paths.contains(&path) {
-            paths.push(path);
+    };
+    for entry in status.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
+        if entry.len() <= 3 || entry[2] != b' ' {
+            return Err(tool_failed("git status", b"invalid porcelain path record"));
         }
-        if paths.len() == MAX_DIRTY_PATHS {
-            paths.push("…".to_string());
-            break;
+        if entry.starts_with(b"?? ") {
+            untracked = true;
+        } else {
+            tracked = true;
         }
+        remember(&entry[3..]);
     }
-    Ok(paths)
+    for path in ignored.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
+        remember(path);
+    }
+    Ok(WorkspaceDirtyPaths {
+        truncated: paths.len() > MAX_DIRTY_PATHS,
+        sample: paths
+            .into_iter()
+            .take(MAX_DIRTY_PATHS)
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect(),
+        tracked,
+        untracked,
+        ignored: !ignored.is_empty(),
+    })
 }
 
 fn git_output_bytes<'a>(

@@ -29,6 +29,12 @@ check() {
     cat "$tmp/out" >&2
     exit 1
   fi
+  if [ "$want_rc" != 65 ]; then
+    grep -Fx 'publicationScope=GIT_OBSERVATION_ONLY' "$tmp/out" >/dev/null
+    grep -Fx 'primaryCheckoutStanding=PASS' "$tmp/out" >/dev/null
+    grep -Fx 'testStanding=NOT_EVALUATED' "$tmp/out" >/dev/null
+    grep -Fx 'releaseStanding=NOT_EVALUATED' "$tmp/out" >/dev/null
+  fi
   test -z "$(git -C "$repo" status --porcelain)"
 }
 check 0 'publication=SYNCED'

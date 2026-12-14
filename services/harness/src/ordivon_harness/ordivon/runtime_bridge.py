@@ -1135,6 +1135,10 @@ class HarnessRuntimeBridge(HarnessAgentBridge):
                     },
                 )
                 validate_json_value(current)
+                if current.get("jobId") != job_id:
+                    raise HarnessRuntimeClientError(
+                        "task.observe returned another Job identity"
+                    )
             except HarnessRuntimeClientError as error:
                 return self._unknown_observation(
                     tool_call_id,

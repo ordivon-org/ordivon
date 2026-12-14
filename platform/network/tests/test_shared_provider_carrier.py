@@ -269,6 +269,73 @@ def test_legacy_provider_switch_rejects_m4_before_any_mutation(tmp_path: Path) -
 
 
 
+@pytest.mark.parametrize(("first_rc", "initially_running", "expected"), [
+    (45, True, "hold"), (45, False, "hold"),
+    (1, True, "recover"), (0, True, "already"),
+    (41, False, "cold"),
+])
+def test_same_legacy_site_does_not_repair_an_unobserved_identity(
+    tmp_path: Path, first_rc, initially_running, expected,
+):
+    import hashlib
+    import os
+    import subprocess
+
+    # Use a single harmless same-site catalog row; only the service manager,
+    # readiness and production-path commands are replaced.
+    script = (BROWSERLESS / "provider-switch.sh").read_text()
+    for prefix in ("/etc/network-v2", "/run/netns", "/var/lib/network-v2"):
+        script = script.replace(prefix, str(tmp_path / prefix[1:]))
+    ns = tmp_path / "run/netns/nv2-browserless-prod"
+    ns.mkdir(parents=True)
+    etc = tmp_path / "etc/network-v2"
+    (etc / "browserless").mkdir(parents=True)
+    (etc / "browserless/provider.env").write_text("PROVIDER_SITE=test\nENDPOINT=192.0.2.7\n")
+    (etc / "providers/catalog-profiles").mkdir(parents=True)
+    profile = tmp_path / "sample"
+    profile.write_bytes(b"fixture")
+    (etc / "providers/catalog-profiles/MANIFEST.tsv").write_text(
+        f"test\t192.0.2.7\tunused\t{profile}\tsha256:{hashlib.sha256(b'fixture').hexdigest()}\n"
+    )
+    select = tmp_path / "select.sh"
+    select.write_text(script)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    effects = tmp_path / "effects"
+    for name, body in {
+        "systemctl": (
+            'case "$1" in\n'
+            '  is-active) case "$3" in *-netns.service|*-forward.service) exit 0;; esac; '
+            'test "$RUNNING" = yes || test -f "$EFFECTS";;\n'
+            '  start|restart) echo "$1" >> "$EFFECTS";;\n'
+            '  *) exit 90;; esac'
+        ),
+        "ready": ('if test -e "$EFFECTS" && '
+                  '{ grep -qx restart "$EFFECTS" || test "$RUNNING" = no; }; then exit 0; fi; '
+                  'exit "$FIRST_RC"'),
+    }.items():
+        path = bindir / name
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o755)
+    result = subprocess.run(
+        ["/usr/bin/bash", str(select), "test"], capture_output=True, text=True, timeout=5,
+        env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
+             "RUNNING": "yes" if initially_running else "no", "FIRST_RC": str(first_rc),
+             "EFFECTS": str(effects), "TEMPORAL": str(tmp_path / "absent"),
+             "NETWORK_V2_PROVIDER_READY": str(bindir / "ready"),
+             "NETWORK_V2_BROWSERLESS_PRODUCTION_PATH": "/usr/bin/true"},
+    )
+    calls = effects.read_text().splitlines() if effects.exists() else []
+    if expected == "hold":
+        assert result.returncode == 45 and not calls
+    else:
+        assert result.returncode == 0, result.stderr
+        assert calls.count("restart") == (expected == "recover")
+        assert json.loads(result.stdout.splitlines()[-1])["standing"] == (
+            "RECOVERED_SESSION" if expected == "recover" else "ALREADY_SELECTED"
+        )
+
+
 def test_selected_gluetun_materialization_only_installs_compat_targets_and_readiness():
     """The selected physical Provider must not be replaced by inactive legacy units."""
     taskfile = (BROWSERLESS / "Taskfile.yml").read_text()
@@ -314,7 +381,7 @@ def test_retired_network_capability_router_stays_retired():
 
 def run_shared_carrier(tmp_path: Path, *, args=(), ipv4="empty", ipv6="empty",
                        openai="401 200", registry="401 200", anthropic="401 200",
-                       okx="200 200", hang=False):
+                       okx="200 200", hang=False, unit_states=("active", "active", "inactive", "inactive")):
     """Exercise the physical Bash witness with no systemd, DNS or network effects."""
     import os
     import re
@@ -338,7 +405,21 @@ def run_shared_carrier(tmp_path: Path, *, args=(), ipv4="empty", ipv6="empty",
     tools = tmp_path / "bin"
     tools.mkdir()
     for name, body in {
-        "systemctl": "#!/bin/sh\nexit 0\n",
+        "systemctl": (
+            "#!/bin/sh\n"
+            "for unit do :; done\n"
+            'case "$unit" in\n'
+            '  network-v2-shared-egress.target) state=active;;\n'
+            '  network-v2-gluetun-owned.service) state=$PROVIDER_OWNED;;\n'
+            '  network-v2-gluetun-owned-adapter.service) state=$PROVIDER_ADAPTER;;\n'
+            '  network-v2-browserless-wireguard.service) state=$PROVIDER_WG;;\n'
+            '  network-v2-browserless-provider-carrier.service) state=$PROVIDER_LEGACY;;\n'
+            '  *) exit 90;; esac\n'
+            'case "$1" in\n'
+            '  is-active) test "$state" = active;;\n'
+            '  show) test "$state" != query_error || exit 1; echo "$state";;\n'
+            '  *) exit 91;; esac\n'
+        ),
         "ip": (
             "#!/bin/sh\n"
             "case \"$*\" in\n"
@@ -395,6 +476,8 @@ def run_shared_carrier(tmp_path: Path, *, args=(), ipv4="empty", ipv6="empty",
         env={
             **os.environ,
             "PATH": f"{tools}:{os.environ.get('PATH','')}",
+            **dict(zip(("PROVIDER_OWNED", "PROVIDER_ADAPTER", "PROVIDER_WG", "PROVIDER_LEGACY"),
+                       unit_states, strict=True)),
             "PROVIDER_IPV4": ipv4,
             "PROVIDER_IPV6": ipv6,
             "PROVIDER_OPENAI": openai,
@@ -414,6 +497,25 @@ def run_shared_carrier(tmp_path: Path, *, args=(), ipv4="empty", ipv6="empty",
         [json.loads(line) for line in curl_log.read_text().splitlines()] if curl_log.exists() else [],
         timeout_log.read_text().splitlines() if timeout_log.exists() else [],
     )
+
+
+@pytest.mark.parametrize(("states", "expected"), [
+    (("active", "active", "inactive", "inactive"), "gluetun"),
+    (("inactive", "inactive", "active", "active"), "legacy-wireguard"),
+    (("active", "active", "active", "active"), None),
+    (("active", "active", "inactive", "active"), None),
+    (("activating", "inactive", "active", "active"), None),
+    (("inactive", "inactive", "inactive", "inactive"), 41),
+    (("active", "active", "inactive", "query_error"), None),
+])
+def test_transport_attributes_only_one_complete_realization(tmp_path, states, expected):
+    process, calls, _ = run_shared_carrier(tmp_path, args=("--transport",), unit_states=states)
+    if not isinstance(expected, str):
+        assert process.returncode == (45 if expected is None else expected)
+        assert "READY" not in process.stdout and not calls
+    else:
+        assert process.returncode == 0, process.stderr
+        assert json.loads(process.stdout)["mechanism"] == expected
 
 
 @pytest.mark.parametrize(

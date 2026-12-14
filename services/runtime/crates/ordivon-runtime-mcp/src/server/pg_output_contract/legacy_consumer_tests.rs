@@ -61,7 +61,7 @@
             );
             assert_eq!(
                 schema["$defs"]["PgJobSchedulingState"]["enum"],
-                json!(["pending", "allocated", "released"]),
+                json!(["pending", "allocated", "released", "held_orphaned", "reserved"]),
                 "{tool_name}"
             );
         }

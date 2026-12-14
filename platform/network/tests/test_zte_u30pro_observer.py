@@ -49,11 +49,11 @@ def test_no_active_probes_when_disabled():
     assert x["constraints"]["mutated_device"] is False
 
 
-def test_wrong_model_never_certified():
+def test_explicitly_different_model_is_not_missing():
     def fake(gateway, group):
         return {"model_name": "U30Air"} if group == "identity" else {}
     x = m.observe("192.168.0.1", active=False, fetch=fake)
-    assert x["device_identity"] == "UNKNOWN_OR_DIFFERENT"
+    assert x["device_identity"] == "MODEL_MISMATCH"
 
 
 def test_vendor_transport_is_get_only_and_whitelisted(monkeypatch):
@@ -77,12 +77,44 @@ def test_vendor_transport_is_get_only_and_whitelisted(monkeypatch):
     assert "queryAccessPointInfo" not in " ".join(args)
 
 
-def test_timeout_remains_unknown(monkeypatch):
+def test_timeout_has_distinct_read_failure(monkeypatch):
     import subprocess
 
     def fail(gateway, group):
         raise subprocess.TimeoutExpired(["curl"], 9)
 
     x = m.observe("192.168.0.1", active=False, fetch=fail)
-    assert x["device_identity"] == "UNKNOWN_OR_DIFFERENT"
-    assert all(v["standing"] == "UNKNOWN" for v in x["device"].values())
+    assert x["device_identity"] == "MODEL_NOT_OBSERVED"
+    assert all(v["standing"] == "READ_TIMEOUT" for v in x["device"].values())
+
+
+@pytest.mark.parametrize(("code", "want"), [(28, "READ_TIMEOUT"), (7, "READ_FAILED")])
+def test_curl_deadline_is_not_a_generic_transport_failure(monkeypatch, code, want):
+    import subprocess
+
+    def run(args, **_):
+        return subprocess.CompletedProcess(args, code, "", "SYNTHETIC_PRIVATE")
+
+    monkeypatch.setattr(m.subprocess, "run", run)
+    result = m.observe("192.168.0.1", active=False)
+    assert result["device"]["identity"]["standing"] == want
+    assert "SYNTHETIC_PRIVATE" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(("raw", "expected", "model"), [
+    ({"model_name": "MU5358", "wifi_onoff_state": "0"}, "OBSERVED", "MU5358_CONFIRMED"),
+    ({"wifi_onoff_state": False}, "OBSERVED", "MODEL_NOT_OBSERVED"),
+    ({"model_name": "U30Air", "wifi6_mode": ""}, "NO_USABLE_FIELDS", "MODEL_MISMATCH"),
+    ({"model_name": "  ", "wifi6_mode": "  "}, "NO_USABLE_FIELDS", "MODEL_NOT_OBSERVED"),
+    ({"wifi_onoff_state": 0}, "OBSERVED", "MODEL_NOT_OBSERVED"),
+    ({"model_name": 0, "ssid": "SYNTHETIC_PRIVATE"}, "NO_USABLE_FIELDS", "MODEL_NOT_OBSERVED"),
+])
+def test_usable_allowlisted_field_defines_observation(raw, expected, model):
+    r = m.observe("192.168.0.1", active=False,
+                  fetch=lambda _, group: m.project(group, raw))
+    wifi = r["device"]["wifi"]
+    assert wifi["standing"] == expected
+    assert r["device_identity"] == model
+    if expected == "OBSERVED":
+        assert json.dumps(wifi["fields"]["wifi_onoff_state"]) == json.dumps(raw["wifi_onoff_state"])
+    assert "SYNTHETIC_PRIVATE" not in json.dumps(r)

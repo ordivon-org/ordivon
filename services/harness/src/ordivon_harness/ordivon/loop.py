@@ -35,10 +35,9 @@ from .provider_lifecycle import ProviderCallLifecycle, ProviderLifecycleError
 from .run_contract import AgentLoopResult, RunBudget, RunStopCode
 from .run_recovery import (
     _decide_turn_progress,
-    _observation_evidence_signature,
     _recover_tool_batch,
     _retained_tool_calls,
-    _search_evidence,
+    _restore_evidence,
 )
 from .run_store_port import (
     HarnessProviderCallRecoveryRequired,
@@ -48,7 +47,11 @@ from .run_store_port import (
 from ..agent_tool_observation import HarnessToolObservation
 from .tool_bridge import ToolBridge
 from .tool_errors import ToolBridgeError, ToolBridgeErrorKind
-from .turn_projection import AgentTurnProjectionError, AgentTurnProjector
+from .turn_projection import (
+    AgentTurnProjectionError,
+    AgentTurnProjector,
+    malformed_conclusion_feedback,
+)
 
 _OBSERVATION_ONLY_TOOLS = frozenset(
     {
@@ -399,17 +402,7 @@ class OrdivonAgentLoop:
         )
 
         retained_calls = _retained_tool_calls(messages)
-        evidence_signatures: set[str] = set()
-        search_evidence: dict[tuple[str, str], set[str]] = {}
-        for observation in observations:
-            if observation.status != "observed":
-                continue
-            call = retained_calls.get(observation.tool_call_id)
-            if observation.tool_name == "search_workspace" and call is not None:
-                for search_key, matches in _search_evidence(call, observation):
-                    search_evidence.setdefault(search_key, set()).update(matches)
-            else:
-                evidence_signatures.add(_observation_evidence_signature(observation))
+        evidence_signatures, search_evidence = _restore_evidence(observations, retained_calls)
 
         observed_wall_time_ms = self.clock_ms()
         if observed_wall_time_ms < 0:
@@ -874,8 +867,8 @@ class OrdivonAgentLoop:
                             (
                                 f"Runtime Tool {call.name} is unavailable for this turn: "
                                 f"{external_observation_gate_reason}. No physical dispatch "
-                                "occurred. Do not substitute another Runtime Tool name; "
-                                "choose an available Harness cognition action or "
+                                "occurred. Do not retry an unavailable Tool name; "
+                                "choose an actually admitted Tool, available cognition action or "
                                 "submit_run_conclusion instead."
                             )
                             if call.argument_error == "unavailable_tool"
@@ -1032,13 +1025,17 @@ class OrdivonAgentLoop:
                             "role": "user",
                             "content": (
                                 "Harness external observation gate is now closed: "
-                                f"{gate_reason}. External Tools will not be admitted on "
-                                "the next turn. Consume the observations already present "
-                                "and choose a conclusion or an available Harness cognition "
-                                "transition; do not retry unavailable external Tool names."
+                                f"{gate_reason}. Consume observations already present. "
+                                "Only the next exact Tool surface is available; choose an "
+                                "admitted action, a conclusion or an available Harness "
+                                "cognition transition. Do not retry unavailable Tool names."
                             ),
                         }
                     )
+            elif action_progress:
+                # A successfully observed action can discharge a soft observation gate.
+                # Hard budgets are rechecked independently before every projection.
+                external_observation_gate_reason = None
             return None
 
         def restore_projected_cognition_overlay() -> AgentLoopResult | None:
@@ -1056,6 +1053,7 @@ class OrdivonAgentLoop:
                     restored = structured_restorer(
                         tuple(messages),
                         tuple(observations),
+                        consumed_model_call_ids=frozenset(seen_model_call_ids),
                     )
                     if not isinstance(restored, dict) or set(restored) != {
                         "preCallerToolMessages",
@@ -1196,26 +1194,9 @@ class OrdivonAgentLoop:
             recovered_prior_ids = {
                 observation.tool_call_id for observation in recovered.prior_observations
             }
-            evidence_signatures.clear()
-            search_evidence.clear()
-            for retained_observation in observations:
-                if (
-                    retained_observation.status != "observed"
-                    or retained_observation.tool_call_id in recovered_prior_ids
-                ):
-                    continue
-                retained_call = retained_calls.get(retained_observation.tool_call_id)
-                if (
-                    retained_observation.tool_name == "search_workspace"
-                    and retained_call is not None
-                ):
-                    for search_key, matches in _search_evidence(
-                        retained_call,
-                        retained_observation,
-                    ):
-                        search_evidence.setdefault(search_key, set()).update(matches)
-                else:
-                    evidence_signatures.add(_observation_evidence_signature(retained_observation))
+            evidence_signatures, search_evidence = _restore_evidence(
+                observations, retained_calls, exclude_call_ids=recovered_prior_ids,
+            )
 
             if execution_deadline_expired():
                 return stop(
@@ -1296,15 +1277,34 @@ class OrdivonAgentLoop:
                 return stop(RunStopCode.BUDGET_EXHAUSTED)
             sequence = model_calls + 1
             turn_id = f"turn:{harness_run_id.removeprefix('harness-run:')}:{sequence}"
-            if (
-                tool_calls >= self.budget.max_tool_calls
-                and external_observation_gate_reason is None
-            ):
+            tool_budget_exhausted = tool_calls >= self.budget.max_tool_calls
+            if tool_budget_exhausted:
                 external_observation_gate_reason = (
                     "external Tool Call budget is exhausted; choose cognition transition "
                     "or conclusion without further external Tool effects"
                 )
+            # The soft observation-only limit is not an authorization decision.
+            # Retain only existing granted non-observation Tools while useful
+            # action is still possible. The stronger no-progress limit and hard
+            # budget continue to withhold the entire external surface.
+            action_only = (
+                external_observation_gate_reason is not None
+                and not tool_budget_exhausted
+                and self.budget.max_observation_only_turns > 0
+                and observation_only_turns >= self.budget.max_observation_only_turns
+                and (
+                    self.budget.max_no_progress_turns == 0
+                    or no_progress_turns < self.budget.max_no_progress_turns
+                )
+            )
             try:
+                runtime_tool_names = (
+                    tuple(
+                        tool.name for tool in self.tool_bridge.definitions()
+                        if tool.name not in self.observation_only_tool_names
+                    )
+                    if action_only else None
+                )
                 projection = self.turn_projector.project(
                     harness_run_id=harness_run_id,
                     turn_id=turn_id,
@@ -1324,7 +1324,8 @@ class OrdivonAgentLoop:
                         observation_only_turns=observation_only_turns,
                         no_progress_turns=no_progress_turns,
                     ),
-                    admit_runtime_tools=(external_observation_gate_reason is None),
+                    admit_runtime_tools=(external_observation_gate_reason is None or action_only),
+                    runtime_tool_names=runtime_tool_names,
                     transient_working_set_digest=transient_working_set_digest,
                     caller_ingress_messages=tuple(caller_ingress_messages),
                     pre_caller_tool_exchange_messages=tuple(pre_caller_tool_exchange_messages),
@@ -1767,56 +1768,58 @@ class OrdivonAgentLoop:
                     detail=f"duplicate Model Call identity: {result.model_call_id}",
                 )
             seen_model_call_ids.add(result.model_call_id)
-            if len(result.tool_calls) == 1:
+            feedback = malformed_conclusion_feedback(result)
+            if feedback is not None:
                 potential_control = result.tool_calls[0]
-                if (
-                    potential_control.name == "submit_run_conclusion"
-                    and potential_control.argument_error is not None
+                if conclusion_corrections >= self.budget.max_conclusion_corrections:
+                    return stop(
+                        RunStopCode.INVALID_MODEL_OUTPUT,
+                        detail=(
+                            "Conclusion correction budget exhausted after malformed "
+                            "Harness conclusion control: "
+                            f"{potential_control.argument_error}"
+                        ),
+                    )
+                conclusion_corrections += 1
+                messages.append(feedback)
+                contract = getattr(self.tool_bridge, "contract", None)
+                privacy = getattr(contract, "privacy", None)
+                if working_view is not None and (
+                    privacy is None
+                    or (privacy.allow_model_content and privacy.allow_tool_content)
                 ):
-                    if conclusion_corrections >= self.budget.max_conclusion_corrections:
-                        return stop(
-                            RunStopCode.INVALID_MODEL_OUTPUT,
-                            detail=(
-                                "Conclusion correction budget exhausted after malformed "
-                                "Harness conclusion control: "
-                                f"{potential_control.argument_error}"
-                            ),
-                        )
-                    conclusion_corrections += 1
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                "Harness conclusion control was malformed and did not "
-                                "dispatch. Correct the candidate using the Provider/owner "
-                                "rejection reason below; use available tools or evidence "
-                                f"only when relevant: {potential_control.argument_error}"
-                            ),
-                        }
+                    if (
+                        transient_working_set_digest is not None
+                        and transient_working_set_digest != working_view.working_set_digest
+                    ):
+                        pre_caller_tool_exchange_messages.clear()
+                        post_caller_tool_exchange_messages.clear()
+                    transient_working_set_digest = working_view.working_set_digest
+                    post_caller_tool_exchange_messages.append(dict(feedback))
+                recorder.record(
+                    "conclusion_rejected",
+                    {
+                        "conclusionName": potential_control.name,
+                        "argumentError": potential_control.argument_error,
+                        "correction": conclusion_corrections,
+                        "conclusionCorrection": conclusion_corrections,
+                        "safeToCorrect": True,
+                    },
+                )
+                try:
+                    bind_run_state()
+                except ToolBridgeError as state_error:
+                    return stop(RunStopCode.RUNTIME_UNKNOWN, detail=str(state_error))
+                except Exception as state_error:  # noqa: BLE001
+                    return stop(
+                        RunStopCode.HARNESS_FAILED,
+                        detail=(f"{type(state_error).__name__}: {state_error}"),
                     )
-                    recorder.record(
-                        "conclusion_rejected",
-                        {
-                            "conclusionName": potential_control.name,
-                            "argumentError": potential_control.argument_error,
-                            "correction": conclusion_corrections,
-                            "conclusionCorrection": conclusion_corrections,
-                            "safeToCorrect": True,
-                        },
-                    )
-                    try:
-                        bind_run_state()
-                    except ToolBridgeError as state_error:
-                        return stop(RunStopCode.RUNTIME_UNKNOWN, detail=str(state_error))
-                    except Exception as state_error:  # noqa: BLE001
-                        return stop(
-                            RunStopCode.HARNESS_FAILED,
-                            detail=(f"{type(state_error).__name__}: {state_error}"),
-                        )
-                    continue
+                continue
             if external_observation_gate_reason is not None and any(
                 call.name != WORKING_SET_HISTORY_CONTROL_NAME
                 and call.argument_error != "unavailable_tool"
+                and call.name not in {tool.name for tool in request.tools}
                 for call in result.tool_calls
             ):
                 return stop(

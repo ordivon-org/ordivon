@@ -14,7 +14,7 @@ Before a non-trivial change, read [`README.md`](README.md) and [`AGENTS.md`](AGE
 
 ## Ground rules
 
-- Do not import another owner's internals; cross-owner effects go through the owners' explicit contracts (`tools/repo/owners.toml`, `tools/repo/dependency_contracts.toml`).
+- Do not import another owner's internals; cross-owner effects go through the owners' explicit contracts (`tools/repo/dependency_contracts.toml`).
 - Keep source relocation separate from semantic changes, in separate pull requests.
 - Prefer the smallest verified contribution. Delete or reuse before creating new custom machinery.
 - Do not unify lockfiles, environments or releases across owners as a cleanup shortcut.

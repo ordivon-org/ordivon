@@ -33,8 +33,7 @@ exists before a public DNS name becomes reachable.
 
 ## Toolchain
 
-- OpenTofu 1.12.6
-- Cloudflare provider 5.25.0
+- OpenTofu and Cloudflare provider versions are declared in `versions.tf`
 - provider bytes supplied through the node-local verified filesystem mirror
 
 The provider binary is not vendored into Git. The checked-in lock file pins the selected provider

@@ -97,3 +97,99 @@ try {
             "oversize": "at most 1 MiB",
         }[case]
         assert expected_error in result.stderr
+
+@pytest.mark.parametrize("case", ["valid", "broker-tampered", "script-tampered", "duplicate", "missing", "wrong-digest", "existing", "extra-file"])
+def test_complete_windows_package_stage_has_no_live_effect(tmp_path, case):
+    shell = shutil.which("powershell.exe" if os.name == "nt" else "pwsh")
+    if shell is None:
+        pytest.skip("PowerShell is not installed")
+    source = tmp_path / "source"
+    target = tmp_path / "candidates"
+    source.mkdir()
+    target.mkdir()
+    names = [
+        "ordivon-runtime-pg.exe",
+        "ordivon-windows-pg-job-launcher.exe",
+        "ordivon-windows-privileged-broker.exe",
+        "packaging/windows/materialize-ordivon-runtime-service.ps1",
+        "packaging/windows/activate-ordivon-runtime-pg-service.ps1",
+        "packaging/windows/windows-pg-release-provenance.ps1",
+        "scripts/windows-native-runtime-pg-acceptance.ps1",
+    ]
+    records = []
+    for name in names:
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(name.encode())
+        records.append({"path": name, "size": path.stat().st_size,
+                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+    rd, ld = records[0]["sha256"], records[1]["sha256"]
+    manifest = {
+        "schemaVersion": 1,
+        "kind": "ordivon.windows-pg-release",
+        "truthRole": "builder-manifest-claim-bound-to-exact-bytes-not-reproducible-build-proof",
+        "source": {"commit": "a"*40, "runtimeTree": "b"*40,
+                   "runtimeSourceArchiveSha256": "c"*64, "cargoLockSha256": "d"*64},
+        "files": records,
+    }
+    if case == "broker-tampered":
+        (source / names[2]).write_bytes(b"x")
+    elif case == "script-tampered":
+        (source / names[3]).write_bytes(b"x")
+    elif case == "duplicate":
+        records[-1] = records[0]
+    elif case == "missing":
+        records.pop()
+    elif case == "extra-file":
+        (source / "scripts" / "unexpected.ps1").write_bytes(b"unexpected")
+    elif case == "existing":
+        (target / ("a"*40)).mkdir()
+        (target / ("a"*40) / "preserve").write_bytes(b"existing")
+    raw = json.dumps(manifest).encode()
+    (source / "manifest.json").write_bytes(raw)
+    md = hashlib.sha256(raw).hexdigest() if case != "wrong-digest" else "0"*64
+    probe = tmp_path / "stage.ps1"
+    probe.write_text("""
+param($Helper,$Source,$Target,$Rd,$Ld,$Md)
+$ErrorActionPreference='Stop'
+. $Helper
+try {
+    Stage-OrdivonWindowsPgReleaseCandidate -PackageRoot $Source -CandidateRoot $Target -ExpectedSourceCommit ('a'*40) -ExpectedManifestSha256 $Md -ExpectedRuntimeSha256 $Rd -ExpectedLauncherSha256 $Ld | ConvertTo-Json -Compress
+} catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 2
+}
+""", encoding="utf-8")
+    result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(probe),
+                             str(HELPER), str(source), str(target), rd, ld, md],
+                            capture_output=True, text=True, timeout=30, check=False)
+    if case == "valid":
+        assert result.returncode == 0, result.stderr
+        receipt = json.loads(result.stdout)
+        assert receipt["serviceChanged"] is False and receipt["replayed"] is False
+        assert receipt["completePackageVerified"] is True and receipt["stagedFiles"] == 8
+        assert receipt["manifestSha256"] == md
+        candidate = target / ("a"*40)
+        assert {str(p.relative_to(candidate)).replace(os.sep, "/")
+                for p in candidate.rglob("*") if p.is_file()} == {*names, "manifest.json"}
+        assert all((candidate / n).read_bytes() == (source / n).read_bytes()
+                   for n in [*names, "manifest.json"])
+        replay = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(probe),
+                                 str(HELPER), str(source), str(target), rd, ld, md],
+                                capture_output=True, text=True, timeout=30, check=False)
+        assert replay.returncode == 0, replay.stderr
+        assert json.loads(replay.stdout)["replayed"] is True
+        assert all((candidate / n).read_bytes() == (source / n).read_bytes()
+                   for n in [*names, "manifest.json"])
+        (candidate / names[2]).write_bytes(b"changed existing broker")
+        refused = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(probe),
+                                  str(HELPER), str(source), str(target), rd, ld, md],
+                                 capture_output=True, text=True, timeout=30, check=False)
+        assert refused.returncode == 2
+        assert (candidate / names[2]).read_bytes() == b"changed existing broker"
+    else:
+        assert result.returncode == 2, (result.stdout, result.stderr)
+        if case == "existing":
+            assert (target / ("a"*40) / "preserve").read_bytes() == b"existing"
+        else:
+            assert not list(target.iterdir())

@@ -97,12 +97,14 @@ async def verify_direct_execution(
 ) -> tuple[str, ExecutionReceipt]:
     request_id = "gateway-native-" + secrets.token_hex(6)
     output = "GATEWAY_NATIVE_PG_" + request_id
+    budget = {"scheduling": {"workspaceAccess": {"readOnly": True}}}
     receipt = await gateway.execution_submit(
         capability="execution.linux",
         request_id=request_id,
         workspace_id="ws-gateway-native",
         executable="/usr/bin/printf",
         args=[output],
+        budget=budget,
     )
     assert receipt.native_id.startswith("job-")
     assert receipt.owner_id == "runtime.linux"
@@ -112,8 +114,27 @@ async def verify_direct_execution(
         workspace_id="ws-gateway-native",
         executable="/usr/bin/printf",
         args=[output],
+        budget=budget,
     )
     assert again.native_id == receipt.native_id
+    # Choose from this principal's live route. No prose or tools/list metadata.
+    known = {"jobId": receipt.native_id}
+    discovery = await caller.call_tool(
+        receipt.owner_id,
+        "runtime.describe",
+        {
+            "effectBudget": ["read"],
+            "availableInputKeys": list(known),
+            "requiredSuccessKeys": ["job", "attempts", "artifacts", "scheduling"],
+        },
+    )
+    selection = discovery["inputKeySelection"]
+    assert selection == {"kind": "unique_key_match", "tool": "job.get"}
+    native = await caller.call_tool(receipt.owner_id, selection["tool"], known)
+    assert native["job"]["jobId"] == receipt.native_id
+    assert native["job"]["workspaceId"] == "ws-gateway-native"
+    assert native["scheduling"]["request"]["workspaceAccess"]["readOnly"] is True
+    print("NATIVE_PG_GATEWAY_SCOPE_EXACT_REPLAY_PASS")
     resolution = await gateway.execution_resolve(
         capability="execution.linux",
         request_id=request_id,

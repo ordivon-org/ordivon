@@ -42,10 +42,6 @@ class ReceiptResolution(TypedDict):
     nextObservation: str
 
 
-def _bytes_digest(raw: bytes) -> str:
-    return "sha256:" + hashlib.sha256(raw).hexdigest()
-
-
 def _object(value: object, field: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError(f"invalid {field} object")
@@ -69,7 +65,7 @@ def _carrier(directory: Path, relative: str) -> Path:
 
 def _bound_object(path: Path, expected: object) -> dict[str, Any]:
     raw = path.read_bytes()
-    if not is_digest(expected) or _bytes_digest(raw) != expected:
+    if not is_digest(expected) or ("sha256:" + hashlib.sha256(raw).hexdigest()) != expected:
         raise ValueError(f"selected evidence digest mismatch: {path.name}")
     return decode_object(raw)
 

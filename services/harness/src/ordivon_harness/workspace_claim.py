@@ -119,25 +119,38 @@ class WorkspaceRunClaim:
             )
         return claim
 
-    def reserve_or_recover(self) -> dict[str, JsonValue]:
-        # GET first: if an earlier reserve response was lost, current Git may
-        # have changed. The *original* source digest remains authoritative.
-        existing = self.get(allow_absent=True)
-        if existing is not None:
-            return self.require_held()
-
+    def _published_workspace_digest(self) -> str:
         workspace = self._call("workspace.get", {
             "schemaVersion": 1, "workspaceId": self.workspace_id,
         })
         if workspace is None or workspace.get("workspaceId") != self.workspace_id:
             raise HarnessWorkspaceAdmissionUnavailable(
-                "native Runtime Workspace identity unavailable before Run-birth pin"
+                "native Runtime Workspace identity unavailable before Run birth"
             )
         digest = workspace.get("sourceStateDigest")
         if not _digest(digest):
             raise HarnessWorkspaceAdmissionUnavailable(
                 "native Workspace exact sourceStateDigest unavailable"
             )
+        return digest
+
+    def reserve_or_recover(self) -> dict[str, JsonValue]:
+        # GET first: if an earlier reserve response was lost, current Git may
+        # have changed. The *original* source digest remains authoritative.
+        existing = self.get(allow_absent=True)
+        if existing is not None:
+            if existing["state"] != "held":
+                raise HarnessWorkspaceAdmissionUnavailable(
+                    "original native Runtime Workspace Claim is not HELD"
+                )
+            # Combined birth can commit the Claim before publishing OPEN.
+            # A HELD row is protection, not proof that its physical carrier
+            # is ready for a new Run. Preserve the original reserve digest;
+            # a later valid current source digest may differ.
+            self._published_workspace_digest()
+            return self.require_held()
+
+        digest = self._published_workspace_digest()
         try:
             self._call("workspace.claim.reserve", {
                 "schemaVersion": 1,

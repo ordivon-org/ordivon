@@ -22,6 +22,10 @@ use pg_runtime_ingress::{
     run_pg_direct_implicit_profile,
 };
 
+#[path = "pg_server/close_proposal.rs"]
+mod pg_close_proposal;
+#[path = "pg_server/artifact_read.rs"]
+mod pg_artifact_read;
 #[path = "pg_server/ingress.rs"]
 mod pg_runtime_ingress;
 #[path = "pg_server/catalog.rs"]
@@ -46,6 +50,7 @@ pub struct PgRuntimeServer {
     // Authentication-bound NEW-Job policy, never a tools/call argument.
     // Core performs historical exact-key recovery before this check.
     required_new_execution_profile: Option<ExecutionProfile>,
+    effect_ceiling: Option<PgEffectCeiling>,
 }
 
 impl PgRuntimeServer {
@@ -56,6 +61,7 @@ impl PgRuntimeServer {
             release: None,
             claim_release_ingress: ClaimReleaseIngress::Ordinary,
             required_new_execution_profile: None,
+            effect_ceiling: None,
         }
     }
     pub fn with_release(
@@ -69,8 +75,30 @@ impl PgRuntimeServer {
             release,
             claim_release_ingress: ClaimReleaseIngress::Ordinary,
             required_new_execution_profile: None,
+            effect_ceiling: None,
         }
     }
+    /// Applied at native server binding, independently for each ingress.
+    /// Repeated restriction is intersection, never replacement.
+    pub fn restrict_effects(mut self, mut limit: PgEffectCeiling) -> Self {
+        if let Some(previous) = &self.effect_ceiling {
+            limit.0.retain(|effect| previous.0.contains(effect));
+        }
+        self.effect_ceiling = Some(limit);
+        self
+    }
+
+    fn check_effect_ceiling(&self, tool: &Tool) -> Result<(), McpError> {
+        let Some(limit) = &self.effect_ceiling else { return Ok(()) };
+        pg_bounded_effects(tool, &limit.0).map(|_| ()).map_err(|reason| {
+            let mut data = json!(reason);
+            data["tool"] = json!(tool.name);
+            data["commitState"] = json!("not_started");
+            data["effectCeiling"] = json!(limit);
+            McpError::invalid_params("Tool exceeds this ingress effect ceiling", Some(data))
+        })
+    }
+
     /// This is ONLY called for a separately authenticated Harness ingress.
     /// Authentication permits original Job/Claim operations, not releasing an
     /// original Run's physical pin. Domain complete-receiver and all-issued

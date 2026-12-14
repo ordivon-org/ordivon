@@ -143,7 +143,7 @@ cleanup_candidate() {
   podman rm -f "$CONTAINER" >/dev/null 2>&1 || true
   if [ -n "$DNS_PID" ]; then kill "$DNS_PID" >/dev/null 2>&1 || true; wait "$DNS_PID" >/dev/null 2>&1 || true; fi
   ip rule del priority "$RULE_PREF" >/dev/null 2>&1 || true
-  if [ -f "$TMP_PROFILE" ] && ip netns list | awk '{print $1}' | grep -qx "$NS"; then
+  if [ -f "$TMP_PROFILE" ] && ip netns list | awk '{print $1}' | grep -x "$NS" >/dev/null; then
     ip netns exec "$NS" env WG_QUICK_USERSPACE_IMPLEMENTATION="$WGGO" wg-quick down "$TMP_PROFILE" >/dev/null 2>&1 || true
   fi
   ip netns del "$NS" >/dev/null 2>&1 || true
@@ -251,14 +251,14 @@ DNS_PID=$!
 ready=0
 for _ in $(seq 1 50); do
   answers=$(ip netns exec "$NS" getent ahostsv4 api.openai.com 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ',' || true)
-  if echo "$answers" | grep -Eq '162\.159\.|172\.66\.'; then ready=1; break; fi
+  if echo "$answers" | grep -E '162\.159\.|172\.66\.' >/dev/null; then ready=1; break; fi
   sleep .2
 done
 [ "$ready" = 1 ]
 OPENAI_DNS=$(ip netns exec "$NS" getent ahostsv4 api.openai.com | awk '{print $1}' | sort -u | tr '\n' ',')
 CHATGPT_DNS=$(ip netns exec "$NS" getent ahostsv4 chatgpt.com | awk '{print $1}' | sort -u | tr '\n' ',')
-echo "$OPENAI_DNS" | grep -Eq '162\.159\.|172\.66\.'
-echo "$CHATGPT_DNS" | grep -Eq '104\.18\.|172\.64\.'
+echo "$OPENAI_DNS" | grep -E '162\.159\.|172\.66\.' >/dev/null
+echo "$CHATGPT_DNS" | grep -E '104\.18\.|172\.64\.' >/dev/null
 
 OPENAI_HTTP=$(ip netns exec "$NS" curl -4 -sS --connect-timeout 6 --max-time 20 -o /dev/null -w '%{http_code}' https://api.openai.com/v1/models)
 CHATGPT_HTTP=$(ip netns exec "$NS" curl -4 -sS --connect-timeout 6 --max-time 20 -o /dev/null -w '%{http_code}' https://chatgpt.com/)

@@ -12,7 +12,7 @@ readiness_deadline=$((SECONDS + 90))
 for _ in $(seq 1 120); do
   if systemctl is-active --quiet "$target" \
     && systemctl is-active --quiet "$service" \
-    && ss -ltn '( sport = :19881 )' | grep -q '127.0.0.1:19881'; then
+    && ss -ltn '( sport = :19881 )' | grep '127.0.0.1:19881' >/dev/null; then
     break
   fi
   sleep 0.25
@@ -20,7 +20,7 @@ done
 
 systemctl is-active --quiet "$target"
 systemctl is-active --quiet "$service"
-ss -ltn '( sport = :19881 )' | grep -q '127.0.0.1:19881'
+ss -ltn '( sport = :19881 )' | grep '127.0.0.1:19881' >/dev/null
 
 probe() {
   local name=$1 url=$2 response="" code=000 tunnel=000 extra="" curl_exit=0 remaining max_time

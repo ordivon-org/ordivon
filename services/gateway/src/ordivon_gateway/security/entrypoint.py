@@ -23,7 +23,7 @@ from .capability_authz import CapabilityAuthorizer, GatewayCapabilityAuthorizati
 from .execution_access import require_http_execution_identity
 from .http_ingress_guard import GatewayHTTPIngressGuard
 from .ingress_identity import tool_context_state
-from .owner_identity import OwnerCallError, _read_private_secret_file
+from .owner_identity import _read_private_secret_file
 from .trusted_operator import TrustedCloudflareOperator
 
 
@@ -49,41 +49,6 @@ def install_tool_security(
                 trusted_operator=trusted_operator,
             )
         )
-
-
-def install_finance_observer_tool(
-    server: MCPServer,
-    *,
-    owner_caller,
-    capability_authorizer: CapabilityAuthorizer | None,
-    require_http_execution_identity: bool,
-) -> None:
-    """Register the fixed Finance operation only on the verified HTTP and purpose-PDP route."""
-    if os.environ.get("ORDIVON_GATEWAY_FINANCE_OBSERVER") == "1":
-        from .authzen_authorizer import (
-            AuthZenAuthorizerError,
-            finance_authority_standing,
-        )
-        from .finance_observer_issuer import ACTION, observe_once, result
-
-        if (
-            owner_caller is None
-            or not require_http_execution_identity
-            or not isinstance(capability_authorizer, AuthZenPrincipalAuthorizer)
-        ):
-            raise RuntimeError(
-                "Finance observer requires verified HTTP and the purpose-specific AuthZEN adapter"
-            )
-
-        @server.tool(name=ACTION)
-        async def finance_observer_read(ctx: Context) -> dict[str, object]:
-            """One operator-configured signed readiness read. No caller-selected operation or credentials."""
-            try:
-                return await observe_once(owner_caller, capability_authorizer, ctx.request_context)
-            except AuthZenAuthorizerError as exc:
-                return result(finance_authority_standing(exc))
-            except OSError, ValueError, KeyError, TypeError, OwnerCallError, TimeoutError:
-                return result("READ_NOT_CONFIRMED")
 
 
 def require_release_access(

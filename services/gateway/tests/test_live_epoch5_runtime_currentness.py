@@ -16,7 +16,6 @@ LIVE_TOOLS = [
     "attention.get",
     "attention.reentry",
     "capability.describe",
-    "capability.resolve",
     "capability.search",
     "execution.cancel",
     "execution.get",
@@ -66,11 +65,9 @@ def test_candidate_retains_epoch5_client_tool_names_when_schema_epoch_advances()
     assert project["requires-python"] == f"=={owner_python}"
 
 
-def test_capability_resolve_implementation_comes_from_real_gateway():
+def test_retired_research_resolver_is_not_a_current_capability():
     from ordivon_gateway.logic.routing import default_routes
     from ordivon_gateway.service import GatewayService
 
-    assert callable(getattr(GatewayService, "capability_resolve", None))
-    routes = default_routes()
-    assert "research.publication.closure" in routes
-    assert routes["research.publication.closure"].category == "research"
+    assert not hasattr(GatewayService, "capability_resolve")
+    assert not any(name.startswith("research.") for name in default_routes())

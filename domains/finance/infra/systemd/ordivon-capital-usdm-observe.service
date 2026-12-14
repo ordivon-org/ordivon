@@ -1,0 +1,22 @@
+[Unit]
+Description=Ordivon Binance USD-M private observation and PG reconciliation
+Wants=network-v2-finance.target
+After=network-v2-finance.target postgresql.service
+Requires=postgresql.service
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=/opt/ordivon/capital-agent/current/domains/capital
+EnvironmentFile=/etc/ordivon-capital-usdm/observer.conf
+Environment=UV_OFFLINE=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/bash scripts/run-usdm-account-session --seconds 86400
+Restart=always
+RestartSec=30s
+SuccessExitStatus=143
+TimeoutStopSec=30s
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

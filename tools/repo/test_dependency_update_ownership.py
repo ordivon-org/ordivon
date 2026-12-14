@@ -65,8 +65,8 @@ def _dependency_update_owner_violations(root, ecosystem, manifests, watch_roots)
 
 class DependencyUpdateOwnershipTests(unittest.TestCase):
     def test_unconsumed_opa_toolchain_pins_are_retired(self):
-        """Capital uses native Python; Artifact binds an external release OPA carrier."""
-        for owner in ("domains/capital", "capabilities/artifact"):
+        """Finance uses native Python; Artifact binds an external release OPA carrier."""
+        for owner in ("domains/finance", "capabilities/artifact"):
             manifest = tomllib.loads((ROOT / owner / "mise.toml").read_text(encoding="utf-8"))
             self.assertNotIn("opa", manifest["tools"], f"{owner} must not install unused OPA")
         # Do not confuse an unconsumed Mise version pin with Artifact's actual
@@ -116,10 +116,27 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
 
     def test_python_uv_lock_has_one_updater(self):
         renovate = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
-        # Python uv and Mise tool versions have distinct canonical file owners.
-        # Dependabot continues to own npm/Cargo/Nix, so enabling those Renovate
-        # managers would create competing dependency update authorities.
-        self.assertEqual(set(renovate["enabledManagers"]), {"pep621", "mise"})
+        config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text(encoding="utf-8"))
+        entries = [item for item in config["updates"] if item["package-ecosystem"] == "uv"]
+        self.assertEqual(len(entries), 1)
+        native = entries[0]
+        # Omission restores GitHub's release-age delay. YAML false is not integer zero.
+        cooldown = native.get("cooldown", {})
+        self.assertEqual(cooldown, {"default-days": 0})
+        self.assertIs(type(cooldown["default-days"]), int)
+        self.assertEqual(native["schedule"]["interval"], "weekly")
+        self.assertEqual(native["groups"]["same-dependency"]["group-by"], "dependency-name")
+
+        # Each uv.lock and its sibling PEP 621 manifest move as a single unit.
+        paths = subprocess.check_output(["git", "ls-files", "-z", "*uv.lock"], cwd=ROOT)
+        tracked = {PurePosixPath(p).with_name("pyproject.toml").as_posix()
+                   for p in paths.decode().split("\0") if p}
+        primary = {directory.lstrip("/") + "/pyproject.toml" for directory in native["directories"]}
+        residual = set(renovate["pep621"]["includePaths"])
+        self.assertTrue(primary)
+        self.assertTrue(primary.isdisjoint(residual))
+        self.assertEqual(primary | residual, tracked)
+        self.assertIn("pep621", renovate["enabledManagers"])
         self.assertTrue(renovate["lockFileMaintenance"]["enabled"])
         self.assertEqual(
             renovate["packageRules"],
@@ -128,9 +145,13 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
                 {"matchManagers": ["mise"], "groupName": "Mise {{depName}}"},
             ],
         )
-        config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text(encoding="utf-8"))
-        ecosystems = [item["package-ecosystem"] for item in config["updates"]]
-        self.assertNotIn("uv", ecosystems)
+        self.assertEqual(renovate["gomod"]["includePaths"], [
+            "platform/network/providers/surfshark/go.mod"
+        ])
+        scoped_module = "/platform/network/providers/surfshark"
+        for item in config["updates"]:
+            if item["package-ecosystem"] == "gomod":
+                self.assertNotIn(scoped_module, item.get("directories", [item.get("directory")]))
 
     def test_mise_toolchain_updates_have_one_nonduplicated_owner(self):
         """Mise pins are real consumers, not covered by Python-only Renovate."""
@@ -139,7 +160,7 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
         self.assertTrue(
             (ROOT / "mise.toml").is_file(), "no root Mise consumer for the manager"
         )
-        self.assertEqual(set(renovate["enabledManagers"]), {"pep621", "mise"})
+        self.assertIn("mise", renovate["enabledManagers"])
         self.assertNotIn(
             "mise", {row["package-ecosystem"] for row in config["updates"]}
         )
@@ -213,7 +234,7 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
         cargo = by_ecosystem["cargo"]
         self.assertEqual(
             set(cargo["directories"]),
-            {"/services/harness", "/services/runtime"},
+            {"/services/harness", "/services/runtime", "/domains/game", "/capabilities/media/native-parquet"},
         )
         self.assertEqual(
             cargo["groups"]["same-dependency"], {"group-by": "dependency-name"}

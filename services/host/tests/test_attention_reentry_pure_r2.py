@@ -54,6 +54,7 @@ def _expected_prefix(delta, count, actor, after, cursors):
         }
         if kind == "topic":
             item["resumeAfterSequence"] = cursors.get(ref, 0)
+            item["resumeCursor"] = {"topicRef": ref, "afterSequence": cursors.get(ref, 0)}
         items.append(item)
     trimmed = count != len(delta["events"])
     return {
@@ -66,6 +67,10 @@ def _expected_prefix(delta, count, actor, after, cursors):
         "rawEventCount": count,
         "hasMore": trimmed or delta["hasMore"],
         "nextAfterSequence": prefix[-1]["changeSequence"] if trimmed else delta["nextAfterSequence"],
+        "nextCursor": {
+            "actorRef": actor,
+            "afterSequence": prefix[-1]["changeSequence"] if trimmed else delta["nextAfterSequence"],
+        },
         "rankingApplied": False,
         "truthBoundary": "rebuildable re-entry navigation only; no score, priority, assignment, scheduling, or foreign truth ownership",
     }
@@ -131,6 +136,7 @@ _TRIM_BUDGET = len(canonical_bytes(
 @example(case=(_delta([]), 99, {}), sampled_budget=100000, actor="actor:agent:独立消费者")
 def test_reentry_is_maximal_lossless_prefix_under_exact_wire_budget(case, sampled_budget, actor):
     delta, after, cursors = case
+    delta = dict(delta, actorRef=actor, afterSequence=after)
     before = deepcopy((delta, cursors))
     events = delta["events"]
     # The query consumer needs exactly the distinct Topic references.
@@ -153,9 +159,9 @@ def test_reentry_is_maximal_lossless_prefix_under_exact_wire_budget(case, sample
         fits = [candidate for candidate, size in zip(alternatives, lengths) if size <= budget]
         if not fits:
             with pytest.raises(ValueError, match="cannot fit one re-entry navigation item"):
-                project_reentry(delta, actor_ref=actor, after_sequence=after, cursors=cursors, max_bytes=budget)
+                project_reentry(delta, cursors=cursors, max_bytes=budget)
         else:
-            result = project_reentry(delta, actor_ref=actor, after_sequence=after, cursors=cursors, max_bytes=budget)
+            result = project_reentry(delta, cursors=cursors, max_bytes=budget)
             assert result == fits[-1]
             assert len(canonical_bytes(result)) <= budget
         assert (delta, cursors) == before
@@ -176,6 +182,7 @@ def test_full_limit_reentry_matches_independent_prefix_oracle(shape):
     delta = {"events": events, "hasMore": False, "nextAfterSequence": 2000,
              "snapshotHighSequence": 2000}
     actor, after = "actor:汉𠀀", 899
+    delta.update(actorRef=actor, afterSequence=after)
     cursors = {event["navigationRef"]: 2**53-1 for event in events[::7]}
     expected = [_expected_prefix(delta, n, actor, after, cursors) for n in range(1, 501)]
     lengths = [len(canonical_bytes(candidate)) for candidate in expected]
@@ -184,10 +191,8 @@ def test_full_limit_reentry_matches_independent_prefix_oracle(shape):
         fits = [v for v, size in zip(expected, lengths, strict=True) if size <= budget]
         if not fits:
             with pytest.raises(ValueError, match="cannot fit"):
-                project_reentry(delta, actor_ref=actor, after_sequence=after,
-                                cursors=cursors, max_bytes=budget)
+                project_reentry(delta, cursors=cursors, max_bytes=budget)
         else:
-            result = project_reentry(delta, actor_ref=actor, after_sequence=after,
-                                     cursors=cursors, max_bytes=budget)
+            result = project_reentry(delta, cursors=cursors, max_bytes=budget)
             assert result == fits[-1]
             assert len(canonical_bytes(result)) <= budget

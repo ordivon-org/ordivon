@@ -7,14 +7,12 @@ remain distinct from present file observations and from execution policy.
 
 from __future__ import annotations
 
-import json
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
-
 from .assets import UnstableBlobError, hash_file
+from .models import _validator
 from .production_source_io import canonical_relative_file_path, read_bound_object, relative_child
 
 _KIND = "ordivon.media.operation-lineage"
@@ -119,12 +117,7 @@ def project_operation_impact(
         return None
     lineage_path = _read_production_file(root, _NAME)
     lineage, source_digest = read_bound_object(lineage_path)
-    schema = json.loads(
-        (Path(__file__).resolve().parents[2] / "schemas/operation-lineage.schema.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    Draft202012Validator(schema).validate(lineage)
+    _validator("operation-lineage.schema.json").validate(lineage)
     if lineage["kind"] != _KIND or lineage["productionId"] != production["id"]:
         raise ValueError("operation lineage does not match selected Production identity")
     steps = lineage["operations"]

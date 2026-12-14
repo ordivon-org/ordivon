@@ -14,9 +14,11 @@ from typing import Any
 import psycopg
 
 from .collection_pagination import (
+    COLLECTION_MAX_ITEMS,
     DEFAULT_COLLECTION_MAX_BYTES,
     DEFAULT_SPACE_MAX_BYTES,
     MIN_SPACE_MAX_BYTES,
+    SMALL_COLLECTION_MAX_ITEMS,
     bounded_page,
     validate_max_bytes,
 )
@@ -45,8 +47,8 @@ class SocialSpaceReadQueries:
         if (
             type(participant_limit) is not int
             or type(topic_limit) is not int
-            or not 1 <= participant_limit <= 200
-            or not 1 <= topic_limit <= 200
+            or not 1 <= participant_limit <= SMALL_COLLECTION_MAX_ITEMS
+            or not 1 <= topic_limit <= SMALL_COLLECTION_MAX_ITEMS
         ):
             raise InvalidArgumentError("embedded participant/topic limits must be in [1,200]")
         validate_max_bytes(max_bytes, minimum=MIN_SPACE_MAX_BYTES)
@@ -68,7 +70,7 @@ class SocialSpaceReadQueries:
         limit: int = 100,
         max_bytes: int = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> dict[str, Any]:
-        if type(limit) is not int or not 1 <= limit <= 500:
+        if type(limit) is not int or not 1 <= limit <= COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,500]")
         validate_max_bytes(max_bytes)
         with self._connect() as conn, conn.transaction():
@@ -109,7 +111,7 @@ class SocialSpaceReadQueries:
         limit: int = 100,
         max_bytes: int = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> dict[str, Any]:
-        if type(limit) is not int or not 1 <= limit <= 500:
+        if type(limit) is not int or not 1 <= limit <= COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,500]")
         validate_max_bytes(max_bytes)
         with self._connect() as conn, conn.transaction():
@@ -161,7 +163,7 @@ class SocialSpaceReadQueries:
         before_space_ref: str | None = None,
         max_bytes: int = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> dict[str, Any]:
-        if type(limit) is not int or not 1 <= limit <= 200:
+        if type(limit) is not int or not 1 <= limit <= SMALL_COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,200]")
         if (before_created_at is None) != (before_space_ref is None):
             raise InvalidArgumentError("before_created_at and before_space_ref must be supplied together")

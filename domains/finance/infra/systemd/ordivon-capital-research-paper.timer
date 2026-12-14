@@ -1,0 +1,10 @@
+[Unit]
+Description=Resume due Finance forward Paper cohorts at seven minutes past the hour
+
+[Timer]
+OnCalendar=*-*-* *:07:00 UTC
+Persistent=true
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

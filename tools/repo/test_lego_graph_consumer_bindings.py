@@ -10,42 +10,6 @@ from tools.repo import check_architecture_docs as module
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_phase1_web_cross_security_effect_and_http_lego_boundaries() -> None:
-    """Validate declared roles/evidence; native Web tests verify HTTP behavior."""
-    plan = json.loads(
-        (ROOT / "apps/web/planning/lego-plan-r1.json").read_text(encoding="utf-8")
-    )
-    nodes = {n["id"]: n for n in plan["nodes"]}
-    assert set(nodes) == {f"W0{i}" for i in range(1, 7)}
-    module.validate_owner_lego_graph(plan)
-    module.validate_owner_lego_dependencies(plan, "apps/web")
-    module.validate_owner_lego_source_evidence(
-        ROOT, "apps/web/planning/lego-plan-r1.json", plan
-    )
-    # This repository gate validates graph roles and source evidence only.
-    # HTTP dispatch, Security admission, exact replay and commit behavior are
-    # exercised through createWebApp in the native Web acceptance suite.
-    # Do not require private functions to live in one source file or keep
-    # historical names: those literals do not establish runtime behavior.
-
-    assert {"W03", "W04"} <= set(nodes["W05"]["dependencies"])
-    assert {f"W0{i}" for i in range(1, 6)} == set(nodes["W06"]["dependencies"])
-    assert {edge["from"] for edge in plan["edges"]
-            if edge["to"] == "W06" and edge["type"] == "COMPOSITION"} == {
-                f"W0{i}" for i in range(1, 6)
-            }
-    for node in nodes.values():
-        assert all(node.get(key) for key in
-                   ("inputs", "outputs", "behavioralContract", "acceptance", "evidence"))
-        assert "UNKNOWN" in node["sourceStanding"]
-        for witness in node["consumerBindings"]:
-            assert witness["standing"] in {
-                "SOURCE_HANDLER_OR_TEST_NOT_INSTALLED",
-                "SOURCE_BOOTSTRAP_ONLY", "STATIC_TEST_ONLY",
-            }
-            assert (ROOT / witness["path"]).is_file()
-    # This is a source-only claim: CI cannot elevate it to installed/domain PASS.
-    assert all("DEPLOYED_CURRENTNESS_UNKNOWN" in n["sourceStanding"] for n in nodes.values())
 
 def test_skills_r21_semantic_node_consumer_source_falsification() -> None:
     """A new Skills LEGO must point to a real source-defined consumer surface.
@@ -95,49 +59,15 @@ def test_skills_r21_semantic_node_consumer_source_falsification() -> None:
         qualify_source_symbols(falsified)
 
 
-def test_gateway_native_recipes_exist_and_retired_worker_is_not_an_owner() -> None:
-    import ast
-
+def test_gateway_retired_recipe_and_worker_are_not_current_owners() -> None:
     plan = json.loads(
         (ROOT / "services/gateway/planning/lego-plan-r1.json").read_text(encoding="utf-8")
     )
-    native = {
-        "G08": [
-            ("src/ordivon_gateway/service.py", "GatewayService", "capability_resolve"),
-            ("tests/test_research_capability_resolution.py", None,
-             "test_research_resolve_binds_exact_current_skill_without_executing_it"),
-        ],
-    }
-    for identity, sources in native.items():
-        lego = next(item for item in plan["nodes"] if item["id"] == identity)
-        assert lego["inputs"] and lego["outputs"] and lego["behavioralContract"]
-        assert lego["environmentQualification"]["installed"] == "UNKNOWN"
-        assert lego["formalObligations"]
-        for path, cls_name, method in sources:
-            source = ROOT / "services/gateway" / path
-            assert source.is_file()
-            syntax = ast.parse(source.read_text(encoding="utf-8"))
-            member = syntax.body
-            if cls_name is not None:
-                owner = next(
-                    (item for item in syntax.body
-                     if isinstance(item, ast.ClassDef) and item.name == cls_name),
-                    None,
-                )
-                assert owner is not None
-                member = owner.body
-            assert any(
-                isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and item.name == method for item in member
-            ), (identity, path, method)
-    # A retired source can no longer count as an installed or source-qualified LEGO.
-    assert all(node["id"] != "G09" for node in plan["nodes"])
-    assert all("G09" not in (edge["from"], edge["to"]) for edge in plan["edges"])
+    retired = {"G08", "G09"}
+    assert not retired.intersection(node["id"] for node in plan["nodes"])
+    assert all(not retired.intersection((edge["from"], edge["to"])) for edge in plan["edges"])
     assert not (ROOT / "services/gateway/src/ordivon_gateway/external_worker.py").exists()
-    assert not any(
-        edge["from"] == "G08" and edge["to"] == "G03" and edge["type"] == "AUTHORITY"
-        for edge in plan["edges"]
-    )
+    assert not (ROOT / "services/gateway/src/ordivon_gateway/logic/research_routes.py").exists()
 
 
 def test_composition_r21_crossdomain_consumers_are_actual_source_symbols() -> None:
@@ -151,10 +81,6 @@ def test_composition_r21_crossdomain_consumers_are_actual_source_symbols() -> No
 
     plan = json.loads(
         (ROOT / "packages/composition/planning/lego-plan-r1.json").read_text(encoding="utf-8")
-    )
-
-    authority_plan = json.loads(
-        (ROOT / "catalogs/authorities/planning/lego-plan-r1.json").read_text(encoding="utf-8")
     )
 
     def qualify(candidate: dict, owner_path: str, expected_ids: set[str]) -> None:
@@ -194,7 +120,6 @@ def test_composition_r21_crossdomain_consumers_are_actual_source_symbols() -> No
 
     scoped = {"kind": plan["kind"], "nodes": [v for v in plan["nodes"] if v["id"] in {"C07", "C08", "C09"}]}
     qualify(scoped, "packages/composition", {"C07", "C08", "C09"})
-    qualify(authority_plan, "catalogs/authorities", {"NX01"})
     forged = copy.deepcopy(scoped)
     forged["nodes"][1]["consumerBindings"][0]["symbols"] = ["made_up_lego_consumer"]
     with pytest.raises(AssertionError):

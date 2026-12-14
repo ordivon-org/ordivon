@@ -379,12 +379,12 @@ mod cargo_issuer_environment_tests {
         let actual = pg_workspace_tool_environment(Default::default(), false, cache, None, None);
         assert_eq!(actual["XDG_CACHE_HOME"], "/runtime/cache/workspaces/ws-A");
         assert_eq!(
-            actual["PYTHONPYCACHEPREFIX"],
-            "/runtime/cache/workspaces/ws-A/python-bytecode"
+            Path::new(&actual["PYTHONPYCACHEPREFIX"]),
+            Path::new("/runtime/cache/workspaces/ws-A/python-bytecode")
         );
         assert_eq!(
-            actual["RUFF_CACHE_DIR"],
-            "/runtime/cache/workspaces/ws-A/ruff"
+            Path::new(&actual["RUFF_CACHE_DIR"]),
+            Path::new("/runtime/cache/workspaces/ws-A/ruff")
         );
         assert!(!actual.contains_key("UV_PROJECT_ENVIRONMENT"));
         let custom = std::collections::BTreeMap::from([
@@ -429,7 +429,10 @@ mod cargo_issuer_environment_tests {
             Some(shared),
             None,
         );
-        assert_eq!(a["UV_CACHE_DIR"], "/runtime/cache/shared/uv");
+        assert_eq!(
+            Path::new(&a["UV_CACHE_DIR"]),
+            Path::new("/runtime/cache/shared/uv")
+        );
         assert_eq!(a["UV_CACHE_DIR"], b["UV_CACHE_DIR"]);
         assert_ne!(a["XDG_CACHE_HOME"], b["XDG_CACHE_HOME"]);
         assert!(!a.contains_key("UV_PROJECT_ENVIRONMENT"));

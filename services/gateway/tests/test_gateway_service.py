@@ -100,11 +100,11 @@ def test_windows_context_is_dynamic_data_not_gateway_schema_enum() -> None:
                 "skills.call",
                 "capability.describe",
                 "capability.inquire",
-                "capability.resolve",
                 "capability.search",
                 "execution.submit",
                 "execution.resolve",
                 "execution.get",
+                "execution.inspect",
                 "execution.cancel",
                 "runtime.release.apply",
                 "runtime.release.get",
@@ -583,6 +583,63 @@ def test_execution_get_reobserves_when_terminal_artifacts_lag_summary() -> None:
     assert observed.artifact_ids == ["a.stdout", "a.result"]
     assert observed.artifact_projection_complete is True
     assert [call[1] for call in caller.calls] == ["job.observe", "job.get", "job.observe"]
+
+
+@pytest.mark.parametrize(
+    ("refresh", "count", "complete"),
+    [
+        ({}, 2, True),
+        ({"artifactsAvailable": None}, 2, True),
+        ({"artifactInventoryCount": 3}, 3, False),
+        ({"artifactInventoryCount": True}, 2, None),
+        ({"attemptId": "attempt-B"}, 2, None),
+        ({"attemptId": "attempt-B", "artifactInventoryCount": 2}, 2, True),
+    ],
+)
+def test_refresh_projects_one_observation_and_bounds_legacy_count(refresh, count, complete):
+    caller = FakeOwnerCaller()
+    first = {
+        "jobId": "job-lag",
+        "attemptId": "attempt-A",
+        "status": "working",
+        "attemptState": "running",
+        "executionTerminal": False,
+        "deliveryDisposition": "in_progress",
+        "artifactsAvailable": True,
+        "artifacts": [{"artifactId": "x"}],
+    }
+    latest = {
+        **first,
+        "status": "succeeded",
+        "attemptState": "succeeded",
+        "executionTerminal": True,
+        "deliveryDisposition": "committed",
+        "executionDisposition": "succeeded",
+        "recoveryRequired": False,
+        "exitCode": 0,
+        "artifacts": [{"artifactId": "x"}, {"artifactId": "y"}],
+        **refresh,
+    }
+    caller.responses[("runtime.linux", "job.observe")] = [first, latest]
+    caller.responses[("runtime.linux", "job.get")] = {
+        "job": {"jobId": "job-lag"},
+        "artifacts": {"count": 2},
+    }
+    result = asyncio.run(
+        GatewayService(caller).execution_get("ordivon-exec:v1:runtime.linux:job-lag", wait_ms=7)
+    )
+    assert result.terminal and result.exit_code == 0
+    assert result.state == result.attempt_state == result.execution_disposition == "succeeded"
+    assert result.delivery_disposition == "committed" and result.recovery_required is False
+    assert result.attempt_id == latest["attemptId"]
+    assert result.artifact_ids == ["x", "y"]
+    assert result.artifacts_available is latest["artifactsAvailable"]
+    assert result.artifact_count == count and result.artifact_projection_complete is complete
+    assert [(name, args.get("waitMs")) for _, name, args in caller.calls] == [
+        ("job.observe", 7),
+        ("job.get", None),
+        ("job.observe", 0),
+    ]
 
 
 def test_execution_get_preserves_incomplete_artifact_projection_without_inventing_ids() -> None:
@@ -1135,3 +1192,69 @@ def test_artifact_read_invalid_local_cursor_never_calls_owner(offset, max_bytes)
             )
         )
     assert caller.calls == []
+
+
+def test_execution_submit_preserves_native_budget_via_mcp_owner_call() -> None:
+    caller = FakeOwnerCaller()
+    caller.responses[("runtime.linux", "workspace.exec")] = {
+        "jobId": "job-scope",
+        "status": "accepted",
+        "executionTerminal": False,
+        "deliveryDisposition": "in_progress",
+    }
+    budget = {
+        "scheduling": {
+            "resources": {
+                "cpuMillis": 100,
+                "memoryBytes": 134217728,
+                "pids": 16,
+                "ioIntensive": False,
+            },
+            "workspaceAccess": {"readOnly": True, "readPaths": ["services"], "writePaths": []},
+        },
+    }
+
+    async def scenario() -> None:
+        async with Client(build_server(GatewayService(caller)), raise_exceptions=True) as client:
+            tools = await client.list_tools()
+            submit = next(t for t in tools.tools if t.name == "execution.submit")
+            assert "budget" in submit.input_schema["properties"]
+            result = await client.call_tool(
+                "execution.submit",
+                {
+                    "capability": "execution.linux",
+                    "requestId": "scoped-reader",
+                    "workspaceId": "ws-source",
+                    "executable": "/usr/bin/rg",
+                    "args": ["--fixed-strings", "needle", "services"],
+                    "budget": budget,
+                },
+            )
+            assert not result.is_error
+
+    asyncio.run(scenario())
+    assert len(caller.calls) == 1
+    owner, tool, payload = caller.calls[0]
+    assert (owner, tool) == ("runtime.linux", "workspace.exec")
+    assert payload["execution"]["budget"] == budget
+    assert payload["execution"]["budget"] is not budget
+
+
+def test_execution_submit_omitted_budget_preserves_original_wire_identity() -> None:
+    caller = FakeOwnerCaller()
+    caller.responses[("runtime.linux", "workspace.exec")] = {
+        "jobId": "job-old",
+        "status": "accepted",
+        "executionTerminal": False,
+        "deliveryDisposition": "in_progress",
+    }
+    asyncio.run(
+        GatewayService(caller).execution_submit(
+            capability="execution.linux",
+            request_id="old",
+            workspace_id="ws-old",
+            executable="/usr/bin/true",
+            args=[],
+        )
+    )
+    assert "budget" not in caller.calls[0][2]["execution"]

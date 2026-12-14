@@ -14,6 +14,42 @@ SPEC=importlib.util.spec_from_file_location('artifact_python_environment_test',R
 WRAP_SPEC=importlib.util.spec_from_file_location('artifact_python_wrapper_test',ROOT/'scripts/artifact_python_wrapper.py');W=importlib.util.module_from_spec(WRAP_SPEC);assert WRAP_SPEC and WRAP_SPEC.loader;WRAP_SPEC.loader.exec_module(W)
 
 class ArtifactDeliveryEnvironmentTests(unittest.TestCase):
+    def test_uv_projection_emits_only_selected_package_versions_and_lock_hash(self):
+        import subprocess
+        import sys
+
+        cli = subprocess.run(
+            [sys.executable, "-B", "-m", "scripts.artifact_python_environment", "--emit-uv-projection"],
+            cwd=ROOT, text=True, capture_output=True,
+        )
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        self.assertEqual(json.loads(cli.stdout), M.load_lock())
+        lock = M.load_lock()
+        lock["pythonPackages"]["temporalio"] = "0.0.0"
+        lock["uvProject"]["uvLockSha256"] = "sha256:" + "0" * 64
+        old = json.dumps(lock, sort_keys=True)
+        projected = M.project_uv_lock(lock, ROOT / lock["uvProject"]["path"])
+        self.assertEqual(json.dumps(lock, sort_keys=True), old)
+        self.assertEqual(projected, M.load_lock())
+
+    def test_uv_projection_refuses_unreviewed_selection_or_pyproject_drift(self):
+        lock = M.load_lock()
+        project = ROOT / lock["uvProject"]["path"]
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp)
+            raw = (project / "uv.lock").read_text()
+            (scratch / "pyproject.toml").write_bytes((project / "pyproject.toml").read_bytes())
+            for package in ("new-dist", "JSONSCHEMA", "jsonschema_specs"):
+                with self.subTest(package=package):
+                    (scratch / "uv.lock").write_text(raw + '\n[[package]]\nname = "' + package
+                        + '"\nversion = "1"\nsource = { registry = "https://pypi.org/simple" }\n')
+                    with self.assertRaisesRegex(ValueError, "selection|ambiguous"):
+                        M.project_uv_lock(lock, scratch)
+            (scratch / "uv.lock").write_text(raw)
+            (scratch / "pyproject.toml").write_text("[project]\nname='other'\n")
+            with self.assertRaisesRegex(ValueError, "pyproject"):
+                M.project_uv_lock(lock, scratch)
+
     def test_mise_tool_resolution_uses_selected_path_not_system_bin(self):
         # A GitHub runner may install mise outside /usr/bin. Do not bind to
         # the local machine's binary layout when selecting locked owner tools.

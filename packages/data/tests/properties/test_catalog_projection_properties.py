@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID
@@ -12,9 +11,6 @@ from uuid import UUID
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-
-PACKAGE = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(PACKAGE / "src"))
 
 from ordivon_data.catalog import inspect_catalog
 from ordivon_data.odps_projection import project_catalog, project_odps

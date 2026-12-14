@@ -30,7 +30,7 @@ default-groups = ["dev", "test"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".", "../.."]
-addopts = "-q --strict-markers --strict-config"
+addopts = "-q --strict-markers --strict-config -p no:cacheprovider"
 markers = [
   "integration: requires workstation-managed external tools, runtimes, or services",
 ]

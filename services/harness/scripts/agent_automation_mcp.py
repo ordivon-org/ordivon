@@ -27,7 +27,10 @@ SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-from agent_automation_registry import AgentAutomationRegistryError, CampaignRegistry  # noqa: E402
+from agent_automation_registry import (  # noqa: E402
+    AgentAutomationRegistryError, CampaignInspectionRejected, CampaignRegistry,
+    RejectedCampaignReadback,
+)
 from standard_identifiers import UUID7_PATTERN  # noqa: E402
 from agent_automation_browserless import (  # noqa: E402
     BrowserlessAutomationConfig,
@@ -185,15 +188,20 @@ def _result(value: dict[str, Any], *, error: bool = False) -> CallToolResult:
     )
 
 
-def _tool_error(detail: str, *, effect_commit_state: str | None = None) -> CallToolResult:
+def _tool_error(
+    detail: str, *, effect_commit_state: str | None = None,
+    registry_readback: RejectedCampaignReadback | None = None,
+) -> CallToolResult:
     detail = detail[:1000]
     value: dict[str, Any] = {"detail": detail}
-    # The only extension retained beyond MCP's tool-error mechanism: standards cannot infer
+    # A provider-effect extension: standards cannot infer
     # whether an external provider effect may already exist after admission/response loss.
     if effect_commit_state is not None:
         if effect_commit_state != "unknown":
             raise ValueError("effectCommitState extension only admits unknown")
         value["effectCommitState"] = effect_commit_state
+    if registry_readback is not None:
+        value["registryReadback"] = registry_readback
     return CallToolResult(
         content=[TextContent(type="text", text=detail)],
         structuredContent=value,
@@ -209,6 +217,8 @@ async def _invoke(fn, *args, **kwargs) -> CallToolResult:
         return _tool_error(str(error), effect_commit_state="unknown")
     except BrowserlessAutomationHold as error:
         return _tool_error(str(error))
+    except CampaignInspectionRejected as error:
+        return _tool_error(error.public_detail(), registry_readback=error.readback)
     except (BrowserlessAutomationConflict, AgentAutomationRegistryError, ValueError) as error:
         return _tool_error(str(error))
     except Exception as error:

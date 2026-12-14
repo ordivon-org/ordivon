@@ -75,6 +75,10 @@ EXPECTED_API = {
 REQUIRED_MEMBERS = {
     "anc_canonical/__init__.py",
     "anc_canonical/canonical.py",
+    "ordivon_harness/cli.py",
+    "ordivon_harness/stdout_cli.py",
+    "ordivon_harness/runtime_reattachment.py",
+    "ordivon_harness/runtime_stdout.py",
     "ordivon_harness/agent_run.py",
     "ordivon_harness/agent_plugin.py",
     "ordivon_harness/api.py",
@@ -138,6 +142,7 @@ CLI_COMMANDS = (
     "doctor",
     "status",
     "inspect",
+    "inspect-stdout",
     "explain",
     "run",
     "resume",

@@ -1,0 +1,10 @@
+[Unit]
+Description=Recover the paper deadline worker if inactive
+
+[Timer]
+OnCalendar=*-*-* *:*:20 UTC
+Persistent=true
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target
