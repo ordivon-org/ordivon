@@ -49,16 +49,7 @@ def _git(*args: str) -> str:
         # Pin SourceCut/tree identity to Git objects, not locally configured
         # replacement refs which could spoof a selected task's provenance.
         ["git", "--no-replace-objects", *args],
-        # Preserve the same graft-free immutable Git SourceCut used by the
-        # native affected-owner delta selector.
-        # SourceCut identity must come from the cwd repository. Inherited
-        # GIT_DIR/GIT_OBJECT_DIRECTORY/GIT_CONFIG_* can point to a foreign
-        # object database even when replacing refs and grafts are disabled.
-        env={
-            **{key: value for key, value in os.environ.items()
-               if not key.startswith("GIT_")},
-            "GIT_GRAFT_FILE": os.devnull,
-        },
+        env=affected_owners._source_git_env(),
         check=True,
         text=True,
         capture_output=True,
@@ -566,19 +557,28 @@ def build_plan(
 
 def _native_readbacks(repo: Path, indexed: dict, selected: list[str]) -> dict[str, list[dict]]:
     """Selected Owner declarations only. No Mise execution or receipt qualification."""
-    from exhaustive_coverage import git
+    from functools import partial
+    from ci_mise_source_witness import load_git_blobs
+    from selector_source_contract import _native
 
     routes: dict[str, list[dict]] = {name: [] for name in selected}
+    ids: dict[affected_owners.Owner, bytes] = {}
     for owner in affected_owners.OWNERS:
-        if owner.name not in routes:
-            continue
         path = owner.root + "mise.toml"
-        if path not in indexed:
+        if owner.name not in routes or path not in indexed:
             continue
-        identity = indexed[path]["sourceIdentity"]
-        if not identity.startswith(("100644:blob:", "100755:blob:")):
+        identity = re.fullmatch(r"100(?:644|755):blob:([0-9a-f]{40}|[0-9a-f]{64})", indexed[path]["sourceIdentity"])
+        if not identity:
             raise ValueError("nonregular native readback manifest: " + path)
-        source = git(repo, "cat-file", "blob", identity.split(":")[-1])
+        ids[owner] = identity[1].encode("ascii")
+
+    # Read immutable objects once. Live task discovery can resolve local
+    # overrides and template values absent from the requested Git source.
+    blobs: dict[bytes, bytes] = {}
+    load_git_blobs(partial(_native, repo), list(ids.values()), blobs)
+    for owner, oid in ids.items():
+        path = owner.root + "mise.toml"
+        source = blobs[oid]
         manifest = repo / path
         if manifest.resolve() != manifest or manifest.read_bytes() != source:
             raise ValueError("native readback manifest differs from Git source: " + path)
@@ -627,17 +627,18 @@ def explain_source_impacts(
     if declared_head is not None and source_cut != declared_head:
         raise ValueError("SourceCut mismatch with change plan headRevision")
     cut = source_tools.exact_commit(repo, source_cut)
-    qualify_selector_source(repo, cut, scope="projection")
+    verify_owners = plan.get("verificationOwners")
+    queue_tasks = plan.get("queueVerifyTasks")
+    if not isinstance(verify_owners, list) or not isinstance(queue_tasks, list):
+        raise ValueError("missing verification-owner/task contract")
+    manifests = tuple(o.root + "mise.toml" for o in affected_owners.OWNERS if o.name in verify_owners)
+    qualify_selector_source(repo, cut, scope="projection", manifests=manifests)
     changed = plan.get("changedPaths")
     if not isinstance(changed, list) or len(changed) > 32:
         raise ValueError("bounded source impact requires at most 32 changed paths")
     paths = [affected_owners._normalize(path) for path in changed]
     if len(paths) != len(set(paths)):
         raise ValueError("duplicate changed source path")
-    verify_owners = plan.get("verificationOwners")
-    queue_tasks = plan.get("queueVerifyTasks")
-    if not isinstance(verify_owners, list) or not isinstance(queue_tasks, list):
-        raise ValueError("missing verification-owner/task contract")
     validate_queue_task_selection(verify_owners, queue_tasks, paths)
     # Queue allowlisting alone proves each *provided* task is legitimate,
     # not that every affected consumer was selected. Recompute the complete
@@ -713,7 +714,7 @@ def explain_source_impacts(
             "formalRefinementStanding": "UNKNOWN",
         })
     readbacks = _native_readbacks(repo, indexed, verify_owners)
-    qualify_selector_source(repo, cut, scope="projection")
+    qualify_selector_source(repo, cut, scope="projection", manifests=manifests)
     return {
         "schemaVersion": 1,
         "kind": "ordivon.self-bootstrap-source-impact-explanation",

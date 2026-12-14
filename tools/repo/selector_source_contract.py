@@ -31,7 +31,7 @@ SOURCE_HISTORY_INPUTS = ("tools/repo/source_history_legos.py", "tools/repo/sourc
 
 SCOPE_INPUTS = {
     "ci": (".github/workflows/ci.yml", "tools/repo/ci_owner_shards.py", "tools/repo/ci_pr_execution_range.py"),
-    "projection": ("tools/repo/exhaustive_coverage.py", *SOURCE_HISTORY_INPUTS),
+    "projection": ("tools/repo/exhaustive_coverage.py", "tools/repo/ci_mise_source_witness.py", *SOURCE_HISTORY_INPUTS),
     "evidence": (
         "tools/repo/evidence_validity.py",
         "tools/repo/evidence_github_checks.py", "tools/repo/evidence_check_decision.py",
@@ -49,12 +49,12 @@ def control_inputs(scope: str) -> tuple[str, ...]:
     return SELECTOR_INPUTS + SCOPE_INPUTS[scope]
 
 
-def _native(repo: Path, *args: str) -> bytes:
+def _native(repo: Path, *args: str, input: bytes | None = None) -> bytes:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env["GIT_GRAFT_FILE"] = os.devnull
     return subprocess.check_output(
         ["git", "--no-replace-objects", "-C", str(repo), *args],
-        env=env, stderr=subprocess.PIPE,
+        env=env, input=input, stderr=subprocess.PIPE,
     )
 
 
@@ -113,7 +113,9 @@ def deployed_source_moves(row: dict) -> tuple[tuple[str, str], ...]:
     return (*moves, (former, targets[0] if deployed else current))
 
 
-def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
+def qualify_selector_source(
+    repo: Path, source_cut: str, *, scope: str, manifests: tuple[str, ...] = (),
+) -> None:
     """Reject a mixed checkout before/after a known selector operation."""
     repo = repo.resolve()
     head = _native(repo, "rev-parse", "HEAD").decode().strip()
@@ -137,45 +139,25 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
         index = bisect_left(tree_names, prefix)
         return index < len(tree_names) and tree_names[index].startswith(prefix)
 
-    verified: set[str] = set()
-
-    def verify_files(relatives) -> None:
-        pending = []
-        for relative in relatives:
-            rel = _canonical(relative)
-            if rel in verified:
-                continue
-            path = repo / rel
-            identity = tree.get(rel)
-            category = "executed producer source" if rel.endswith(".py") else "verification contract"
-            if (identity is None or identity[0] not in ("100644", "100755")
-                    or identity[1] != "blob" or not path.is_file()
-                    or path.is_symlink() or path.resolve() != path):
-                raise ValueError(f"{category} is not a regular Git file: {rel}")
-            mode = "100755" if path.stat().st_mode & stat.S_IXUSR else "100644"
-            if mode != identity[0]:
-                raise ValueError(f"{category} differs from exact Git SourceCut: {rel}")
-            pending.append((rel, identity[2], category))
-            # Bound argv size while sharing one native Git process across
-            # regular files. --no-filters retains physical-byte identity.
-            if len(pending) == 64:
-                verify_batch(pending)
-                pending.clear()
-        if pending:
-            verify_batch(pending)
-
-    def verify_batch(pending: list[tuple[str, str, str]]) -> None:
-        actual = _native(repo, "hash-object", "--no-filters", "--",
-                         *(rel for rel, _, _ in pending)).decode().splitlines()
-        if len(actual) != len(pending):
-            raise ValueError("incomplete Git selector source identity batch")
-        for (rel, expected, category), oid in zip(pending, actual, strict=True):
-            if oid != expected:
-                raise ValueError(f"{category} differs from exact Git SourceCut: {rel}")
-            verified.add(rel)
+    # Keep one ordered readset for this observation only. Paths are raw argv
+    # items, not lines: tabs, Unicode and newlines remain single Git inputs.
+    pending: dict[str, tuple[str, str]] = {}
 
     def verify_file(relative: object) -> None:
-        verify_files((relative,))
+        rel = _canonical(relative)
+        if rel in pending:
+            return
+        path = repo / rel
+        identity = tree.get(rel)
+        category = "executed producer source" if rel.endswith(".py") else "verification contract"
+        if (identity is None or identity[0] not in ("100644", "100755")
+                or identity[1] != "blob" or not path.is_file()
+                or path.is_symlink() or path.resolve() != path):
+            raise ValueError(f"{category} is not a regular Git file: {rel}")
+        mode = "100755" if path.stat().st_mode & stat.S_IXUSR else "100644"
+        if mode != identity[0]:
+            raise ValueError(f"{category} differs from exact Git SourceCut: {rel}")
+        pending[rel] = (identity[2], category)
 
     def presence(relative: object) -> None:
         rel = _canonical(relative)
@@ -188,10 +170,13 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
         elif path.exists() or path.is_symlink():
             raise ValueError(f"selector source presence differs from exact Git SourceCut: {rel}")
 
-    verify_files(control_inputs(scope))
+    for rel in control_inputs(scope):
+        verify_file(rel)
+    for rel in manifests:
+        presence(rel)
 
     # Derive witnesses from the existing dependency contract, not a new
-    # registry. Parse the committed bytes after their live qualification.
+    # registry. Discover dependencies from immutable Git bytes, not the checkout.
     contracts = tomllib.loads(_native(
         repo, "show", f"{source_cut}:tools/repo/dependency_contracts.toml"
     ).decode("utf-8"))
@@ -223,7 +208,8 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
             }
             if not expected or actual != expected:
                 raise ValueError(f"selector Rust membership differs from exact Git SourceCut: {rel}")
-            verify_files(sorted(expected))
+            for member in sorted(expected):
+                verify_file(member)
             scanned.add(rel)
         else:
             verify_file(rel)
@@ -242,6 +228,19 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
         for old, new in deployed_source_moves(row):
             presence(old)
             presence(new)
+
+    # Only Git supplies the blob identities; bypass filters for actual bytes.
+    # Rebuild and rehash independently on the post-observation call.
+    files = list(pending)
+    for start in range(0, len(files), 64):
+        batch = files[start:start + 64]
+        actual = _native(repo, "hash-object", "--no-filters", "--", *batch).decode().splitlines()
+        if len(actual) != len(batch):
+            raise ValueError("incomplete Git selector source identity batch")
+        for rel, oid in zip(batch, actual, strict=True):
+            expected_oid, category = pending[rel]
+            if oid != expected_oid:
+                raise ValueError(f"{category} differs from exact Git SourceCut: {rel}")
 
 
 def main() -> int:
