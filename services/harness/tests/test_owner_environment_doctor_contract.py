@@ -29,8 +29,14 @@ def test_owner_doctor_uses_declared_versions_and_locked_sync():
     resolved = [p["version"] for p in locked["package"] if p["name"] == "ruff"]
     assert len(pinned) == len(resolved) == 1
     assert pinned == resolved
-    assert tasks.count("uv run --locked ruff check src tests scripts") == 2
-    assert "uvx ruff" not in tasks
+    native = tomllib.loads(tasks)["tasks"]
+    for mode in ("queue", "verify"):
+        assert native[mode]["run"] == f"bash scripts/verify-harness {mode}"
+    shared = (OWNER / "scripts/verify-harness").read_text()
+    # The mode consumer test also executes both entrypoints and counts the
+    # actual locked lint invocation; there is only one source implementation.
+    assert shared.count("uv run --locked ruff check src tests scripts") == 1
+    assert "uvx ruff" not in tasks + shared
 
 
 def _fake_checkout(tmp_path: Path) -> Path:
