@@ -28,7 +28,7 @@ class CodexPnpmConsumerContract(unittest.TestCase):
         home = (ROOT / "workstation/nix/nix/home.nix").read_text()
         self.assertIn('home.file."tools/bin/codex-raw".source =', home)
         raw = home.split('home.file."tools/bin/codex-raw".source =', 1)[1].split(';', 1)[0]
-        self.assertIn('"/root/tools/share/codex-pnpm-${codexVersion}/node_modules/@openai/codex/bin/codex.js"', raw)
+        self.assertIn('"${homeRoot}/tools/share/codex-pnpm-${codexVersion}/node_modules/@openai/codex/bin/codex.js"', raw)
         default = home.split('home.file."tools/bin/codex".source =', 1)[1].split(';', 1)[0]
         self.assertIn('"/usr/local/bin/codex-vpn"', default)
         self.assertNotIn('codex-pnpm-', default)

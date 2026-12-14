@@ -2,6 +2,30 @@
 # Shared local carrier observation for the shell-native media adapters.
 # A copy is private to this attempt, not a persistent Blob or archive.
 
+# All three shell probes consume the captured profile, including for its digest.
+# The caller supplies the media root, input label and any extra native tool after its arguments.
+prepare_probe_input() {
+  local root=$1 label=$2 tool
+  shift 2
+  artifact=$(realpath "$1")
+  profile_source=$(realpath "$2")
+  out=$3
+  mkdir -p -- "$(dirname -- "$out")"
+  if ! mkdir -- "$out"; then
+    echo "evidence directory must be new: $out" >&2
+    return 3
+  fi
+  out=$(realpath -- "$out")
+  [[ -f "$artifact" ]] || { echo "$label not found: $artifact" >&2; return 66; }
+  [[ -f "$profile_source" ]] || { echo "profile not found: $profile_source" >&2; return 66; }
+  shift 3
+  for tool in ffprobe "$@" jq sha256sum python3; do
+    command -v "$tool" >/dev/null || return $?
+  done
+  profile="$out/profile.json"
+  python3 -I "$root/src/ordivon_studio/strict_json.py" "$profile_source" "$profile"
+}
+
 input_custody_identity() {
   stat -Lc '%d:%i:%s:%y:%z' -- "$1"
 }

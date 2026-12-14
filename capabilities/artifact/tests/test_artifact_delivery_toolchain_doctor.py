@@ -5,6 +5,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -19,13 +20,23 @@ SPEC.loader.exec_module(DOCTOR)
 
 class ArtifactDeliveryToolchainDoctorTests(unittest.TestCase):
     def test_openxml_doctor_uses_stable_method_carrier_and_compatible_dotnet_policy(self) -> None:
-        source = (ROOT / "scripts/artifact_delivery_toolchain_doctor.py").read_text()
         lock = json.loads((ROOT / "artifact-delivery/openxml-runtime-v1.lock.json").read_text())
         self.assertEqual(lock["methodId"], "artifact.openxml.conformance.v1")
         self.assertEqual(lock["dotnetPolicy"]["sdkMajorMinor"], "10.0")
-        self.assertIn('OPENXML_LOCK["stableDotnet"]', source)
-        self.assertIn('OPENXML_LOCK["stableValidator"]', source)
-        self.assertNotIn('LOCK["openXml"]["dotnetSdk"]', source)
+        self.assertFalse({"stableDotnet", "stableValidator"} & lock.keys())
+        for base in ("/srv/owner-a", "/srv/owner b"):
+            with (
+                patch.dict(DOCTOR.PYTHON_LOCK, {"stableRoot": base + "/python"}),
+                patch.dict(DOCTOR.OPENXML_LOCK, {"stableRoot": base + "/openxml"}),
+                patch.dict(DOCTOR.os.environ, {}, clear=True),
+            ):
+                self.assertEqual(DOCTOR.runtime_paths(), (
+                    base + "/python/current/bin/python",
+                    base + "/openxml/current/bin/dotnet",
+                    base + "/openxml/current/bin/validate-openxml",
+                ))
+                with patch.dict(DOCTOR.os.environ, {"ARTIFACT_DOTNET": "/explicit/dotnet"}):
+                    self.assertEqual(DOCTOR.runtime_paths()[1], "/explicit/dotnet")
 
     def test_missing_executable_becomes_structured_probe_failure(self) -> None:
         missing = ROOT / ".cache" / "doctor-test-definitely-missing" / "tool"

@@ -12,9 +12,9 @@ from .contracts import (
     ArtifactChunk,
     CapabilityInquiryProjection,
     CapabilityProjection,
-    CapabilityResolution,
     CapabilityRoute,
     CapabilitySearchProjection,
+    ExecutionInspection,
     ExecutionObservation,
     ExecutionReceipt,
     ExecutionResolution,
@@ -55,6 +55,12 @@ class GatewayService:
         self._runtime_release = RuntimeReleaseProxy(caller)
         self._host_continuity = HostContinuityAdapter(caller)
 
+    def execution_owner(self, capability: str) -> str:
+        route = self._routes.get(capability)
+        if route is None or route.category != "execution" or route.owner_tool != "workspace.exec":
+            raise GatewayError("unknown execution capability")
+        return route.owner_id
+
     async def aclose(self) -> None:
         """Close only process-owned upstream transports, never Owner Jobs."""
         close = getattr(self._caller, "aclose", None)
@@ -91,18 +97,25 @@ class GatewayService:
             include_unavailable=include_unavailable,
         )
 
-    async def capability_resolve(
-        self,
-        *,
-        capability: str,
-        workspace_id: str | None = None,
-        agent_id: str | None = None,
-    ) -> CapabilityResolution:
-        return await self._catalog.capability_resolve(
-            capability=capability,
-            workspace_id=workspace_id,
-            agent_id=agent_id,
-        )
+    async def skills_call(self, operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Stable read-only ABI; Skills owns live argument and result contracts."""
+        allowed = {"list", "search", "resolve", "read"}
+        if operation == "describe":
+            if arguments:
+                raise ValueError("skills describe accepts no arguments")
+            tools = await self._caller.list_tools("skills")
+            return {
+                "owner": "skills",
+                "tools": [
+                    tool
+                    for tool in tools
+                    if tool.get("name") in {f"skills.{action}" for action in allowed}
+                ],
+                "instructionAuthority": "ADVISORY",
+            }
+        if operation not in allowed:
+            raise ValueError("unsupported Skills operation")
+        return await self._caller.call_tool("skills", f"skills.{operation}", arguments)
 
     async def runtime_release_apply(
         self,
@@ -139,6 +152,7 @@ class GatewayService:
         stdout_limit_bytes: int | None = None,
         stderr_limit_bytes: int | None = None,
         authority_references: list[dict[str, Any]] | None = None,
+        budget: dict[str, Any] | None = None,
     ) -> ExecutionReceipt:
         return await self._execution_commands.execution_submit(
             capability=capability,
@@ -153,11 +167,24 @@ class GatewayService:
             stdout_limit_bytes=stdout_limit_bytes,
             stderr_limit_bytes=stderr_limit_bytes,
             authority_references=authority_references,
+            budget=budget,
         )
 
     async def execution_resolve(self, *, capability: str, request_id: str) -> ExecutionResolution:
         return await self._execution_observations.execution_resolve(
             capability=capability, request_id=request_id
+        )
+
+    async def execution_inspect(
+        self,
+        operation_ref: str,
+        *,
+        capability: str | None = None,
+        request_id: str | None = None,
+        workspace_id: str | None = None,
+    ) -> ExecutionInspection:
+        return await self._execution_observations.execution_inspect(
+            operation_ref, capability=capability, request_id=request_id, workspace_id=workspace_id
         )
 
     async def execution_get(

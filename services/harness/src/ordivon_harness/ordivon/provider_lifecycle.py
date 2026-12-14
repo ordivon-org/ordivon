@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..protocol import HarnessProviderCallFailureReceipt
+from ..run_state import HarnessRunState
 from .control import ExecutionControl
 from .model import AgentTurnAdapter, AgentTurnAdapterError, AgentTurnRequest, AgentTurnResult
 
@@ -42,13 +43,6 @@ class ProviderCallLifecycle:
     records_completions: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
-        configure = getattr(self.bridge, "configure_provider_call", None)
-        if callable(configure):
-            configure(
-                adapter_id=self.adapter.adapter_id,
-                requested_model_id=self.adapter.model_id,
-            )
-
         begin = getattr(self.bridge, "begin_provider_call", None)
         self._begin = begin if callable(begin) else None
         admit = getattr(self.bridge, "admit_provider_call", None)
@@ -61,9 +55,28 @@ class ProviderCallLifecycle:
         self.records_completions = self._complete is not None
         retry = getattr(self.bridge, "retry_provider_call", None)
         self._retry = retry if callable(retry) else None
-        self.durable = self._begin is not None and bool(
-            getattr(self.bridge, "durable_provider_calls_enabled", True)
+        self.durable = bool(
+            getattr(self.bridge, "durable_provider_calls_enabled", self._begin is not None)
         )
+        if self.durable:
+            missing = [
+                name for name, hook in (
+                    ("begin", self._begin), ("admit", self._admit),
+                    ("complete", self._complete), ("fail", self._fail),
+                    ("retry", self._retry),
+                ) if hook is None
+            ]
+            if missing:
+                raise ProviderLifecycleError(
+                    "incomplete durable Provider lifecycle: " + ", ".join(missing)
+                )
+
+        configure = getattr(self.bridge, "configure_provider_call", None)
+        if callable(configure):
+            configure(
+                adapter_id=self.adapter.adapter_id,
+                requested_model_id=self.adapter.model_id,
+            )
 
     def request_digest(self, request: AgentTurnRequest) -> str | None:
         if not self.durable:
@@ -99,6 +112,22 @@ class ProviderCallLifecycle:
                 request, provider_request_digest=provider_request_digest
             )
         return self._begin(request)
+
+    def replay_completed(
+        self, request: AgentTurnRequest,
+    ) -> tuple[AgentTurnRequest, str, AgentTurnResult, HarnessRunState] | None:
+        reader = getattr(self.bridge, "load_completed_provider_replay", None)
+        if not self.durable or not callable(reader):
+            return None
+        retained = reader(request)
+        if retained is None or retained.request is None or retained.result is None:
+            return None
+        # Render the exact original request using the current Adapter settings.
+        # A restarted local clock may differ; the Provider body must not.
+        digest = self.request_digest(retained.request)
+        if digest is None or digest != retained.record.provider_request_digest:
+            return None
+        return retained.request, digest, retained.result, retained.state
 
     def admit(self, request: AgentTurnRequest, *, control: ExecutionControl) -> bool:
         if not self.durable:

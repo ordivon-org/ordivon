@@ -7,8 +7,8 @@ from typing import Any, Literal
 
 from mcp.server import MCPServer
 
-from ...logic.host_tool_contracts import HostCollectionBytes
-from .numeric_wire import HostNonnegativeInteger
+from ...logic.host_tool_contracts import HostCollectionBytes, HostPageLimit
+from .numeric_wire import AttentionContinuation, HostNonnegativeInteger
 
 
 def register_host_attention_tools(
@@ -34,7 +34,7 @@ def register_host_attention_tools(
         targetKind: Literal["work", "space", "topic"] | None = None,
         afterTargetKind: str | None = None,
         afterTargetRef: str | None = None,
-        limit: int = 200,
+        limit: HostPageLimit = 200,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:
         return await _host(
@@ -64,7 +64,7 @@ def register_host_attention_tools(
 
     @server.tool(name="attention.get")
     async def attention_get(
-        actorRef: str, limit: int = 100, maxBytes: HostCollectionBytes = 262_144
+        actorRef: str, limit: HostPageLimit = 100, maxBytes: HostCollectionBytes = 262_144
     ) -> dict[str, Any]:
         return await _host(
             "attention.get", {"actorRef": actorRef, "limit": limit, "maxBytes": maxBytes}
@@ -73,8 +73,8 @@ def register_host_attention_tools(
     @server.tool(name="attention.delta")
     async def attention_delta(
         actorRef: str,
-        afterSequence: HostNonnegativeInteger,
-        limit: int = 100,
+        afterSequence: HostNonnegativeInteger | AttentionContinuation,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:
         return await _host(
@@ -90,8 +90,8 @@ def register_host_attention_tools(
     @server.tool(name="attention.reentry")
     async def attention_reentry(
         actorRef: str,
-        afterSequence: HostNonnegativeInteger | None = None,
-        limit: int = 100,
+        afterSequence: HostNonnegativeInteger | AttentionContinuation | None = None,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:
         return await _host(

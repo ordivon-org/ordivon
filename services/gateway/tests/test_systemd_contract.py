@@ -1,7 +1,20 @@
 from __future__ import annotations
 
+import os
+import shlex
+import subprocess
+import sys
+import sysconfig
 import tomllib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import metadata
 from pathlib import Path
+from queue import Queue
+from threading import Thread
+from urllib.parse import urlsplit, urlunsplit
+
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[1]
 UNIT = ROOT / "systemd" / "ordivon-gateway.service"
@@ -9,7 +22,6 @@ PUBLIC = ROOT / "systemd" / "ordivon-gateway.service.d" / "20-public-access.exam
 WINDOWS = (
     ROOT / "systemd" / "ordivon-gateway.service.d" / "30-windows-service-identity.example.conf"
 )
-INSTALLER = ROOT / "packaging" / "install_release.sh"
 
 
 def test_gateway_unit_is_loopback_dynamic_user_and_credential_scoped() -> None:
@@ -19,8 +31,17 @@ def test_gateway_unit_is_loopback_dynamic_user_and_credential_scoped() -> None:
     assert "ORDIVON_GATEWAY_LINUX_RUNTIME_BEARER_TOKEN_FILE=%d/linux-runtime-bearer" in text
     assert "ORDIVON_GATEWAY_HOST=127.0.0.1" in text
     assert "ORDIVON_GATEWAY_PORT=8899" in text
-    assert "ExecStart=/opt/ordivon/gateway/current/.venv/bin/opentelemetry-instrument " in text
-    assert " /opt/ordivon/gateway/current/.venv/bin/ordivon-gateway" in text
+    commands = [
+        shlex.split(line.partition("=")[2])
+        for line in text.splitlines()
+        if line.startswith("ExecStart=")
+    ]
+    assert commands == [
+        [
+            "/opt/ordivon/gateway/current/.venv/bin/opentelemetry-instrument",
+            "/opt/ordivon/gateway/current/.venv/bin/ordivon-gateway",
+        ]
+    ]
     assert "current-env" not in text
     assert "NoNewPrivileges=true" in text
     assert "ProtectSystem=strict" in text
@@ -38,18 +59,6 @@ def test_gateway_unit_is_loopback_dynamic_user_and_credential_scoped() -> None:
     assert "BindsTo=ordivon-runtime.service" not in text
     assert "BindsTo=ordivon-host-v2.service" not in text
     assert "Restart=always" in text
-
-
-def test_release_python_uses_same_managed_pattern_as_host() -> None:
-    text = INSTALLER.read_text(encoding="utf-8")
-    assert "UV_PYTHON_INSTALL_DIR" in text
-    assert "python install" in text
-    assert "python find" in text
-    assert "--managed-python" in text
-    assert '--project "$RELEASE"' in text
-    assert 'mv "$TMP" "$RELEASE"' in text
-    assert "current-env" not in text
-    assert "/root/" not in text
 
 
 def test_python_pin_matches_project_requirement() -> None:
@@ -98,34 +107,27 @@ def test_windows_identity_enabler_is_fixed_path_and_fail_closed() -> None:
     assert "cat " not in text
 
 
-def test_gateway_uses_standard_opentelemetry_zero_code_trace_export() -> None:
-    text = UNIT.read_text(encoding="utf-8")
-    assert "OTEL_SERVICE_NAME=ordivon-gateway" in text
-    assert "OTEL_TRACES_EXPORTER=none" in text
-    assert "OTEL_METRICS_EXPORTER=none" in text
-    assert "OTEL_LOGS_EXPORTER=none" in text
-    assert (
-        "ExecStart=/opt/ordivon/gateway/current/.venv/bin/opentelemetry-instrument "
-        "/opt/ordivon/gateway/current/.venv/bin/ordivon-gateway"
-    ) in text
-
-
-def test_gateway_pins_external_opentelemetry_runtime() -> None:
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    dependencies = set(project["project"]["dependencies"])
-    assert "opentelemetry-distro==0.65b0" in dependencies
-    assert "opentelemetry-exporter-otlp-proto-http==1.44.0" in dependencies
-
-
 TRACE_PROFILE = ROOT / "systemd" / "ordivon-gateway.service.d" / "40-otel-traces.example.conf"
 TRACE_ENABLER = ROOT / "packaging" / "enable_trace_export.sh"
 
 
-def test_trace_profile_is_opt_in_standard_otlp_http() -> None:
-    text = TRACE_PROFILE.read_text(encoding="utf-8")
-    assert "OTEL_TRACES_EXPORTER=otlp_proto_http" in text
-    assert "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces" in text
-    assert "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf" in text
+def _otel_environment(path: Path) -> dict[str, str]:
+    # Only the simple, explicit Environment assignments in these source units.
+    # Not a general systemd parser or a claim about installed drop-in precedence.
+    environment = {}
+    section = ""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+        directive, _, value = line.partition("=")
+        if section == "Service" and directive.strip() == "Environment":
+            for assignment in shlex.split(value):
+                key, setting = assignment.split("=", 1)
+                if key.startswith("OTEL_"):
+                    assert key not in environment
+                    environment[key] = setting
+    return environment
 
 
 def test_trace_export_enabler_requires_live_local_observability_and_is_fixed_path() -> None:
@@ -165,13 +167,105 @@ def test_local_service_identity_enabler_generates_private_credential_without_pri
     assert 'cat "$CREDENTIAL"' not in text
 
 
-def test_release_service_user_preflight_occurs_before_atomic_promote() -> None:
-    """Running a version as root is not proof that systemd can execute it."""
-    script = INSTALLER.read_text(encoding="utf-8")
-    assert "ORDIVON_GATEWAY_RELEASE_SERVICE_USER" in script
-    assert 'runuser -u "$SERVICE_USER" -- "$RELEASE/.venv/bin/python"' in script
-    assert 'runuser -u "$SERVICE_USER" -- "$RELEASE/.venv/bin/opentelemetry-instrument"' in script
-    assert script.index("service_user_preflight=pass") < script.index('ln -sfn "releases/$COMMIT"')
-    assert script.index("service_user_preflight=pass") > script.index(
-        '"$RELEASE/.venv/bin/python" "$RELEASE/packaging/windows/verify_release.py"'
+def test_gateway_external_opentelemetry_runtime_exports_native_otlp() -> None:
+    """Exercise the installed launcher and exporter, not a historical version string."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    locked = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    dependencies = {p["name"]: p["version"] for p in locked["package"]}
+    declared = {
+        requirement.name: requirement
+        for raw in project["project"]["dependencies"]
+        for requirement in (Requirement(raw),)
+    }
+    for package in ("opentelemetry-distro", "opentelemetry-exporter-otlp-proto-http"):
+        version = dependencies[package]
+        assert str(declared[package].specifier) == f"=={version}"
+        assert metadata.version(package) == version
+
+    base = _otel_environment(UNIT)
+    assert base["OTEL_SERVICE_NAME"] == "ordivon-gateway"
+    assert all(
+        base[f"OTEL_{signal}_EXPORTER"] == "none" for signal in ("TRACES", "METRICS", "LOGS")
+    )
+    profile = _otel_environment(TRACE_PROFILE)
+    endpoint = urlsplit(profile["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"])
+    assert (endpoint.scheme, endpoint.hostname, endpoint.port, endpoint.path) == (
+        "http",
+        "127.0.0.1",
+        4318,
+        "/v1/traces",
+    )
+    assert profile["OTEL_TRACES_EXPORTER"] == "otlp_proto_http"
+    assert profile["OTEL_EXPORTER_OTLP_PROTOCOL"] == "http/protobuf"
+
+    received: Queue[tuple[str, str | None, bytes]] = Queue()
+
+    class Collector(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            received.put((self.path, self.headers.get("Content-Type"), body))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-protobuf")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    launcher = Path(sysconfig.get_path("scripts")) / (
+        "opentelemetry-instrument.exe" if os.name == "nt" else "opentelemetry-instrument"
+    )
+    assert launcher.is_file()
+    with ThreadingHTTPServer(("127.0.0.1", 0), Collector) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            env = {k: v for k, v in os.environ.items() if not k.startswith("OTEL_")}
+            env.update(base | profile)
+            env.update(
+                OTEL_SERVICE_NAME="ordivon-gateway-qualification",
+                OTEL_TRACES_SAMPLER="always_on",
+                OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=(
+                    urlunsplit(endpoint._replace(netloc=f"127.0.0.1:{server.server_port}"))
+                ),
+                OTEL_EXPORTER_OTLP_TRACES_TIMEOUT="3",
+                NO_PROXY="127.0.0.1,localhost",
+                no_proxy="127.0.0.1,localhost",
+            )
+            result = subprocess.run(
+                [
+                    str(launcher),
+                    sys.executable,
+                    "-c",
+                    "from opentelemetry import trace;"
+                    "tracer=trace.get_tracer('gateway-qualification');"
+                    "span=tracer.start_span('native-export-probe');"
+                    "span.end();"
+                    "assert trace.get_tracer_provider().force_flush(5000)",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            assert result.returncode == 0, result.stderr
+            path, content_type, body = received.get(timeout=3)
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+
+    assert path == "/v1/traces"
+    assert content_type == "application/x-protobuf"
+    request = ExportTraceServiceRequest.FromString(body)
+    assert any(
+        span.name == "native-export-probe"
+        for resource in request.resource_spans
+        if any(
+            attr.key == "service.name"
+            and attr.value.string_value == "ordivon-gateway-qualification"
+            for attr in resource.resource.attributes
+        )
+        for scope in resource.scope_spans
+        for span in scope.spans
     )

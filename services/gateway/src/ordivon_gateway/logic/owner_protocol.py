@@ -27,6 +27,8 @@ class OwnerToolCaller(Protocol):
         self, owner_id: str, tool_name: str, arguments: dict[str, Any]
     ) -> dict[str, Any]: ...
 
+    async def list_tools(self, owner_id: str) -> list[dict[str, Any]]: ...
+
     def is_configured(self, owner_id: str) -> bool: ...
 
 
@@ -76,9 +78,16 @@ def _owner_receipt_state(response: dict[str, Any]) -> str:
 
 
 def _owner_optional_disposition(response: dict[str, Any], field: str) -> str | None:
-    """One typed Owner wire rule for command and observation disposition."""
-    if field not in ("deliveryDisposition", "executionDisposition"):
-        raise ValueError("unsupported Runtime disposition field")
+    """One typed Owner wire rule for optional execution evidence."""
+    if field not in (
+        "deliveryDisposition",
+        "executionDisposition",
+        "attemptId",
+        "attemptState",
+        "terminationIntent",
+        "executionReasonCode",
+    ):
+        raise ValueError("unsupported Runtime execution evidence field")
     value = response.get(field)
     if value is not None and (not isinstance(value, str) or not value):
         raise GatewayError(f"Runtime owner response requires string {field}")

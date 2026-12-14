@@ -30,14 +30,15 @@ pub use projection::{
 pub use runner::run_job_runner;
 pub use types::{
     CompactWorkspaceDiffResult, CompactWorkspaceOpenResult, CompactWorkspaceReadResult,
-    CompactWorkspaceSliceResult, GitWorkspaceCreateRequest, WorkspaceChangeCursor,
-    WorkspaceChangeEntry, WorkspaceChangeKind, WorkspaceChangePageRequest,
+    CompactWorkspaceSliceResult, GitWorkspaceCreateRequest, WorkspaceAge24Fence,
+    WorkspaceChangeCursor, WorkspaceChangeEntry, WorkspaceChangeKind, WorkspaceChangePageRequest,
     WorkspaceChangePageResult, WorkspaceCloseRequest, WorkspaceCloseResult,
     WorkspaceClosureDisposition, WorkspaceContentMetadata, WorkspaceContentReadResult,
     WorkspaceContentRequest, WorkspaceDiffRequest, WorkspaceFileMetadata, WorkspaceFileReadResult,
-    WorkspaceFileRequest, WorkspaceMutateRequest, WorkspaceMutateResult, WorkspaceMutation,
-    WorkspaceMutationMode, WorkspaceMutationResult, WorkspaceReadRequest,
-    WorkspaceReadSliceRequest, WorkspaceRenamedPath, MAX_WORKSPACE_CHANGE_PAGE_ENTRIES,
+    WorkspaceFileRequest, WorkspaceImageHeaderEvidence, WorkspaceImageMediaType,
+    WorkspaceMutateRequest, WorkspaceMutateResult, WorkspaceMutation, WorkspaceMutationMode,
+    WorkspaceMutationResult, WorkspaceReadRequest, WorkspaceReadSliceRequest, WorkspaceRenamedPath,
+    MAX_WORKSPACE_CHANGE_PAGE_ENTRIES,
 };
 pub(crate) use types::{
     WorkspaceDiffResult, WorkspaceReadResult, WorkspaceReadSliceResult, WorkspaceRecord,
@@ -46,10 +47,13 @@ pub(crate) use types::{
 #[cfg(any(feature = "runtime-contract", test))]
 pub use workspace::workspace_source_state_digest;
 pub(crate) use workspace::{
-    create_git_workspace_record, load_workspace_record, read_workspace_text, workspace_diff,
+    create_git_workspace_record, load_workspace_record, prepare_git_workspace_record,
+    publish_prepared_git_workspace, read_workspace_text, workspace_diff,
 };
 pub use workspace::{read_workspace_content, read_workspace_file, workspace_changes_page};
-pub(crate) use workspace::{remove_git_workspace, write_workspace_text};
+pub(crate) use workspace::{
+    remove_git_workspace, remove_git_workspace_checked, write_workspace_text,
+};
 
 pub(crate) use config::canonical_directory;
 pub(crate) use fsutil::{
@@ -81,10 +85,12 @@ pub(crate) use types::{
 };
 #[cfg(feature = "runtime-contract")]
 pub(crate) use workspace::resolve_workspace_cwd;
+#[cfg(feature = "postgres-registry-admission")]
+pub(crate) use workspace::MAX_DIRTY_PATHS;
 pub(crate) use workspace::{
     list_open_workspace_record_inventory, preflight_workspace_write_path, remove_workspace_file,
-    resolve_existing_workspace_path, workspace_cleanup_dependents, workspace_git_common_dir_at,
-    workspace_head_and_dirty_at, WorkspaceHeadMode,
+    resolve_existing_workspace_path, workspace_cleanup_dependents, workspace_dirty_paths,
+    workspace_git_common_dir_at, workspace_head_and_dirty_at, WorkspaceHeadMode,
 };
 #[cfg(feature = "operator-tools")]
 pub(crate) use workspace::{workspace_change_projection_at, workspace_head_revision_at};

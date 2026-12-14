@@ -1,8 +1,16 @@
 from __future__ import annotations
 
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
-from .wire_common import AdmissionWire
+from pydantic import Field
+
+from .wire_common import (
+    AdmissionWire,
+    AttentionChangeSequence,
+    AttentionContinuation,
+    TopicContinuation,
+    TopicMessageSequence,
+)
 
 
 class SubscriptionResponse(TypedDict):
@@ -18,7 +26,7 @@ class SubscriptionResponse(TypedDict):
 
 
 class AttentionEventWire(TypedDict):
-    changeSequence: int
+    changeSequence: AttentionChangeSequence
     eventKind: str
     sourceRef: str
     contextRef: str
@@ -31,11 +39,12 @@ class AttentionDeltaResponse(TypedDict):
     schemaVersion: int
     kind: Literal["ordivon.host-attention-delta-r1"]
     actorRef: str
-    afterSequence: int
-    snapshotHighSequence: int
+    afterSequence: AttentionChangeSequence
+    snapshotHighSequence: AttentionChangeSequence
     events: list[AttentionEventWire]
     hasMore: bool
-    nextAfterSequence: int
+    nextAfterSequence: AttentionChangeSequence
+    nextCursor: AttentionContinuation
     rankingApplied: Literal[False]
     truthBoundary: str
 
@@ -44,21 +53,43 @@ class AttentionAckResponse(TypedDict):
     schemaVersion: int
     kind: Literal["ordivon.host-attention-ack"]
     actorRef: str
-    previousCursor: int
-    cursor: int
+    previousCursor: AttentionChangeSequence
+    cursor: AttentionChangeSequence
     truthBoundary: str
+
+
+class _NavigationGroup(TypedDict):
+    navigationRef: str
+    latestChangeSequence: AttentionChangeSequence
+    eventKinds: list[str]
+    reasons: list[str]
+    eventCount: Annotated[int, Field(strict=True, gt=0)]
+
+
+class TopicNavigation(_NavigationGroup, closed=True):
+    navigationKind: Literal["topic"]
+    resumeAfterSequence: TopicMessageSequence
+    resumeCursor: TopicContinuation
+
+
+class OtherNavigation(_NavigationGroup, closed=True):
+    navigationKind: Literal["work", "space", "subject"]
+
+
+type ReentryItem = Annotated[TopicNavigation | OtherNavigation, Field(discriminator="navigationKind")]
 
 
 class AttentionReentryResponse(TypedDict):
     schemaVersion: int
     kind: Literal["ordivon.host-attention-reentry-r1"]
     actorRef: str
-    afterSequence: int
-    snapshotHighSequence: int
-    items: list[dict[str, Any]]
+    afterSequence: AttentionChangeSequence
+    snapshotHighSequence: AttentionChangeSequence
+    items: list[ReentryItem]
     rawEventCount: int
     hasMore: bool
-    nextAfterSequence: int
+    nextAfterSequence: AttentionChangeSequence
+    nextCursor: AttentionContinuation
     rankingApplied: Literal[False]
     truthBoundary: str
 

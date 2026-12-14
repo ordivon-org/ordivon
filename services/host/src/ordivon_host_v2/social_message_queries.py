@@ -15,14 +15,16 @@ import psycopg
 
 from .collaboration_inputs import MessageRelationKind
 from .collection_pagination import (
+    COLLECTION_MAX_ITEMS,
     DEFAULT_COLLECTION_MAX_BYTES,
     DEFAULT_MESSAGE_COLLECTION_MAX_BYTES,
     MIN_MESSAGE_COLLECTION_MAX_BYTES,
+    SMALL_COLLECTION_MAX_ITEMS,
     bounded_page,
     validate_max_bytes,
 )
 from .errors import ConflictError, InvalidArgumentError
-from .postgres_bounds import HOST_WIRE_INT_MAX
+from .postgres_bounds import HOST_WIRE_INT_MAX, POSTGRES_BIGINT_MAX
 from .references.record_refs import RecordReferenceLookup
 from .social_errors import MessageNotFound
 from .social_message_records import require_message, verified_message_wire
@@ -53,7 +55,7 @@ class SocialMessageReadQueries:
             or not 0 <= after_change_sequence <= HOST_WIRE_INT_MAX
         ):
             raise InvalidArgumentError("after_change_sequence must be a non-negative safe integer")
-        if type(limit) is not int or not 1 <= limit <= 500:
+        if type(limit) is not int or not 1 <= limit <= COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,500]")
         validate_max_bytes(max_bytes)
         with self._connect() as conn, conn.transaction():
@@ -155,12 +157,12 @@ class SocialMessageReadQueries:
     ) -> dict[str, Any]:
         if not query.strip():
             raise InvalidArgumentError("query must be non-empty")
-        if type(limit) is not int or not 1 <= limit <= 200:
+        if type(limit) is not int or not 1 <= limit <= SMALL_COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,200]")
         if before_sequence is not None and (
-            type(before_sequence) is not int or not 1 <= before_sequence <= HOST_WIRE_INT_MAX
+            type(before_sequence) is not int or not 1 <= before_sequence <= POSTGRES_BIGINT_MAX
         ):
-            raise InvalidArgumentError("before_sequence must be a positive safe integer")
+            raise InvalidArgumentError("before_sequence must be a positive PostgreSQL BIGINT")
         validate_max_bytes(max_bytes, minimum=MIN_MESSAGE_COLLECTION_MAX_BYTES)
         # PostgreSQL 'simple' FTS does not segment Chinese words. Match a
         # single unspaced CJK phrase literally so it can occur within a

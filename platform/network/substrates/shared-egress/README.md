@@ -25,8 +25,20 @@ The substrate verifier now composes the independent, read-only
 `task substrate:shared-egress:kernel:verify`: actual veth interface/IPv4
 addresses, the two exact `iptables-legacy -C FORWARD` exceptions, and no
 surplus rules carrying this Owner's comment marker. Unit `active` is not
-considered proof that the kernel still has those rules. The existing Carrier
-witness continues to check no default namespace route and actual HTTPS.
+considered proof that the kernel still has those rules. The default Carrier witness still requires all four origin checks for
+deployment and rollback qualification. Its optional `--transport` mode
+requires one real HTTPS receipt through an existing general-purpose origin;
+it does not check Finance or certify unobserved origins. A failed route
+query is UNKNOWN, not a route absence observation. Qualification and
+transport have one 195 s and 50 s deadline respectively, plus up to 1 s
+to terminate. Both modes sample the active states of the Gluetun service, its adapter, legacy
+WireGuard and legacy carrier, in that order. Only one complete pair with the
+other two inactive identifies a mechanism. Exit 41 means no complete pair was
+observed in a quiet configuration; 45 means overlapping, transitional or
+unobserved identity. Neither is evidence that an Internet origin failed.
+These are service-state samples, not continuous proof of socket ownership.
+A fresh invocation can succeed after a transition; neither mode changes the
+provider or authorizes a restart.
 
 **Firewall succession boundary:** Production currently has Docker-managed
 legacy iptables chains and Netavark nftables tables. An nftables `accept`
@@ -153,7 +165,7 @@ it does not claim that networkd itself owns these manually-placed veths.
 Use the owner-native command below to verify existing shared Docker forwarding
 rules can be reused without changing the real VPN lifecycle:
 
-    mise exec task@3.54.0 -- task substrate:shared-egress:forward:idempotence
+    mise exec -- task substrate:shared-egress:forward:idempotence
 
 The task independently verifies installed source, loaded systemd state,
 kernel rules and Carrier readiness; invokes the already-installed

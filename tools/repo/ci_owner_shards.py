@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import tomllib
 from pathlib import Path
 
 import affected_owners
@@ -22,7 +23,7 @@ MAX_SHARDS = 4
 HISTORICAL_SECONDS = {
     "runtime:verify": 285,
     "game:verify": 238,
-    "capital:verify": 89,
+    "finance:verify": 89,
     "harness:queue": 79,
     "host:queue": 54,
     "composition:verify": 29,
@@ -31,26 +32,57 @@ HISTORICAL_SECONDS = {
 DEFAULT_SECONDS = 12
 
 
+def root_tasks() -> dict:
+    with (Path(__file__).resolve().parents[2] / "mise.toml").open("rb") as stream:
+        return tomllib.load(stream)["tasks"]
+
+
+def root_delegates() -> dict[str, str]:
+    return affected_owners.root_delegates(root_tasks())
+
+
+def placement_seconds(tasks: list[str]) -> dict[str, int]:
+    weights = {task: HISTORICAL_SECONDS.get(task, DEFAULT_SECONDS) for task in tasks}
+    if any(task.startswith("//") for task in tasks):
+        for name, target in root_delegates().items():
+            if target in weights and name in HISTORICAL_SECONDS and target not in HISTORICAL_SECONDS:
+                weights[target] = HISTORICAL_SECONDS[name]
+    return weights
+
+
+def validate_current(tasks: list[str]) -> None:
+    if not isinstance(tasks, list) or not all(isinstance(task, str) for task in tasks):
+        raise ValueError("invalid selected verification task")
+    canonical = {project.queue_task for project in affected_owners.verification_projects()}
+    if set(tasks) - canonical - {"formal:verify"}:
+        raise ValueError("unknown selected verification task")
+
+
 def shard_queue(
     tasks: list[str],
     count: int = MAX_SHARDS,
     *,
     task_weights: dict[str, int] | None = None,
 ) -> dict[str, object]:
+    validate_current(tasks)
+    return partition(tasks, count, task_weights=task_weights)
+
+
+def partition(
+    tasks: list[str], count: int, *, task_weights: dict[str, int] | None,
+) -> dict[str, object]:
+    """LPT arithmetic only. Callers qualify current tasks or archived labels."""
     if not 1 <= count <= MAX_SHARDS:
         raise ValueError("invalid CI shard count")
-    canonical = {owner.queue_task for owner in affected_owners.OWNERS}
     if len(tasks) != len(set(tasks)):
         raise ValueError("duplicate selected Owner verification task")
-    if set(tasks) - canonical - {"formal:verify"}:
-        raise ValueError("unknown selected verification task")
     # Formal is already executed by the source-qualified dedicated step in
     # the root preflight job: it must never silently run a second time.
     owners = [task for task in tasks if task != "formal:verify"]
     # The production caller continues to use the historical placement hints.
     # An explicit scenario is complete and exact; never impute missing costs.
     if task_weights is None:
-        weights = {task: HISTORICAL_SECONDS.get(task, DEFAULT_SECONDS) for task in owners}
+        weights = placement_seconds(owners)
     else:
         if (
             not isinstance(task_weights, dict)

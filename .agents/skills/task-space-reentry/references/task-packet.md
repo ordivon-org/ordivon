@@ -90,23 +90,17 @@ object on stdin:
 {"source":{"workRef":"work:old","revision":2,"state":"completed","unresolved":["verify consumer"]},"successors":[{"workRef":"work:new","revision":4,"state":"open","unresolved":["verify consumer end-to-end"]}],"links":[{"sourceObligation":"verify consumer","sourceRevision":2,"successorRef":"work:new","successorRevision":4,"successorObligation":"verify consumer end-to-end"}]}
 ```
 
-The wire input has unique JSON object members at every depth, rejects
-non-JSON numeric constants and uses positive Host bigint revisions (at most
-9223372036854775807). Duplicate member names, even identical values, are
-ambiguous before typed navigation assessment; never silently select a winner.
+Use exact UTF-8 Host snapshot values and preserve distinct Unicode strings.
+The helper enforces wire validity and the native Host revision bounds;
+malformed input is rejected, not repaired. Its executable contract and
+Host parity tests are the authority for numeric and text limits.
 
-The helper accepts UTF-8 JSON without BOM. Work references and obligation
-strings must be representable in the native Host Work input/PG text domain:
-3–1024 trimmed identifier characters without C0 controls, at most 128
-nonempty trimmed obligations, no NUL or unpaired surrogate in snapshot text.
-Keep exact Unicode scalar text (do not normalize distinct strings).
-Successful navigation still does not attest the existence of either Work.
-
-Helper success means only **NAVIGATION_COVERED** for the caller-supplied versions.
-It **does not verify semantic equivalence** between the strings, current
-versions at the Host, permission, source identity, implementation proof, or
-technical completion. Re-read native Host versions before using the result;
-if a receiver changed, re-evaluate and report `UNKNOWN`.
+**NAVIGATION_COVERED** means `navigationCovered=true` on caller-supplied
+snapshots. Consume `semanticEquivalence`, `ownerCurrentness`,
+`technicalCompletion` and `effectAuthority` from the receipt; semantic equivalence
+and source identity/implementation proof require independent owner evidence.
+Re-read native Host
+versions; changed receivers remain `UNKNOWN` until re-evaluated.
 
 For separately verified **resolved** or **superseded** obligations, cite the
 actual owner-qualified receipt and explicit disposition in the *current*
@@ -115,11 +109,7 @@ solely to turn the helper green. Leave any unmapped or contested item
 `UNKNOWN` and post a bounded handoff into the existing canonical Task Control
 Topic. This does not reopen a terminal Work or create another task registry.
 
-Negative controls: missing old obligation, stale receiver revision,
-receiver already terminal, duplicate mapping, self-referential successor,
-out-of-scope task and missing owner receipt must never be reported as
-semantically complete. This procedure is advisory and never authorizes
-an external effect.
+Out-of-scope tasks or missing owner receipts remain `UNKNOWN`.
 
 If an actual Host Work lists the same unresolved text more than once, it is
 **not** a set: the list preserves distinct occurrence positions. For any link

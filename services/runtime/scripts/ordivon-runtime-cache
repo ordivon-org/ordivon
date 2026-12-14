@@ -76,14 +76,8 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def source_key(source_repo: str) -> str:
-    return hashlib.sha256(source_repo.encode()).hexdigest()
-
-
-def cache_retention_measurement(
-    path: Path, *, include_latest_mtime: bool = False
-) -> dict[str, object]:
-    """Measure apparent bytes once; optionally collect candidate mtime as well."""
+def cache_retention_measurement(path: Path) -> dict[str, object]:
+    """Measure apparent bytes for the retained shared-root consumer."""
 
     if not path.exists():
         result: dict[str, object] = {
@@ -93,13 +87,9 @@ def cache_retention_measurement(
             "lowerBoundBytes": 0,
             "errors": 0,
         }
-        if include_latest_mtime:
-            result["latestModifiedUnixMs"] = 0
         return result
     total = 0
     errors = 0
-    # Candidate root mtime is part of the historical Path.rglob contract.
-    latest = path.stat().st_mtime if include_latest_mtime else 0.0
     stack = [path]
     while stack:
         current = stack.pop()
@@ -111,23 +101,10 @@ def cache_retention_measurement(
                             stat = entry.stat(follow_symlinks=False)
                             total += stat.st_size
                         elif entry.is_dir(follow_symlinks=False):
-                            stat = (
-                                entry.stat(follow_symlinks=False)
-                                if include_latest_mtime
-                                else None
-                            )
                             stack.append(Path(entry.path))
                         elif entry.is_file(follow_symlinks=False):
                             stat = entry.stat(follow_symlinks=False)
                             total += stat.st_size
-                        else:
-                            stat = (
-                                entry.stat(follow_symlinks=False)
-                                if include_latest_mtime
-                                else None
-                            )
-                        if include_latest_mtime and stat is not None:
-                            latest = max(latest, stat.st_mtime)
                     except FileNotFoundError:
                         # Concurrent eviction is normal; other I/O errors fail closed.
                         continue
@@ -146,24 +123,7 @@ def cache_retention_measurement(
         "lowerBoundBytes": total,
         "errors": errors,
     }
-    if include_latest_mtime:
-        result["latestModifiedUnixMs"] = int(latest * 1000)
     return result
-
-
-def measure_candidate(path: Path) -> dict[str, int]:
-    """Shared one-pass measurement for a selectable cache candidate."""
-
-    measured = cache_retention_measurement(path, include_latest_mtime=True)
-    size = measured["bytes"]
-    if not isinstance(size, int):
-        raise RuntimeError(
-            "cache retention measurement is incomplete: "
-            f"errors={measured['errors']} lowerBoundBytes={measured['lowerBoundBytes']}"
-        )
-    modified = measured["latestModifiedUnixMs"]
-    assert isinstance(modified, int)
-    return {"bytes": size, "modifiedUnixMs": modified}
 
 
 def directory_bytes(path: Path) -> int:

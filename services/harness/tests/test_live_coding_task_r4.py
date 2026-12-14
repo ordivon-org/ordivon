@@ -26,7 +26,7 @@ from ordivon_harness.plugin_gateway_effect import (
     PluginGatewayExecutionGrant,
 )
 from ordivon_harness.postgres_store import PostgresHarnessStore
-from tests.test_plugin_gateway_effect import _contract
+from tests.plugin_gateway_fixtures import _contract
 
 
 @pytest.mark.node_qualification

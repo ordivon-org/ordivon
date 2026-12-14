@@ -213,3 +213,86 @@ Upstream mathematical substrate: TLA+/TLC (state-transition invariant checking);
 **Independent native falsification:** Four TLC profiles (Harness+Network, direct-local, direct-egress, Harness-local) enumerate **62 / 120 / 120 / 62 distinct states**, all declared safety invariants PASS under the admitted finite model. Non-vacuity traces reach \`terminalReceipt=committed, receiptAttemptBinding=foreign, consumerEvidence=matching, sourceEvidenceBinding=admission-bound, host=open\`. A temporary model mutation permitting Host acceptance with \`receiptAttemptBinding=foreign\` produces the exact named \`NoHostAcceptanceWithoutAttemptBoundReceipt\` violation. A separate temporary mutation disabling re-binding from \`foreign\` produces the exact named \`NoForeignReceiptBlocksLocalRecovery\` violation. Both RED controls are executed by the existing \`mise run formal:verify\` task and removed afterward; there is no second verifier.
 
 **Proof fence:** \`NoForeignReceiptBlocksLocalRecovery\` checks \`ENABLED RuntimeBindCommittedReceipt\` for the specified source state. It proves a locally possible abstract step, **not** eventual execution, fairness, convergence, provider authentication, side-effect idempotency, or the correctness of Runtime's real evidence. A real Host consumer still needs exact Runtime Attempt identity, admission SourceCut, durable result witness, immutable external evidence qualification and consumer outcome. Maintain UNKNOWN across that implementation bridge until its native CDC test is observed.
+
+
+## R2 conditional cross-owner progress and evidence recovery
+
+The old finite model's `ConsumerObserve` could run only when both evidence
+fields were "none". A first foreign Work or different admission SourceCut
+permanently disabled a legitimate acceptance path, even after a terminal
+commit and fair receipt recovery. Pinned TLC on the old direct-local model
+with the additional temporal property returned a real lasso (120 distinct
+states, exhausted queue, exit 13). This is a defect in the abstraction and
+its test obligations, not demonstrated production Host behavior.
+
+The same model now represents `qualifiedEvidenceAvailable` as a monotone
+environment premise and `ConsumerBindQualifiedEvidence` as independent
+reacquisition of exact Work and admission SourceCut evidence. Availability
+is not fair: a provider may never produce a valid witness. HostAccept's
+existing safety guards and at-most-one dispatch remain unchanged.
+
+The four primary configurations check
+`CommittedWithAvailableEvidenceEventuallyAccepted` under weak fairness of
+receipt and consumer binding and strong fairness of HostAccept. There is no
+fairness assumption on admission, dispatch, provider availability or commit.
+The strong fairness premise is necessary in the retained adversarial
+presentation abstraction: a foreign receipt can repeatedly interrupt an
+otherwise available acceptance action. The weak-only probe must fail with
+an actual temporal lasso, not a parse failure or arbitrary nonzero exit.
+An experimental narrower environment forbidding invalidation of an already
+bound receipt passes under weak fairness; it was not adopted because it
+removes repeated foreign-presentation transitions. A real implementation
+must qualify either scheduling fairness or stable authentic evidence, not
+assume the model premise is deployed.
+
+The four primary state counts are 114 / 224 / 224 / 114; an independent
+finite enumeration found 108 old committed-open states without any path to
+acceptance and zero such failures among 180 new qualified committed-open
+states. Existential reachability is not the temporal proof. The native
+gate also requires two new reachability witnesses, a missing consumer
+recovery guard mutant and a weak fairness mutant. No extra framework,
+effect permission, provider truth, security change or whole-system
+liveness claim is introduced. The actual Host consumer and scheduling
+refinement remain independent obligations.
+
+
+## R3 monotone evidence, epoch invalidation and weak-fair recovery
+
+The R2 presentation field conflated authoritative qualification with the
+latest externally presented Attempt receipt. The current model keeps
+`receiptAttemptBinding` as presentation only, `verifiedEpoch` as the
+highest independently verified qualification generation, and
+`acceptedEpochs` as append-only historical acceptance. A matching-looking
+presentation alone is not authority; both foreign and matching presentations
+remain enabled after acceptance without changing any authority state.
+
+The bounded authority action can advance epoch 1 to 2 after terminal
+commit, reopening current qualification and clearing current consumer
+evidence/availability without undoing a physical result or deleting
+historical acceptance. Old verified epoch cannot authorize current
+acceptance. New qualification requires a fresh authoritative receipt read;
+the model assumes this read is possible for the original committed receipt.
+Qualified consumer evidence availability remains an external premise,
+not a fair or inevitable action. This models one qualification invalidation,
+not arbitrary security revocation or actual authorization policy.
+
+The primary configurations now use weak fairness only. For each epoch e,
+committed with qualified evidence available leads to historical acceptance
+of e OR explicit supersession by a higher epoch. This is not unconditional
+success: supersession discharges the old obligation without declaring it
+accepted. Monotonic qualification history and acceptance history are
+separate temporal safety properties. The legacy presentation-overwrite
+negative control retains a real weak-fairness lasso. Stale epoch acceptance
+mutation must violate the exact current-qualification invariant. Four new
+reachability probes preserve foreign presentation after acceptance,
+historical acceptance after invalidation, requalification and untrusted
+matching presentation without authority.
+
+Pinned TLC enumerated 526/1048/1048/526 distinct states. Independent graph
+enumeration matches these counts and checks 16089 labelled nonstuttering
+edges, including 4128 presentation edges with unchanged authority and
+acceptance enabledness. All 1260 qualified committed-open states have a
+same-epoch path to acceptance. The temporal proof is conditional on weak
+fairness of the exact receipt, consumer and acceptance actions. This is
+not actual scheduler fairness, provider availability, a PG transaction
+proof, a deployed consumer bridge or a full-system liveness claim.

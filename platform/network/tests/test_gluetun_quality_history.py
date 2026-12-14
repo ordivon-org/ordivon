@@ -3,6 +3,7 @@ from datetime import datetime,timedelta,timezone
 import importlib.util
 from pathlib import Path
 import sys
+import pytest
 
 DIR=Path(__file__).resolve().parents[1]/"providers/gluetun"
 sys.path.insert(0,str(DIR))
@@ -220,7 +221,7 @@ def test_correlated_outage_can_try_allowed_history_even_without_kernel_endpoint(
     def stub_run(args,**kw):
         calls.append(args[0])
         if args[:2]==["/usr/bin/podman","exec"]:
-            return Result('{"surfshark":{"servers":[]}}')
+            return Result('{"surfshark":{"servers":[{"vpn":"wireguard","country":"Japan","ips":["192.0.2.99"]}]}}')
         if args[0]=="/usr/bin/journalctl":return Result("")
         if args[0]=="/usr/bin/curl":return Result("200")
         raise AssertionError("unexpected subprocess")
@@ -632,3 +633,78 @@ def test_bunched_history_cannot_certify_whole_session():
     paired = history.paired_matrix(rows("probe_success"),rows("probe_duration_seconds"),start,end)
     result = history.qualify(segment,paired,t(),{"Japan"})
     assert result["standing"] == "UNKNOWN_INSUFFICIENT_TEMPORAL_COVERAGE"
+
+
+@pytest.mark.parametrize("failed", ["journal", "duration"])
+@pytest.mark.parametrize("catalog_eligible", [True, False])
+def test_optional_history_failure_does_not_veto_live_cold_plan(monkeypatch, failed, catalog_eligible):
+    """Diagnostic failure does not turn known outage into UNKNOWN or grant a candidate."""
+    import json
+    import subprocess
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    catalog = json.dumps({"surfshark": {"servers": [
+        {"vpn": "wireguard", "country": "Singapore" if catalog_eligible else "Malaysia",
+         "ips": ["192.0.2.1"]},
+    ]}})
+
+    def run(args, **kwargs):
+        if args[0] == "/usr/bin/podman":
+            return subprocess.CompletedProcess(args, 0, catalog, "")
+        assert args[0] == "/usr/bin/journalctl"
+        if failed == "journal":
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        stamp = (now - timedelta(minutes=60)).isoformat().replace("+00:00", "Z")
+        return subprocess.CompletedProcess(args, 0, stamp + " [wireguard] Connecting to 192.0.2.1:9", "")
+
+    def query(metric, start, end):
+        if failed == "duration" and metric == "probe_duration_seconds":
+            raise ValueError("Malformed optional duration envelope")
+        return []
+
+    monkeypatch.setattr(history.subprocess, "run", run)
+    monkeypatch.setattr(history, "http_query", query)
+    monkeypatch.setattr(history, "recent_failure_witness", lambda now: True)
+    monkeypatch.setattr(history, "direct_underlay_witness", lambda: True)
+    monkeypatch.setattr(history, "current_catalog_country", lambda raw: "Malaysia")
+    # A time-bounded source hint cannot bypass the absent official catalog entry.
+    hint = {"standing": "SOURCE_TIME_BOUNDED_CONSUMER_TRIAL_HINT",
+            "catalogCountry": "Singapore", "medianOfConsumerP90Ms": 800}
+    monkeypatch.setattr(history, "source_trial_hints", lambda *args: [] if catalog_eligible else [hint])
+    receipt = history.observe(hours=48)
+    assert receipt["historyStanding"] == "UNAVAILABLE"
+    assert receipt["active"]["threeLaneConsecutiveFailure"] is True
+    assert (receipt["recommended"]["decision"] ==
+            "TRIAL_ONLY_REQUIRES_NATIVE_AUTH_AND_POST_SWITCH_CONSUMER_PROOF") is catalog_eligible
+    if catalog_eligible:
+        assert receipt["recommended"]["trialCountries"] == ["Singapore"]
+    assert receipt["certifiedHotStandbyCount"] == 0
+
+
+@pytest.mark.parametrize(("offsets", "values", "expected"), [
+    ((1, 2, 3), (1, 1, 1), "PASS"),
+    ((0, 2, 3), (1, 1, 1), "UNKNOWN"),
+    ((-1, 2, 3), (1, 1, 1), "UNKNOWN"),
+    ((1, 2, 3), (None, 1, 1), "UNKNOWN"),
+    ((1, 2, 3), (1, 0, 1), "FAIL"),
+    ((1, 2, 3), (1, 2, 1), "UNKNOWN"),
+    ((1, 2, 48), (1, 1, 1), "UNKNOWN"),
+])
+def test_recovery_requires_aligned_post_readback_samples_from_all_outage_lanes(
+    monkeypatch, offsets, values, expected,
+):
+    from datetime import timedelta
+
+    after = t()
+    now = after + timedelta(seconds=65)
+    rows = [{"metric": {"job": job, "instance": job},
+             "values": [[after.timestamp()+offset, str(value)]]}
+            for job, offset, value in zip(history.JOBS, offsets, values)
+            if value is not None]
+    def raw(metric, end):
+        assert metric == "probe_success"
+        assert end == now
+        return rows
+    monkeypatch.setattr(history, "http_raw_samples", raw)
+    assert history.recovery_lane_sample(after, now) == expected

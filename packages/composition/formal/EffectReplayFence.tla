@@ -8,15 +8,15 @@ EXTENDS Naturals
 (* deployed facts or provider effects. No actor/owner approval is a proof. *)
 (***************************************************************************)
 
-VARIABLES phase, remoteState, terminal, recovery, delivery, indexed,
+VARIABLES phase, remoteState, terminal, recovery, delivery, coherent, indexed,
           recommendation, impacted, retryAllowed, effectEstablished
 
-vars == <<phase, remoteState, terminal, recovery, delivery, indexed,
+vars == <<phase, remoteState, terminal, recovery, delivery, coherent, indexed,
           recommendation, impacted, retryAllowed, effectEstablished>>
 
 RemoteStates == {"started", "reconcile_required", "completed", "succeeded", "failed",
                  "timed_out", "cancelled", "lost", "orphaned"}
-DeliveryStates == {"unknown", "in_progress", "committed", "reconciliation_required"}
+DeliveryStates == {"missing", "unknown", "in_progress", "committed", "reconciliation_required"}
 Phases == {"new", "observed", "classified"}
 Recommendations == {"none", "observe", "reconcile", "verify"}
 Obligations == {"write", "client", "media"}
@@ -25,8 +25,13 @@ Obligations == {"write", "client", "media"}
 (* The output is intentionally monotone in uncertainty. "committed" here  *)
 (* means only process delivery, never provider-effect completion.           *)
 (***************************************************************************)
-Decision(s, t, r, d) ==
-    IF r \/ d \in {"unknown", "reconciliation_required"}
+Conclusive == {"succeeded", "failed", "timed_out", "cancelled"}
+
+(* c abstracts agreement with JobResolution and successful exit evidence.
+   Missing recovery evidence maps to r = TRUE. *)
+Decision(s, t, r, d, c) ==
+    IF ~c \/ (t /\ s \notin Conclusive) \/ r \/ d \in {"missing", "unknown", "reconciliation_required"}
+       \/ (t # (d = "committed"))
        \/ s \in {"reconcile_required", "lost", "orphaned"}
     THEN "reconcile"
     ELSE IF ~t THEN "observe"
@@ -41,6 +46,7 @@ TypeOK ==
     /\ terminal \in BOOLEAN
     /\ recovery \in BOOLEAN
     /\ delivery \in DeliveryStates
+    /\ coherent \in BOOLEAN
     /\ indexed \in BOOLEAN
     /\ recommendation \in Recommendations
     /\ impacted \subseteq Obligations
@@ -53,43 +59,46 @@ Init ==
     /\ terminal = FALSE
     /\ recovery = FALSE
     /\ delivery = "in_progress"
+    /\ coherent = TRUE
     /\ indexed = FALSE
     /\ recommendation = "none"
     /\ impacted = {}
     /\ retryAllowed = FALSE
     /\ effectEstablished = FALSE
 
-Observe(s, t, r, d, i) ==
+Observe(s, t, r, d, c, i) ==
     /\ phase = "new"
     /\ s \in RemoteStates
     /\ t \in BOOLEAN
     /\ r \in BOOLEAN
     /\ d \in DeliveryStates
+    /\ c \in BOOLEAN
     /\ i \in BOOLEAN
     /\ phase' = "observed"
     /\ remoteState' = s
     /\ terminal' = t
     /\ recovery' = r
     /\ delivery' = d
+    /\ coherent' = c
     /\ indexed' = i
     /\ UNCHANGED <<recommendation, impacted, retryAllowed, effectEstablished>>
 
 Classify ==
     /\ phase = "observed"
     /\ phase' = "classified"
-    /\ recommendation' = Decision(remoteState, terminal, recovery, delivery)
+    /\ recommendation' = Decision(remoteState, terminal, recovery, delivery, coherent)
     /\ impacted' = UnknownObligations(indexed)
     (* Neither a Runtime exit receipt nor owner-shaped text is a proof. *)
     /\ retryAllowed' = FALSE
     /\ effectEstablished' = FALSE
-    /\ UNCHANGED <<remoteState, terminal, recovery, delivery, indexed>>
+    /\ UNCHANGED <<remoteState, terminal, recovery, delivery, coherent, indexed>>
 
 Next ==
     \/ \E s \in RemoteStates :
          \E t \in BOOLEAN :
            \E r \in BOOLEAN :
              \E d \in DeliveryStates :
-               \E i \in BOOLEAN : Observe(s, t, r, d, i)
+               \E c \in BOOLEAN : \E i \in BOOLEAN : Observe(s, t, r, d, c, i)
     \/ Classify
 
 Spec == Init /\ [][Next]_vars
@@ -105,12 +114,21 @@ UncertainNativeResolutionNeverVerifies ==
     phase = "classified" /\ remoteState \in {"lost", "orphaned"}
     => recommendation = "reconcile"
 
+ObservationRequiresInProgress ==
+    phase = "classified" /\ recommendation = "observe"
+    => ~terminal /\ delivery = "in_progress" /\ coherent /\ ~recovery
+
+VerificationRequiresCommittedDelivery ==
+    phase = "classified" /\ recommendation = "verify"
+    => terminal /\ delivery = "committed" /\ coherent /\ ~recovery
+       /\ remoteState \in Conclusive
+
 NoEffectEstablishedFromProcessExit ==
     phase = "classified" => ~effectEstablished
 
 RecommendationMatchesObservedCase ==
     phase = "classified" =>
-      recommendation = Decision(remoteState, terminal, recovery, delivery)
+      recommendation = Decision(remoteState, terminal, recovery, delivery, coherent)
 
 ExactKnownAndUnknownImpact ==
     phase = "classified" =>
@@ -144,7 +162,7 @@ ReconciliationIsUnreachable ==
 
 TerminalCommittedWithoutEffectIsUnreachable ==
     phase = "classified" =>
-      ~(terminal /\ delivery = "committed" /\ ~effectEstablished)
+      ~(terminal /\ delivery = "committed" /\ recommendation = "verify" /\ ~effectEstablished)
 
 UnindexedUncertaintyIsUnreachable ==
     phase = "classified" => indexed

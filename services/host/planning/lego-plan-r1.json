@@ -38,13 +38,19 @@
       "responsibility": "Persist Work identity, complete revisioned snapshots and semantic relations for cross-agent re-entry.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/work_queries.py"
+      },
       "sharedRefs": [
         "L12"
       ],
       "evidence": [
         "src/ordivon_host_v2/work_store.py",
         "src/ordivon_host_v2/work_queries.py",
-        "tests/test_work_query_boundary.py",
+        "tests/test_social_work_fabric_work_graph.py::test_work_revision_interval_at_native_boundary",
         "src/ordivon_host_v2/work_inputs.py",
         "tests/test_social_work_fabric_work_graph.py"
       ],
@@ -77,7 +83,7 @@
       "consumerEvidence": [
         "src/ordivon_host_v2/mcp_work_tools.py",
         "src/ordivon_host_v2/mcp_tool_registration.py",
-        "tests/test_social_work_fabric_work_graph.py::test_host_work_cas_revision_is_exact_positive_integer_before_db",
+        "tests/test_social_work_fabric_work_graph.py::test_work_revision_interval_at_native_boundary",
         "tests/test_social_work_fabric_postgres.py::test_work_snapshot_cas_race_has_one_winner",
         "services/gateway/src/ordivon_gateway/mcp_server.py"
       ],
@@ -101,6 +107,12 @@
       "responsibility": "Persist independent Space/Topic/Message collaboration records and typed relations.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/social_store.py"
+      },
       "sharedRefs": [],
       "evidence": [
         "src/ordivon_host_v2/collaboration_inputs.py",
@@ -170,6 +182,12 @@
       "responsibility": "Project actor-scoped change navigation and topic re-entry from committed Host rows.",
       "authority": "Host projection",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/attention_reentry_queries.py"
+      },
       "sharedRefs": [
         "L11"
       ],
@@ -210,6 +228,7 @@
         "src/ordivon_host_v2/mcp_attention_tools.py",
         "src/ordivon_host_v2/mcp_tool_registration.py",
         "tests/test_social_work_fabric_attention.py::test_attention_cursor_is_monotonic_and_horizon_bounded",
+        "tests/test_social_work_fabric_postgres.py::test_subscription_changes_only_the_followers_routing_projection",
         "tests/test_social_work_fabric_postgres.py::test_attention_first_ack_concurrency_cannot_regress_cursor",
         "tests/test_social_work_fabric_postgres.py::test_r2_attention_nonfinal_page_never_jumps_over_relevant_event",
         "services/gateway/src/ordivon_gateway/mcp_server.py"
@@ -234,6 +253,12 @@
       "responsibility": "Provide PostgreSQL transactions, schema qualification and RFC8785 JSON identity for Host schema 13.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/service.py"
+      },
       "sharedRefs": [
         "L10"
       ],
@@ -293,6 +318,12 @@
       "responsibility": "Commit and read exact complete Work snapshots under revision fencing.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/work_store.py"
+      },
       "sharedRefs": [],
       "dependencies": [
         "O04"
@@ -317,7 +348,7 @@
       "evidence": [
         "src/ordivon_host_v2/work_store.py",
         "src/ordivon_host_v2/work_queries.py",
-        "tests/test_work_query_boundary.py",
+        "tests/test_social_work_fabric_work_graph.py::test_work_revision_interval_at_native_boundary",
         "src/ordivon_host_v2/work_inputs.py",
         "tests/test_social_work_fabric_postgres.py::test_work_snapshot_cas_race_has_one_winner",
         "tests/test_social_work_fabric_postgres.py::test_work_snapshot_response_loss_replay_with_new_request_id_is_existing",
@@ -360,6 +391,12 @@
       "responsibility": "Validate actual persisted message content before exposing it through any content consumer.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "tests/test_social_message_digest_postgres.py"
+      },
       "sharedRefs": [],
       "dependencies": [
         "O04"
@@ -423,6 +460,12 @@
       "responsibility": "Resume a bounded topic conversation from its actor-topic message cursor.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/social_topic_queries.py"
+      },
       "sharedRefs": [],
       "dependencies": [
         "O04",
@@ -491,6 +534,12 @@
       "responsibility": "Route actor-scoped committed changes without skipping unseen relevant events.",
       "authority": "Host",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_host_v2/attention_delta_queries.py"
+      },
       "sharedRefs": [],
       "dependencies": [
         "O04"

@@ -259,3 +259,107 @@ def test_native_duplicate_transition_distinguishes_actor_and_terminal_state():
         )
         assert result == {**original, "admission": "existing"}
     h.durable_state()
+
+
+
+def test_last_exact_work_revision_commits_replays_and_cannot_overflow():
+    """Exercise the actual CAS, snapshot and receipt at the V1 wire boundary."""
+    h = History()
+    final_revision = 2**53 - 1
+    predecessor = final_revision - 1
+    # Synthetic frontier in this isolated fixture avoids trillions of writes;
+    # it is not a claim that the omitted historical revisions exist.
+    with psycopg.connect(h.store.dsn) as conn:
+        conn.execute(
+            "INSERT INTO work_snapshots(work_ref,revision,snapshot_digest,payload,writer_actor_ref) "
+            "SELECT work_ref,%s,snapshot_digest,payload,writer_actor_ref "
+            "FROM work_snapshots WHERE work_ref=%s AND revision=1",
+            (predecessor, h.ref),
+        )
+        conn.execute(
+            "UPDATE works SET current_revision=%s WHERE work_ref=%s",
+            (predecessor, h.ref),
+        )
+    assert h.store.get_work(h.ref)["revision"] == predecessor
+    command = Transition(predecessor, "last-exact", 0, "open")
+    key = h.key()
+    committed = h.call(command, key)
+    assert committed["revision"] == final_revision
+    assert committed["admission"] == "committed"
+    assert h.store.get_work(h.ref, final_revision)["snapshot"] == payload("last-exact")
+    assert h.call(command, key) == {**committed, "admission": "existing"}
+    rejected = h.key()
+    with pytest.raises(ValueError, match="expected_revision"):
+        h.call(Transition(final_revision, "overflow", 0, "open"), rejected)
+    with psycopg.connect(h.store.dsn) as conn:
+        assert conn.execute(
+            "SELECT current_revision FROM works WHERE work_ref=%s", (h.ref,)
+        ).fetchone() == (final_revision,)
+        assert conn.execute(
+            "SELECT revision FROM work_snapshots WHERE work_ref=%s ORDER BY revision", (h.ref,)
+        ).fetchall() == [(1,), (predecessor,), (final_revision,)]
+        assert conn.execute(
+            "SELECT count(*) FROM command_receipts WHERE client_request_id=%s", (rejected,)
+        ).fetchone() == (0,)
+
+
+
+@pytest.mark.parametrize(
+    ("head_state", "predecessor", "reason", "action"),
+    [
+        ("open", 3, "expected_revision_ahead", "wait-for-work-revision-and-revalidate"),
+        ("open", 1, "expected_revision_stale", "reread-current-work-and-reconcile"),
+        ("completed", 2, "work_terminal", "stop-new-work-snapshot-commits"),
+        ("abandoned", 1, "work_terminal", "stop-new-work-snapshot-commits"),
+    ],
+)
+def test_commit_rejection_is_bound_to_the_locked_head_and_exact_proposal(
+    head_state, predecessor, reason, action
+):
+    from ordivon_host_v2.canonical_json import canonical_digest
+    from ordivon_host_v2.mcp_domain_errors import _domain_error_payload
+
+    h = History()
+    h.call(Transition(1, "head", 0, head_state), h.key())
+    proposed = Transition(predecessor, "candidate", 1, "open")
+    key = h.key()
+    with pytest.raises(ConflictError) as caught:
+        h.call(proposed, key)
+    # Human wording is incidental. The machine witness must survive a translation.
+    caught.value.args = ("translated conflict",)
+    evidence = _domain_error_payload(caught.value)
+    expected_digest = canonical_digest({
+        "operation": "work.snapshot.commit", "workRef": h.ref,
+        "expectedRevision": predecessor, "snapshot": payload("candidate"),
+        "actorRef": h.actors[1], "state": "open",
+    })
+    assert evidence["reason"] == reason
+    assert evidence["suggestedAction"] == action
+    assert evidence["operation"] == "work.snapshot.commit"
+    assert evidence["resourceRef"] == h.ref
+    assert evidence["expectedRevision"] == predecessor
+    assert evidence["observedCurrentRevision"] == 2
+    assert evidence["observedWorkState"] == head_state
+    assert evidence["requestDigest"] == expected_digest
+    assert evidence["retryable"] is False
+    assert h.store.get_work(h.ref)["revision"] == 2
+    if reason == "expected_revision_ahead":
+        # Same words and generation do not make another actor or proposal identical.
+        other = []
+        for changed in (
+            Transition(predecessor, "candidate", 0, "open"),
+            Transition(predecessor, "different", 1, "open"),
+        ):
+            with pytest.raises(ConflictError) as different:
+                h.call(changed, h.key())
+            other.append(_domain_error_payload(different.value)["requestDigest"])
+        assert len({expected_digest, *other}) == 3
+        h.call(Transition(2, "changed prerequisite", 0, "open"), h.key())
+        result = h.call(proposed, key)  # same proposal, new observed generation
+        assert result["admission"] == "committed" and result["revision"] == 4
+        h.call(Transition(4, "terminal", 0, "completed"), h.key())
+        replay = h.call(proposed, key)  # lost ACK: reconcile original, not new work
+        assert replay == {**result, "admission": "existing"}
+        assert h.store.get_work(h.ref)["revision"] == 5
+    elif reason == "expected_revision_stale":
+        assert h.call(Transition(2, "reconciled", 1, "open"), h.key())["revision"] == 3

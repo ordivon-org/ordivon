@@ -17,11 +17,82 @@ import subprocess
 import tomllib
 from pathlib import Path, PurePosixPath
 
+if __package__:
+    from .selector_source_contract import deployed_source_moves, matches_source_path
+else:
+    from selector_source_contract import deployed_source_moves, matches_source_path
+
 SEED_PATH = "docs/architecture/evidence/ORDIVON_PHASE1_NAME_SEEDS_20261027_R4.json"
 MAX_READ_BYTES = 98304
 BINARY_EXTENSIONS = frozenset({".png",".jpg",".jpeg",".gif",".webp",".svgz",".ico",".wav",".mp3",".mp4",".mkv",".mov",".ogg",".flac",".pdf",".woff",".woff2",".ttf",".otf",".zip",".gz",".tar",".exe",".dll",".so",".bin",".wasm",".jar",".pkl",".sqlite",".db"})
 SOURCE_EXTENSIONS = frozenset({".py",".rs",".ts",".tsx",".js",".mjs",".sh",".ps1",".gd",".lean",".sql",".rego",".cpp",".c",".h"})
 TOPIC_HINTS = frozenset({"kind","schemaVersion","id","name","type","status","subjectRef","sourceCut","sourceRevision"})
+
+
+def _source_git_env() -> dict[str, str]:
+    # .git/info/grafts alters Git ancestry even with --no-replace-objects.
+    # Bind source-history reads to the literal commit DAG, never this local overlay.
+    # The CLI accepts an explicit --repo. An inherited GIT_DIR or object
+    # directory from an Agent's parent process must not redirect native Git
+    # away from that repository or spoof the source/consumer DAG.
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("GIT_")}
+    env["GIT_GRAFT_FILE"] = os.devnull
+    # A source-history projection is observational: a promisor/partial clone
+    # must fail closed on missing objects instead of fetching them implicitly.
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    return env
+
+
+def current_tree(
+    repo: Path, revision: str, *, prefix: str | None = None,
+    paths: tuple[str, ...] | None = None,
+) -> dict[str, str]:
+    if paths is not None and prefix is not None:
+        raise ValueError("exact member paths and directory prefix are exclusive")
+    # A bounded literal pathspec is a projection, not a namespace query.
+    # Retain the complete-tree fallback for noncanonical or oversized input.
+    scoped = paths is not None and bool(paths) and all(
+        "\0" not in path and path == "/".join(Path(path).parts)
+        and not path.startswith("/") and ".." not in Path(path).parts
+        for path in paths
+    ) and sum(len(os.fsencode(path)) + 1 for path in paths) <= 32768
+    command = ["git", "--no-replace-objects", "--literal-pathspecs", "-C", str(repo),
+               "ls-tree", "-z", "--full-tree"]
+    raw = subprocess.check_output(
+        [*command, "-r", revision, *(["--", *paths] if scoped else
+                                  ["--", prefix] if prefix is not None else [])],
+        env=_source_git_env(),
+    )
+    result = _tree_members(raw)
+    if paths is not None:
+        return {path: result[path] for path in paths if path in result}
+    if prefix is not None:
+        # Git can return the gitlink itself for a directory pathspec.
+        # An empty result can mean absence OR a non-directory ancestor.
+        parts = prefix[:-1].split("/")
+        ancestors = ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+        boundary = result or _tree_members(subprocess.check_output(
+            [*command, revision, "--", *ancestors], env=_source_git_env(),
+        ))
+        for ancestor in ancestors:
+            if ancestor in boundary:
+                raise ValueError(f"query crosses a non-directory source boundary: {ancestor}")
+    return result
+
+
+def _tree_members(raw: bytes) -> dict[str, str]:
+    result = {}
+    for entry in raw.split(b"\x00"):
+        if not entry:
+            continue
+        metadata, name = entry.split(b"\t", 1)
+        mode, kind, oid = metadata.decode("ascii").split()
+        if kind in ("blob", "commit"):
+            result[name.decode("utf-8", errors="surrogateescape")] = (
+                mode + ":" + kind + ":" + oid
+            )
+    return result
 
 
 def _local_git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
@@ -171,7 +242,7 @@ def content_probe(path: str, mode: str, size: int, content: bytes | None) -> dic
 
 
 def candidate_zone(path: str,zones: list[dict]) -> str:
-    hits=[z for z in zones if z.get("sourcePrefix") and path.startswith(z["sourcePrefix"])]
+    hits=[z for z in zones if z.get("sourcePrefix") and matches_source_path(path, z["sourcePrefix"])]
     if hits:
         # An explicitly narrower source region (the LEGO method Skill)
         # overrides the broad .agents/skills navigation region. This is
@@ -202,20 +273,39 @@ def add_current_owner_source_zones(zones: list[dict], owner_manifest: dict,
         if (not isinstance(root, str) or not root.endswith("/")
             or root.startswith("/") or ".." in root.split("/")
             or "\\" in root or "//" in root
-            or not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9-]*", name)):
+            or not isinstance(name, str)
+            or (name != "//" + root[:-1] and not re.fullmatch(r"[a-z][a-z0-9-]*", name))):
             raise ValueError("noncanonical source owner root/name")
         # Only add a source-only label if existing historical/migration
         # regions leave an actual tracked file under this owner unclassified.
         uncovered = any(path.startswith(root) and not any(
-            zone.get("sourcePrefix") and path.startswith(zone["sourcePrefix"])
+            zone.get("sourcePrefix") and matches_source_path(path, zone["sourcePrefix"])
             for zone in zones
         ) for path in current_paths)
         if uncovered:
-            zones.append({"legacyName": None, "sourcePrefix": root,
-                          "sourceRef": "zone/registered-source-owner-" + name})
+            label = root[:-1] if name.startswith("//") else "registered-source-owner-" + name
+            zones.append({"legacyName": None, "sourcePrefix": root, "sourceRef": "zone/" + label})
+
+
+def validate_specific_aliases(specific: list[dict]) -> None:
+    if len({v["candidateName"] for v in specific})!=len(specific):
+        raise ValueError("duplicate scoped source display aliases")
+    for v in specific:
+        prefix=v.get("sourcePrefix")
+        if (not isinstance(prefix,str) or not prefix.endswith("/")
+                or prefix.startswith("/") or ".." in prefix.split("/")
+                or chr(92) in prefix):
+            raise ValueError("specific alias requires canonical Git source directory")
+        if v.get("semanticQualification")!="UNQUALIFIED" or v.get("canRenamePhysicalPath") is not False:
+            raise ValueError("source-only aliases cannot qualify meaning or authorize renames")
 
 
 def compile_projection(repo: Path, cut: str) -> dict:
+    if __package__:
+        from .affected_owners import verification_manifest
+    else:
+        from affected_owners import verification_manifest
+
     rows=exact_tree(repo,cut)
     # The bounded source naming seeds are part of the same exact Git cut.
     # Avoid a private unmerged local commit as an implicit dependency.
@@ -230,14 +320,9 @@ def compile_projection(repo: Path, cut: str) -> dict:
     relocation=json.loads(git("show",cut+":docs/architecture/structure-r2-transition-r1.json",repo=repo))
     current_paths={row["path"] for row in rows}
     moves={}
-    for mapping in relocation["mappings"]:
-        if mapping.get("mode")!="move" or mapping.get("standing")!="DEPLOYED":
-            continue
-        if len(mapping["sourcePaths"])!=1 or len(mapping["targetPaths"])!=1:
-            continue
-        old,new=mapping["sourcePaths"][0],mapping["targetPaths"][0]
-        if any(path.startswith(old) for path in current_paths) or not any(
-            path.startswith(new) for path in current_paths
+    for old, new in (pair for row in relocation["mappings"] for pair in deployed_source_moves(row)):
+        if any(matches_source_path(path, old) for path in current_paths) or not any(
+            matches_source_path(path, new) for path in current_paths
         ):
             raise ValueError("Deployed source relocation contradicts Git SourceCut: "+old)
         moves[old]=new
@@ -250,19 +335,16 @@ def compile_projection(repo: Path, cut: str) -> dict:
             # semantic zone, Owner, or routing registry. A current target that
             # already has a lexical zone must not be duplicated.
             parents=[z for z in zones if z.get("sourcePrefix")
-                     and old.startswith(z["sourcePrefix"])]
+                     and matches_source_path(old, z["sourcePrefix"])]
             if parents:
                 parent=max(parents,key=lambda z:len(z["sourcePrefix"]))
                 zones.append({**parent,"sourcePrefix":new})
 
     dense=seed["denseCellAliases"]
     specific=seed["specificPathDisplayAliases"]
-    if len(dense)!=60 or len(seed["sourceRegions"])!=30 or len(specific)!=26:
-        raise ValueError("SourceCut must provide 30 zones, 60 dense and 26 specific alias candidates")
-
     def current_prefix(historical: str) -> str:
         for old,new in sorted(moves.items(),key=lambda pair:len(pair[0]),reverse=True):
-            if historical.startswith(old):
+            if matches_source_path(historical, old):
                 return new+historical[len(old):]
         return historical
 
@@ -283,13 +365,13 @@ def compile_projection(repo: Path, cut: str) -> dict:
             # Reuse the nearest seeded parent for both partial and fully deployed
             # placements: lexical classification is not Owner admission.
             parents=[z for z in zones if z.get("sourcePrefix")
-                     and old.startswith(z["sourcePrefix"])]
+                     and matches_source_path(old, z["sourcePrefix"])]
             if parents:
                 specificity=max(len(z["sourcePrefix"]) for z in parents)
                 seeds=[z for z in parents if len(z["sourcePrefix"])==specificity]
         if len(seeds)!=1:
             continue
-        old_still_present=any(path.startswith(old) for path in current_paths)
+        old_still_present=any(matches_source_path(path, old) for path in current_paths)
         if mapping.get("standing")=="DEPLOYED" and old_still_present:
             raise ValueError("deployed source split retains old tracked SourceCut: "+old)
         if mapping.get("standing")=="PARTIALLY_DEPLOYED" and not old_still_present:
@@ -300,7 +382,7 @@ def compile_projection(repo: Path, cut: str) -> dict:
         for placed in placements:
             if (not isinstance(placed,str) or not placed.endswith("/")
                 or placed.startswith("/") or ".." in placed.split("/")
-                or not any(placed.startswith(t) for t in mapping["targetPaths"])
+                or not any(matches_source_path(placed, t) for t in mapping["targetPaths"])
                 or not any(path.startswith(placed) for path in current_paths)):
                 raise ValueError("deployed source split placement not grounded: "+str(placed))
             if any(z["sourcePrefix"]==placed for z in zones):
@@ -316,17 +398,8 @@ def compile_projection(repo: Path, cut: str) -> dict:
     current_owner_manifest = tomllib.loads(git(
         "show", cut+":tools/repo/owners.toml", repo=repo
     ).decode("utf8"))
-    add_current_owner_source_zones(zones, current_owner_manifest, current_paths)
-    if len({v["candidateName"] for v in specific})!=26:
-        raise ValueError("duplicate scoped source display aliases")
-    for v in specific:
-        prefix=v.get("sourcePrefix")
-        if (not isinstance(prefix,str) or not prefix.endswith("/")
-                or prefix.startswith("/") or ".." in prefix.split("/")
-                or chr(92) in prefix):
-            raise ValueError("specific alias requires canonical Git source directory")
-        if v.get("semanticQualification")!="UNQUALIFIED" or v.get("canRenamePhysicalPath") is not False:
-            raise ValueError("source-only aliases cannot qualify meaning or authorize renames")
+    add_current_owner_source_zones(zones, verification_manifest(repo, cut, current_owner_manifest), current_paths)
+    validate_specific_aliases(specific)
     oids=sorted({x["blobOid"] for x in rows if x["objectType"]=="blob"})
     sizes=batch_sizes(repo,oids)
     eligible=[oid for oid in oids if sizes[oid]<=MAX_READ_BYTES]
@@ -344,7 +417,7 @@ def compile_projection(repo: Path, cut: str) -> dict:
         for label in dense:
             prefix=current_prefix(label["sourcePrefix"])
             direct=label["directOnly"]
-            if path.startswith(prefix) and (not direct or "/" not in path[len(prefix):]):
+            if matches_source_path(path, prefix) and (not direct or "/" not in path[len(prefix):]):
                 match.append(label["proposedName"])
         if len(match)>1: ambiguity["DENSE_GROUP_OVERLAP"]+=1
         for name in match:dense_hits[name].append(path)
@@ -361,7 +434,7 @@ def compile_projection(repo: Path, cut: str) -> dict:
     for alias in specific:
         prefix=alias["sourcePrefix"]
         active_prefix=current_prefix(prefix)
-        members=[row for row in path_rows if row["path"].startswith(active_prefix)]
+        members=[row for row in path_rows if matches_source_path(row["path"], active_prefix)]
         contents=collections.Counter(row["contentProbe"]["contentForm"] for row in members)
         # A kind field is a syntactic self-description, not verification
         # of a live authority, producer, consumer or executable behavior.
@@ -388,8 +461,6 @@ def compile_projection(repo: Path, cut: str) -> dict:
     # Independent peer's 12 exact Git blob + literal marker counterexamples
     # constrain naming errors; they do NOT prove actual runtime consumption.
     peer_counterexamples=seed["contentObservedNameCounterexamples"]
-    if len(peer_counterexamples)!=12:
-        raise ValueError("the bounded independent source counterexample set must have 12 entries")
     pathindex={row["path"]:row for row in rows}
     peer_summary=[]
     for witness in peer_counterexamples:
@@ -405,7 +476,7 @@ def compile_projection(repo: Path, cut: str) -> dict:
                 "WITNESS_GIT_BLOB_AND_LITERAL_MATCH" if marker in blob else
                 "WITNESS_MARKER_MISSING")
         prefix=witness["sourcePrefix"]
-        source_count=sum(x["path"].startswith(prefix) for x in rows)
+        source_count=sum(matches_source_path(x["path"], prefix) for x in rows)
         other=[x["candidateName"] for x in specific if
                x["sourcePrefix"]==prefix]
         peer_summary.append({
@@ -452,9 +523,9 @@ def compile_projection(repo: Path, cut: str) -> dict:
        "registeredSourceAreas":len([z for z in zones if z["sourceRef"].startswith("zone/")]),
        "allZones":dict(sorted(zones_count.items())),"contentForms":dict(sorted(content_counts.items())),
        "readStandings":dict(sorted(inspected.items())),"maxBlobSize":maxsize,
-       "dense60":dense_summary,
-       "specific26":scoped_summary,
-       "contentObservedCounterexamples12":peer_summary,
+       "denseAliases":dense_summary,
+       "specificAliases":scoped_summary,
+       "contentObservedCounterexamples":peer_summary,
        "scopedNameSyntaxOnly":True,
        "denseGroupOverlap":dict(ambiguity),
        "r2RecursiveCellClaimsFromPriorSurvey":718,

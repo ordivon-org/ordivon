@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
-  "packageManager": "pnpm@12.16.1",
+  "packageManager": "pnpm@12.26.0",
   "engines": {
-    "node": "26.12.1"
+    "node": "26.14.0"
   },
   "scripts": {
     "processing:smoke": "bash processing/tests/smoke.sh",
@@ -22,8 +22,8 @@
     "bootstrap:python": "python3 scripts/materialize-python.py",
     "bootstrap": "pnpm bootstrap:js && pnpm bootstrap:python",
     "visuals:test": "node --test packages/visuals/src/compact-proof-value.test.mjs",
-    "tokens:test": "node --test packages/identity/scripts/build-tokens.test.mjs",
-    "tokens:build": "node --experimental-strip-types packages/identity/scripts/build-tokens.ts",
+    "tokens:test": "pnpm --filter @ordivon/identity test",
+    "tokens:build": "pnpm --filter @ordivon/identity build",
     "models:check": "pnpm deps:python:check && .venv/bin/python -m ordivon_studio.models",
     "culture:capabilities": "pnpm deps:python:check && .venv/bin/python -m ordivon_studio.observatory capabilities",
     "culture:collect": "pnpm deps:python:check && .venv/bin/python -m ordivon_studio.observatory collect --output out/cultural-observatory/latest-snapshot.json",
@@ -67,8 +67,8 @@
     "deps:python:check": "python3 scripts/require-python-deps.py"
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
-    "@types/react": "19.3.0",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "typescript": "7.0.2"
   }

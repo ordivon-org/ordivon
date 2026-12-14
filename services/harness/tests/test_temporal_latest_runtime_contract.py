@@ -8,11 +8,10 @@ import importlib.util
 from pathlib import Path
 from unittest.mock import patch
 
+from scripts import temporal_agent_automation_deploy as deploy
+
 ROOT = Path(__file__).resolve().parents[1]
-VENV = (
-    "/root/.local/share/ordivon-workstation/temporal-agent-automation/py315-sqlite354-r19-release"
-)
-PYTHON = VENV + "/bin/python"
+PYTHON = str(deploy.VENV_PY)
 
 
 def test_temporal_source_unit_uses_exact_latest_runtime_and_preserves_task_queue():

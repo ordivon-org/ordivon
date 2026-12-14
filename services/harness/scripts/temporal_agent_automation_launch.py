@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start one deterministic Temporal Agent Automation workflow from an existing campaign spec."""
+"""Start a durable Temporal Agent Automation workflow without waiting for its result."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import argparse
 import asyncio
 import json
 import uuid
+from dataclasses import asdict
 from pathlib import Path
+from datetime import timedelta
 
 from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.common import WorkflowIDReusePolicy, WorkflowIDConflictPolicy
@@ -15,6 +17,7 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from campaign_materialization import CampaignLaunchSpec, compile_campaign
 from standard_identifiers import require_uuid7
+from github_merge_wait_contract import GITHUB_MERGE_WAIT_WORKFLOW, GitHubMergeWaitInput
 from temporal_agent_automation import (
     MATERIALIZE_WORKFLOW,
     CAMPAIGN_MATERIALIZE_WORKFLOW,
@@ -33,9 +36,39 @@ def _materialization_for(spec: CampaignLaunchSpec, agent_id: str):
         raise ValueError("agentId does not identify exactly one campaign request") from error
 
 
+async def _require_existing_continue_input(
+    client: Client, value, *, workflow_id: str, run_id: str | None,
+    workflow_type: str | None = None, task_queue: str | None = None,
+) -> None:
+    """Read the immutable start event of the exact run; never infer input from ID."""
+    expected_type = workflow_type or AGENT_CONTINUE_WORKFLOW
+    if not run_id:
+        raise ValueError("workflow identity cannot be verified without exact run ID")
+    handle = client.get_workflow_handle(workflow_id, run_id=run_id)
+    async for event in handle.fetch_history_events(page_size=1):
+        if event.event_id != 1 or not event.HasField("workflow_execution_started_event_attributes"):
+            break
+        started = event.workflow_execution_started_event_attributes
+        if started.workflow_type.name != expected_type:
+            raise ValueError("continuation identity has different workflow type")
+        if task_queue is not None and started.task_queue.name != task_queue:
+            raise ValueError("workflow identity has different task queue")
+        decoded = await client.data_converter.decode(started.input.payloads)
+        if len(decoded) != 1 or not isinstance(decoded[0], dict):
+            raise ValueError("continuation identity input is not a single record")
+        original = dict(decoded[0])
+        # Old dataclass encodings can omit the optional campaign reference.
+        if workflow_type is None:
+            original.setdefault("campaign_ref", None)
+        if original != asdict(value):
+            raise ValueError("continuation identity conflicts with existing run input")
+        return
+    raise ValueError("continuation identity start event is not available")
+
+
 async def _admit_workflow(
     client: Client, workflow, value, *, workflow_id: str, task_queue: str,
-    reuse_failed_only: bool = False,
+    reuse_failed_only: bool = False, exact_input: bool = False,
 ) -> dict[str, str]:
     try:
         handle = await client.start_workflow(
@@ -47,7 +80,12 @@ async def _admit_workflow(
                 WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY
                 if reuse_failed_only else WorkflowIDReusePolicy.REJECT_DUPLICATE
             ),
-            id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+            id_conflict_policy=(
+                WorkflowIDConflictPolicy.FAIL
+                if exact_input or workflow == AGENT_CONTINUE_WORKFLOW
+                else WorkflowIDConflictPolicy.USE_EXISTING
+            ),
+            **({"rpc_timeout": timedelta(seconds=10)} if exact_input else {}),
         )
     except WorkflowAlreadyStartedError as error:
         # REJECT_DUPLICATE intentionally prevents a completed deterministic effect identity
@@ -55,19 +93,34 @@ async def _admit_workflow(
         # not an ambiguous admission failure: the exact Workflow ID already exists and no
         # provider effect was dispatched by this call. Preserve the original Run ID when
         # Temporal supplies it so acceptance can prove that replay did not mint a new run.
+        if exact_input:
+            await _require_existing_continue_input(
+                client, value, workflow_id=workflow_id, run_id=error.run_id,
+                workflow_type=workflow, task_queue=task_queue,
+            )
+        elif workflow == AGENT_CONTINUE_WORKFLOW:
+            await _require_existing_continue_input(
+                client, value, workflow_id=workflow_id, run_id=error.run_id
+            )
         result = {"workflowId": workflow_id, "disposition": "existing"}
         if error.run_id:
             result["runId"] = error.run_id
         return result
-    # USE_EXISTING covers an exact identity that is still running; either way this call has
-    # successfully converged on the requested deterministic Workflow identity.
-    return {"workflowId": handle.id, "disposition": "admitted"}
+    # For continuations, FAIL prevents an attached run from looking newly admitted.
+    # Other existing workflow families retain their original policy.
+    result = {"workflowId": handle.id, "disposition": "admitted"}
+    if exact_input and handle.first_execution_run_id:
+        result["runId"] = handle.first_execution_run_id
+    return result
 
 
 async def _admit_failed_continue_retry(
     client: Client, value: AgentContinueInput, *, logical_workflow_id: str, task_queue: str
 ) -> dict[str, str]:
     prior = await client.get_workflow_handle(logical_workflow_id).describe()
+    await _require_existing_continue_input(
+        client, value, workflow_id=logical_workflow_id, run_id=prior.run_id
+    )
     if prior.status != WorkflowExecutionStatus.FAILED:
         return {
             "workflowId": logical_workflow_id,
@@ -77,8 +130,8 @@ async def _admit_failed_continue_retry(
         }
     # Temporal itself arbitrates retry runs of this ONE logical Workflow ID.
     # Random retry Workflow IDs allow two Agents to fork a failed operation.
-    # FAILED_ONLY permits a new run after failure; USE_EXISTING converges
-    # concurrent starts on the same in-flight run. The PG effect fence remains
+    # FAILED_ONLY permits a new run after failure; FAIL exposes concurrent
+    # starts as conflicts whose exact input must be checked. The PG effect fence remains
     # the separate authority for the actual provider SEND.
     admission = await _admit_workflow(
         client,
@@ -101,6 +154,36 @@ async def _admit_failed_continue_retry(
 
 
 async def run(a) -> None:
+    if a.operation == "github-merge-wait":
+        if (a.spec or a.agent_id or a.prompt_file or a.turn_request_id or a.resume_id
+                or a.campaign_ref or a.campaign_agent_id or a.carrier != "browserless"):
+            raise ValueError("github-merge-wait does not accept campaign arguments")
+        if not a.wait_request_id or a.pr_number is None or not a.head_sha:
+            raise ValueError("github-merge-wait requires --wait-request-id --pr-number --head-sha")
+        request_id = require_uuid7(a.wait_request_id, "waitRequestId")
+        value = GitHubMergeWaitInput(
+            "ordivon-org/ordivon", a.pr_number, a.head_sha,
+            a.wait_timeout_seconds, a.wait_interval_seconds,
+        )
+        client = await asyncio.wait_for(
+            Client.connect(a.address, namespace=a.namespace), timeout=10
+        )
+        admission = await asyncio.wait_for(
+            _admit_workflow(
+                client, GITHUB_MERGE_WAIT_WORKFLOW, value,
+                workflow_id="github-wait:" + request_id, task_queue=a.task_queue, exact_input=True,
+            ), timeout=20,
+        )
+        print(json.dumps({
+            **admission, "workflowType": GITHUB_MERGE_WAIT_WORKFLOW,
+            "waitRequestId": request_id, "input": asdict(value),
+        }, sort_keys=True))
+        return
+    if a.spec is None:
+        raise ValueError("campaign operations require --spec")
+    if (a.wait_request_id or a.pr_number is not None or a.head_sha
+            or a.wait_timeout_seconds != 3600 or a.wait_interval_seconds != 30):
+        raise ValueError("PR wait arguments require github-merge-wait")
     raw = json.loads(a.spec.read_text(encoding="utf-8"))
     spec = CampaignLaunchSpec.from_dict(raw)
     client = await Client.connect(a.address, namespace=a.namespace)
@@ -301,7 +384,7 @@ async def run(a) -> None:
 
 
 p = argparse.ArgumentParser(description=__doc__)
-p.add_argument("--spec", type=Path, required=True)
+p.add_argument("--spec", type=Path)
 p.add_argument(
     "--operation",
     choices=(
@@ -312,6 +395,7 @@ p.add_argument(
         "human-resume",
         "continue",
         "continue-retry",
+        "github-merge-wait",
     ),
     default="campaign-materialize",
 )
@@ -326,6 +410,11 @@ p.add_argument("--campaign-agent-id", action="append", default=[])
 p.add_argument("--prompt-file", type=Path)
 p.add_argument("--turn-request-id")
 p.add_argument("--resume-id")
+p.add_argument("--wait-request-id", help="Stable UUIDv7 of one bounded observation request")
+p.add_argument("--pr-number", type=int)
+p.add_argument("--head-sha")
+p.add_argument("--wait-timeout-seconds", type=int, default=3600)
+p.add_argument("--wait-interval-seconds", type=int, default=30)
 p.add_argument("--address", default="127.0.0.1:17233")
 p.add_argument("--namespace", default="default")
 p.add_argument("--task-queue", default="ordivon-agent-automation")

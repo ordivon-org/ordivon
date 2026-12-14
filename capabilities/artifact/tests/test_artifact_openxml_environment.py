@@ -12,8 +12,9 @@ from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 SPEC=importlib.util.spec_from_file_location('openxml_env',ROOT/'scripts/artifact_openxml_environment.py');M=importlib.util.module_from_spec(SPEC);assert SPEC and SPEC.loader;SPEC.loader.exec_module(M)
 class ArtifactOpenXmlEnvironmentTests(unittest.TestCase):
-    def test_apply_fence_uses_canonical_monorepo_artifact_owner(self):
-        self.assertEqual(M.MAIN, Path("/root/projects/ordivon/capabilities/artifact"))
+    def test_apply_rejects_unprepared_source_before_mutation(self):
+        with self.assertRaisesRegex(RuntimeError, "prepared protected immutable source"):
+            M.apply()
 
     def test_lock_separates_method_package_and_sdk_restore_support(self):
         import xml.etree.ElementTree as ET
@@ -229,7 +230,7 @@ class OpenXmlGenerationRetentionTests(unittest.TestCase):
                 events.append("retained")
 
             with (
-                patch.object(M, "MAIN", M.ROOT),
+                patch.object(M, "environment_source_authority", return_value=True),
                 patch.object(M, "load_lock", return_value=lock),
                 patch.object(M, "nix_dotnet_status", side_effect=resolve),
                 patch.object(M, "nuget_sources", return_value=[]),
@@ -286,7 +287,7 @@ class OpenXmlGenerationRetentionTests(unittest.TestCase):
                 return {"storePath": store}
 
             with (
-                patch.object(M, "MAIN", M.ROOT),
+                patch.object(M, "environment_source_authority", return_value=True),
                 patch.object(M, "load_lock", return_value=lock),
                 patch.object(M, "nix_dotnet_status", side_effect=resolve),
                 patch.object(M, "nuget_sources", return_value=[]),

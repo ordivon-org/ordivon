@@ -1,6 +1,10 @@
-terraform {
-  required_version = "= 1.12.6"
+language {
+  compatible_with {
+    opentofu = "= 1.13.11"
+  }
+}
 
+terraform {
   required_providers {
     cloudflare = {
       source  = "cloudflare/cloudflare"

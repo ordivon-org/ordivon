@@ -1,8 +1,12 @@
 import importlib.util
 import json
+import runpy
+import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("artifact_agent_surface", ROOT / "scripts/artifact_agent_surface.py")
@@ -93,17 +97,43 @@ class ArtifactAgentSurfaceTests(unittest.TestCase):
         self.assertIn("bounded metric single-solid STEP/BREP profile", status["boundary"])
 
 
-    def test_service_profile_discovery_does_not_parse_verifier_python_source(self):
-        source = (ROOT / "scripts/artifact_agent_surface.py").read_text(encoding="utf-8")
-        self.assertNotIn("ast.parse", source)
-        self.assertNotIn("ROUTES", source)
-        self.assertIn("still-image-png-srgb-r1", M._service_profiles())
+    def test_family_projection_on_canonical_data_only_carrier(self):
+        # Cold surface load with its real data inputs, but no verifier source or
+        # generated migration history in the new carrier.
+        art = ROOT / "artifact-delivery"
+        bindings = json.loads((art / "capability-bindings-v1.json").read_text())["bindings"]
+        taxonomy = json.loads((art / "taxonomy-v1.json").read_text())["families"]
+        routes = sorted(row["profileId"] for row in bindings if row["operation"] == "verify")
+        self.assertIn("still-image-png-srgb-r1", routes)
+        files = [
+            art / "taxonomy-v1.json",
+            art / "capability-bindings-v1.json",
+            *art.glob("examples/*.json"),
+            *art.glob("shadow-v2/examples/*.json"),
+            *(ROOT / row["standingRef"] for row in bindings),
+            ROOT / "scripts/artifact_agent_surface.py",
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            carrier = Path(directory)
+            for original in files:
+                target = carrier / original.relative_to(ROOT)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(original, target)
+            with patch.object(sys, "path", sys.path.copy()):
+                surface = runpy.run_path(str(carrier / "scripts/artifact_agent_surface.py"))
+                observed = surface["family_status"]()
+                self.assertEqual(observed, M.family_status())
+                self.assertEqual(observed["serviceProfileCount"], len(routes))
+                self.assertEqual(surface["_service_profiles"](), routes)
+                for family in taxonomy:
+                    with self.subTest(family=family["id"]):
+                        expected = [p for p in family.get("currentProfiles", []) if p in routes]
+                        selected = surface["execute_surface_action"](
+                            "artifact_family_status", {"familyId": family["id"]}
+                        )["families"]
+                        self.assertEqual(len(selected), 1)
+                        self.assertEqual(selected[0]["serviceRoutedProfiles"], expected)
 
-
-    def test_runtime_surface_does_not_depend_on_generated_migration_manifests(self):
-        source = (ROOT / "scripts/artifact_agent_surface.py").read_text(encoding="utf-8")
-        self.assertNotIn("profile-v2-mapping-manifest-r1.json", source)
-        self.assertNotIn("donor-r1/manifest.json", source)
 
 
 if __name__ == "__main__": unittest.main()

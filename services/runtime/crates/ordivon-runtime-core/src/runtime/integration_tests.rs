@@ -403,6 +403,7 @@ fn runtime_transactional_runtime_executes_replays_and_releases_capacity() {
     remove_git_workspace(
         &executor,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.clone(),
             force: true,
@@ -1180,6 +1181,7 @@ print("WRITE_OK=" + pathlib.Path("contained-output.txt").read_text(), flush=True
     remove_git_workspace(
         &executor,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id,
             force: true,
@@ -1270,6 +1272,7 @@ fn runtime_replays_same_request_after_effect_changes_or_workspace_closure() {
 
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: context.workspace_id.clone(),
             force: true,
@@ -2014,6 +2017,7 @@ fn runtime_incremental_observe_and_safe_close_preserve_active_work() {
 
     let close_error = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: context.workspace_id.clone(),
             force: true,
@@ -2057,6 +2061,7 @@ fn runtime_incremental_observe_and_safe_close_preserve_active_work() {
     assert_eq!(cancelled.status, "cancelled");
     let closed = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: context.workspace_id.clone(),
             force: true,
@@ -2268,6 +2273,7 @@ fn runtime_interactive_close_blocks_until_exact_job_is_reconciled() {
 
     let blocked = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: context.workspace_id.clone(),
             force: true,
@@ -2302,6 +2308,7 @@ fn runtime_interactive_close_blocks_until_exact_job_is_reconciled() {
 
     let closed = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: context.workspace_id.clone(),
             force: true,
@@ -3323,6 +3330,7 @@ fn runtime_finance_i8_graduation_matches_canonical_semantics_with_job_owned_inpu
     remove_git_workspace(
         &executor,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id,
             force: false,

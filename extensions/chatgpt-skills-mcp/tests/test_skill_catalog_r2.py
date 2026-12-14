@@ -852,15 +852,14 @@ class SkillCatalogR2IntegrationTests(unittest.TestCase):
         from ordivon_skills.config import load_skills_mcp_config
 
         config = load_skills_mcp_config(config_path)
-        required = [
-            Path("/root/projects/ordivon/.agents/skills"),
-            Path("/root/.agents/skills"),
-            Path("/root/.codex/skills"),
-            Path("/root/.hermes/skills"),
-            Path("/root/.local/share/ordivon/vendor/obra-superpowers-main/skills"),
-        ]
-        if not all(root.is_dir() for root in required):
-            self.skipTest("real Skill roots are not all installed")
+        # Check the directories the loader actually selected. In a clean user
+        # home user-agents is not /root/.agents/skills, even when that exists.
+        required = {"project-ordivon-next", "user-agents", "codex-user", "hermes-user", "obra-superpowers"}
+        roots = {source.source_id: source.root for source in config.sources}
+        self.assertTrue(required <= roots.keys())
+        missing = [name for name in sorted(required) if not roots[name].is_dir()]
+        if missing:
+            self.skipTest("real Skill roots not installed for this run: " + ", ".join(missing))
         catalog = SkillCatalog.scan(config.sources)
         counts = {status.source_id: status.valid for status in catalog.source_statuses}
         # Project-local inventory is intentionally extensible; assert the
@@ -899,6 +898,58 @@ class SkillCatalogR2IntegrationTests(unittest.TestCase):
 
 class SkillDiscoveryRelevanceTests(unittest.TestCase):
     """A broad task query must not become a one-word substring OR query."""
+
+    def test_source_discovery_and_partial_name_anchor_are_scoped(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for source, name, description in (
+                ("ecc-native", "rust-patterns", "Idiomatic Rust patterns and ownership."),
+                ("matt-native", "code-review", "Review code changes."),
+                ("obra-superpowers", "test-driven-development", "Write tests first."),
+                ("vendor", "godot-migration", "Migrate game engine projects."),
+                ("vendor", "database-helper", "PostgreSQL database operations."),
+                ("vendor", "other-guide", "Migration checklist."),
+                ("vendor", "python-helper", "Python installer."),
+                ("navigation", "navigation", "Find Matt Skills, ECC and Superpowers."),
+                ("blocked", "secret", "Matt Rust migration secret."),
+            ):
+                write_skill(root / source, name, name, description)
+            sources = [
+                SkillSource(source, root / source, "vendor", 1,
+                            TrustState.BLOCKED if source == "blocked" else TrustState.APPROVED)
+                for source in ("ecc-native", "matt-native", "obra-superpowers", "vendor", "navigation", "blocked")
+            ]
+            catalog = SkillCatalog.scan(sources)
+            for query, expected in (
+                ("matt", "matt-native"),
+                ("Matt Skills", "matt-native"),
+                ("superpowers", "obra-superpowers"),
+                ("ECC", "ecc-native"),
+                ("Everything Claude Code", "ecc-native"),
+            ):
+                with self.subTest(query=query):
+                    self.assertEqual({r.source_id for r in catalog.search(query)}, {expected})
+            self.assertEqual([r.skill_id for r in catalog.search("rust migration")], ["ecc-native/rust-patterns"])
+            # Equally rare source and target name anchors remain candidates.
+            # The search API is not a semantic migration planner.
+            self.assertEqual(
+                {r.skill_id for r in catalog.search("migrate Python to Rust")},
+                {"ecc-native/rust-patterns", "vendor/python-helper"},
+            )
+            self.assertEqual(catalog.search("PostgreSQL migration"), ())
+            self.assertEqual(catalog.search("blocked/secret"), ())
+            self.assertEqual(catalog.search("blocked/secret", invocation_mode="explicit"), ())
+            self.assertEqual([r.skill_id for r in catalog.search("ecc-native/rust-patterns")], ["ecc-native/rust-patterns"])
+
+    def test_rare_name_anchor_survives_an_incidental_multiterm_match(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "skills"
+            write_skill(root, "rust-patterns", "rust-patterns", "Idiomatic Rust ownership patterns.")
+            write_skill(root, "python-installer", "python-installer", "Migrate Python tools.")
+            write_skill(root, "python-environment", "python-environment", "Migrate Python environments.")
+            catalog = SkillCatalog.scan([SkillSource("fixture", root, "vendor", 1, TrustState.APPROVED)])
+            self.assertIn("rust-patterns", {row.name for row in catalog.search("migrate Python to Rust")})
+            self.assertEqual(catalog.search("unrelated nonmatching terminology"), ())
 
     def test_multiterm_science_query_requires_meaningful_coverage(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -961,6 +1012,89 @@ class ScannerCoverageBoundaryTests(unittest.TestCase):
             self.assertFalse(record.implicit_invocation)
             self.assertTrue(record.explicit_invocation)
             self.assertEqual(catalog.view(invocation_mode="implicit").records, ())
+
+    def test_unreadable_resource_cannot_receive_clean_scan(self) -> None:
+        from unittest import mock
+
+        from ordivon_skills.scanner import ScanState, scan_skill_package
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            resource = root / "guide.txt"
+            resource.write_text("ordinary synthetic resource", encoding="utf-8")
+            original_read = Path.read_bytes
+
+            def fail_resource_read(path):
+                if path == resource:
+                    raise OSError("synthetic read failure")
+                return original_read(path)
+
+            with mock.patch.object(Path, "read_bytes", fail_resource_read):
+                scan = scan_skill_package(root)
+            self.assertEqual(scan.state, ScanState.WARN)
+            self.assertIn("UNSCANNED_RESOURCE", scan.risk_tags)
+
+    def test_catalog_blocks_implicit_on_scan_read_failure(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "skills"
+            instruction = write_skill(root, "alpha", "alpha", "Alpha")
+            resource = instruction.parent / "guide.txt"
+            resource.write_text("ordinary synthetic resource", encoding="utf-8")
+            original_read = Path.read_bytes
+            resource_reads = 0
+
+            def fail_scan_read(path):
+                nonlocal resource_reads
+                if path == resource:
+                    resource_reads += 1
+                    if resource_reads == 2:
+                        raise OSError("synthetic scanner read failure")
+                return original_read(path)
+
+            with mock.patch.object(Path, "read_bytes", fail_scan_read):
+                catalog = SkillCatalog.scan([
+                    SkillSource("demo", root, "user", 1, TrustState.APPROVED)
+                ])
+            self.assertGreaterEqual(resource_reads, 2)
+            [record] = catalog.inventory
+            self.assertEqual(record.scan_state, "WARN")
+            self.assertIn("UNSCANNED_RESOURCE", record.risk_tags)
+            self.assertFalse(record.implicit_invocation)
+            self.assertTrue(record.explicit_invocation)
+            self.assertEqual(catalog.view(invocation_mode="implicit").records, ())
+
+    def test_resource_metadata_failure_cannot_receive_clean_scan(self) -> None:
+        from unittest import mock
+
+        from ordivon_skills.scanner import ScanState, scan_skill_package
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            resource = root / "guide.txt"
+            resource.write_text("ordinary fixture", encoding="utf-8")
+            original_stat = Path.stat
+
+            def fail_resource_stat(path, *args, **kwargs):
+                if path == resource:
+                    raise OSError("synthetic metadata failure")
+                return original_stat(path, *args, **kwargs)
+
+            original_lstat = Path.lstat
+
+            def fail_resource_lstat(path):
+                if path == resource:
+                    raise OSError("synthetic metadata failure")
+                return original_lstat(path)
+
+            with (
+                mock.patch.object(Path, "stat", fail_resource_stat),
+                mock.patch.object(Path, "lstat", fail_resource_lstat),
+            ):
+                scan = scan_skill_package(root)
+            self.assertEqual(scan.state, ScanState.WARN)
+            self.assertIn("UNSCANNED_RESOURCE", scan.risk_tags)
 
     def test_small_clean_resource_remains_scannable(self) -> None:
         from ordivon_skills.scanner import ScanState, scan_skill_package

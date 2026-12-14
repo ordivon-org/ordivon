@@ -7,4 +7,9 @@ mod terminal_event;
 mod tests;
 mod types;
 
+pub(crate) type QualifiedJob = (
+    Box<PgJobSnapshot>,
+    Vec<crate::pg_admission::PgArtifactRegistration>,
+);
+
 pub use types::{PgJobReadback, PgJobSnapshot};

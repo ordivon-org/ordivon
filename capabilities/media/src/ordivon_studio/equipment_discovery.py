@@ -20,7 +20,7 @@ from typing import Any
 from .assets import UnstableBlobError, hash_file
 from .strict_json import decode_object
 
-WINDOWS_POWERSHELL = Path("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
+WINDOWS_POWERSHELL = Path(os.environ.get("ORDIVON_WINDOWS_POWERSHELL", "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"))
 
 def _first_line(value: str) -> str:
     for line in value.splitlines():
@@ -63,9 +63,18 @@ def _decode_process_bytes(value: bytes) -> str:
 
 
 def _windows_file_version(path: Path) -> str | None:
-    if not WINDOWS_POWERSHELL.is_file():
+    if not WINDOWS_POWERSHELL.is_absolute() or not WINDOWS_POWERSHELL.is_file():
         return None
-    windows_path = str(path).replace("/mnt/c/", "C:/")
+    try:
+        translated = subprocess.run(
+            ["/usr/bin/wslpath", "-w", str(path.resolve(strict=True))],
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return None
+    windows_path = translated.stdout.strip()
+    if translated.returncode != 0 or not windows_path:
+        return None
     literal = windows_path.replace("'", "''")
     command = f"[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); $v=(Get-Item -LiteralPath '{literal}').VersionInfo; if($v.ProductVersion){{$v.ProductVersion}}else{{$v.FileVersion}}"
     try:

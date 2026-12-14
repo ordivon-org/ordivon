@@ -130,9 +130,10 @@ def test_generated_wrong_committed_context_rejected_without_lookup(snapshot, rev
     }
     context[field] = revision + 1 if field == "revision" else "different"
     lookup = Lookup(target(original))
-    with pytest.raises(RuntimeError, match="reference differs"):
-        replay_work_receipt(lookup, encode_work_receipt(original), **context)
-    assert lookup.keys == []
+    for stored in (encode_work_receipt(original), {**original, "admission": "existing"}):
+        with pytest.raises(RuntimeError, match="reference differs"):
+            replay_work_receipt(lookup, stored, **context)
+        assert lookup.keys == []
 
 
 @given(SNAPSHOT, REVISION, st.sampled_from(["missing", "payload", "digest", "writer", "response"]))

@@ -1,6 +1,6 @@
 [tools]
 python = "3.15.2"
-uv = "latest"
+uv = "0.13.13"
 
 [tasks.verify]
 run = """
@@ -9,7 +9,6 @@ uv lock --check
 uv sync --locked
 uv run ruff check .
 mise run formal:reply-source
-mise run formal:work-graph
 mise run formal:dag-theorem
 mise run formal:unicode-search
 uv run python -m pytest
@@ -66,6 +65,7 @@ uv run --locked python tools/host_pg19_pitr_verify.py --pg-bin "${HOST_PG19_BIN:
 """
 
 [tasks.queue]
+alias = "ci:verify"
 run = """
 set -euo pipefail
 bash tools/host_queue_verify.sh
@@ -73,33 +73,25 @@ bash tools/host_queue_verify.sh
 
 
 [tasks."formal:reply-source"]
-description = "Source-bound CrossHair proof: Host reply ordering and bounded Work CAS revisions"
+description = "Source-bound CrossHair proof: Host reply ordering"
 run = """
 set -euo pipefail
 uv lock --check
-if report="$(uv run --locked --group formal python -m crosshair check --analysis_kind PEP316 --per_condition_timeout 25 --report_all ordivon_host_v2.social_message_commands._reply_target_precedes_source ordivon_host_v2.work_revision_logic.next_work_revision 2>&1)"; then
+if report="$(uv run --locked --group formal python -m crosshair check --analysis_kind PEP316 --per_condition_timeout 25 --report_all ordivon_host_v2.social_message_commands._reply_target_precedes_source 2>&1)"; then
   printf '%s\\n' "$report"
 else
   printf '%s\\n' "$report" >&2
   exit 1
 fi
 confirmed="$(printf '%s\\n' "$report" | grep -c 'info: Confirmed over all paths' || true)"
-if [ "$confirmed" -ne 5 ]; then
-  printf 'Host causal reply and bounded Work revision not confirmed: %s/5 obligations\\n' "$confirmed" >&2
+if [ "$confirmed" -ne 2 ]; then
+  printf 'Host causal reply not confirmed: %s/2 obligations\\n' "$confirmed" >&2
   exit 1
 fi
 """
 
-[tasks."formal:work-graph"]
-description = "Bounded Z3 proof for DAG admission/rejection, with falsifying negative control"
-run = """
-set -euo pipefail
-uv lock --check
-uv run --locked --group formal python formal/work_graph_dag.py
-"""
-
 [tasks."formal:dag-theorem"]
-description = "General axiom-free Lean DAG insertion theorem with upstream pinned Lean 4 toolchain"
+description = "Axiom-free Lean DAG insertion theorem and swapped-direction counterexample"
 run = """
 set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"

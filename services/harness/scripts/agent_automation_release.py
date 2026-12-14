@@ -20,7 +20,15 @@ import re
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
-SOURCE_REPO = Path("/root/projects/ordivon")
+if __package__:
+    from .temporal_agent_automation_deploy import (
+        VENV_PY as WORKER_PY, expected_runtime_versions, runtime_version_probe, worker_runtime_binding,
+    )
+else:
+    from temporal_agent_automation_deploy import (
+        VENV_PY as WORKER_PY, expected_runtime_versions, runtime_version_probe, worker_runtime_binding,
+    )
+
 SOURCE_SUBTREE = Path("services/harness")
 RELEASE_ROOT = Path("/opt/ordivon/agent-automation/releases")
 CURRENT = Path("/opt/ordivon/agent-automation/current")
@@ -30,9 +38,6 @@ MCP_PY = Path("/root/.local/share/ordivon-workstation/agent-automation-mcp-v1/.v
 # Consume the release-owned Temporal worker interpreter, not the retired
 # standalone .venv. This path must match the native worker source unit and
 # temporal_agent_automation_deploy.VENV_PY; the source test enforces that seam.
-WORKER_PY = Path(
-    "/root/.local/share/ordivon-workstation/temporal-agent-automation/py315-sqlite354-r19-release/bin/python"
-)
 BROWSER_SECURITY_PY = Path(
     "/root/.local/share/ordivon-workstation/conversation-relay-playwright-r4/.venv/bin/python"
 )
@@ -78,7 +83,6 @@ RELEASE_PATHS = (
     "scripts/playwright_browserless_chatgpt_submit.py",
     "scripts/playwright_browserless_conversation_output.py",
     "scripts/conversation_output_evidence.py",
-    "scripts/existing_browser_harness_output.py",
     "scripts/playwright_browserless_human_resume.py",
     "scripts/playwright_browserless_provider_preflight.py",
     "scripts/playwright_browserless_turn_once.py",
@@ -88,6 +92,8 @@ RELEASE_PATHS = (
     "scripts/temporal_agent_automation_deploy.py",
     "scripts/temporal_agent_automation_launch.py",
     "scripts/temporal_agent_automation_worker.py",
+    "scripts/temporal_github_merge_wait.py",
+    "scripts/github_merge_wait_contract.py",
     "scripts/campaign_materialization.py",
     "scripts/chatgpt_provider_gate.py",
     "scripts/chatgpt_provider_resource.py",
@@ -104,6 +110,7 @@ RELEASE_PATHS = (
     "scripts/conversation_binding_contract.py",
     "scripts/sqlite_wake_turn_map.py",
     "scripts/wake_turn_contract.py",
+    "scripts/wake_result_identity.py",
     "scripts/postgres_wake_turn_map.py",
     "scripts/postgres_conversation_binding.py",
     "scripts/postgres_turn_effects.py",
@@ -116,6 +123,8 @@ RELEASE_PATHS = (
     "src/ordivon_harness/ordivon/__init__.py",
     "src/ordivon_harness/ordivon/tool_errors.py",
     "src/ordivon_harness/mcp_http_client.py",
+    "src/ordivon_harness/runtime_port.py",
+    "src/ordivon_harness/gateway_observation.py",
     "src/ordivon_harness/gateway_execution_port.py",
     "src/ordivon_harness/user_browser_gateway.py",
     "systemd/ordivon-agent-automation-mcp.service",
@@ -134,12 +143,6 @@ RELEASE_PATHS = (
     "systemd/ordivon-browserless-operator-proxy@.service",
 )
 GATE_SCHEMA_VERSION = 2
-WORKER_RUNTIME_VERSIONS = {
-    "temporalio": "1.34.0",
-    "rfc8785": "0.1.4",
-    "mcp": "2.3.0",
-    "httpx": "0.28.1",
-}
 PLAYWRIGHT_RUNTIME_VERSIONS = {
     "playwright": "1.63.0",
     "rfc8785": "0.1.4",
@@ -149,6 +152,15 @@ PLAYWRIGHT_RUNTIME_VERSIONS = {
 
 class ReleaseError(RuntimeError):
     pass
+
+
+class McpSurfaceHold(ReleaseError):
+    """A measured interface difference, not an activation authorization."""
+
+    def __init__(self, diagnostic: dict[str, object]) -> None:
+        super().__init__("MCP installed/live/candidate ABI is breaking or UNKNOWN; "
+                         "retain current MCP and Temporal worker")
+        self.diagnostic = diagnostic
 
 
 def run(
@@ -694,15 +706,22 @@ def require_operator_carrier_available() -> None:
 
 
 def require_worker_runtime_importable(release: Path) -> None:
+    # The materialized candidate's immutable freeze is the installation
+    # contract. Do not independently pin versions in the release checker.
+    try:
+        expected = expected_runtime_versions(
+            release / "config/agent-automation-temporal-requirements.txt"
+        )
+    except (OSError, RuntimeError, UnicodeError) as error:
+        raise ReleaseError("candidate Temporal exact dependency freeze is invalid") from error
     scripts = release / "scripts"
     source = release / "src"
     code = (
-        "import sys,json,importlib.metadata as m;"
+        "import sys;"
         "sys.path.insert(0,sys.argv[1]);sys.path.insert(0,sys.argv[2]);"
         "import temporal_agent_automation,windows_user_browser_materialization_target;"
         "import ordivon_harness.mcp_http_client,ordivon_harness.gateway_execution_port,ordivon_harness.user_browser_gateway;"
-        "names=['temporalio','rfc8785','mcp','httpx'];"
-        "print(json.dumps({n:m.version(n) for n in names},sort_keys=True))"
+        + runtime_version_probe()
     )
     p = run([str(WORKER_PY), "-c", code, str(scripts), str(source)], check=False, timeout=30)
     if p.returncode != 0:
@@ -716,7 +735,7 @@ def require_worker_runtime_importable(release: Path) -> None:
         raise ReleaseError(
             "Temporal worker runtime dependency versions are not observable"
         ) from error
-    if versions != WORKER_RUNTIME_VERSIONS:
+    if versions != expected:
         raise ReleaseError(
             f"worker runtime dependency versions differ from release contract: {versions}"
         )
@@ -769,7 +788,7 @@ def candidate_runtime_import_status(release: Path) -> dict:
     return {"ready": True}
 
 
-def plan(repo: Path, revision: str) -> dict:
+def plan(repo: Path, revision: str, *, verify_live_surface: bool = False) -> dict:
     commit = exact_commit(repo, revision)
     release = RELEASE_ROOT / commit
     materialized = marker(release) is not None
@@ -785,6 +804,9 @@ def plan(repo: Path, revision: str) -> dict:
         "runningWorkflowCount": len(running_workflows()),
         "mcpAdmissionActive": active(MCP_UNIT),
         "workerActive": active(WORKER_UNIT),
+        "workerRuntimeBinding": worker_runtime_binding(),
+        "candidateMcpSurface": candidate_mcp_surface_status(repo, commit)
+        if verify_live_surface else {"kind": "not_requested"},
         "operatorCarrierAvailable": operator_carrier_available(),
         "operatorCli": str(OPERATOR_CLI),
         "developmentRoot": str(repo.resolve()),
@@ -950,16 +972,16 @@ def restore_optional_file(path: Path, raw: bytes | None, mode: int) -> None:
         write_atomic(path, raw, mode)
 
 
-def source_repo_identity(repo: Path | None = None) -> str:
-    repo = SOURCE_REPO if repo is None else Path(repo)
+def source_repo_identity(repo: Path) -> str:
+    repo = Path(repo)
     try:
         return str(git_top_level(repo))
     except (OSError, ReleaseError) as error:
         raise ReleaseError(f"Agent Automation source repository unavailable: {repo}") from error
 
 
-def _close_admission(commit: str, repo: Path | None = None) -> None:
-    repo = SOURCE_REPO if repo is None else Path(repo)
+def _close_admission(commit: str, repo: Path) -> None:
+    repo = Path(repo)
     ADMISSION_ROOT.mkdir(parents=True, exist_ok=True)
     write_atomic(
         ADMISSION_CLOSED,
@@ -1019,9 +1041,9 @@ def _restore_admission_gate(was_closed: bool) -> None:
 
 
 def candidate_fast_forwards_closed_gate(
-    old_commit: str, new_commit: str, repo: Path | None = None
+    old_commit: str, new_commit: str, repo: Path
 ) -> bool:
-    repo = SOURCE_REPO if repo is None else Path(repo)
+    repo = Path(repo)
     if old_commit == new_commit:
         return True
     p = run(
@@ -1032,14 +1054,27 @@ def candidate_fast_forwards_closed_gate(
     return p.returncode == 0
 
 
-def require_live_mcp_surface_compatibility(candidate_release: Path) -> dict[str, object]:
-    """Read real authenticated MCP Tool names before stopping a live release.
+MAX_MCP_SOURCE_BYTES = 1_048_576
 
-    Reuse the existing installed OfficialMcpClient and the operator-owned
-    evaluation script. Never import/execute the untrusted candidate MCP source.
-    A no-subtraction result is necessary only, NOT approval to activate.
+
+def _bounded_mcp_source(path: Path) -> bytes:
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_MCP_SOURCE_BYTES + 1)
+    if len(raw) > MAX_MCP_SOURCE_BYTES:
+        raise ValueError("MCP source exceeds bounded inspection")
+    return raw
+
+
+def observe_live_mcp_surface(candidate_raw: bytes) -> dict[str, object]:
+    """Return the existing verifier's evidence, including breaking outcomes.
+
+    Only the installed, authenticated client reads tools/list. Candidate
+    source is data and is never imported or executed.
     """
     try:
+        if len(candidate_raw) > MAX_MCP_SOURCE_BYTES:
+            raise ValueError("MCP source exceeds bounded inspection")
+        candidate_text = candidate_raw.decode("utf-8")
         installed = CURRENT.resolve(strict=True)
         settings = tomllib.loads(
             (installed / "config/agent-automation.toml").read_text(encoding="utf-8")
@@ -1058,7 +1093,6 @@ def require_live_mcp_surface_compatibility(candidate_release: Path) -> dict[str,
         ):
             raise ValueError("installed MCP credential/runtime identity is invalid")
         installed_source = installed / "scripts/agent_automation_mcp.py"
-        candidate_source = candidate_release / "scripts/agent_automation_mcp.py"
         # The verifier belongs to the running operator's own source, not the
         # candidate. The next materialized release carries this exact evaluator.
         verifier_path = (
@@ -1104,23 +1138,55 @@ def require_live_mcp_surface_compatibility(candidate_release: Path) -> dict[str,
         verifier = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(verifier)
         names = verifier.capture_live_names(json.loads(result.stdout))
-        installed_text = installed_source.read_text(encoding="utf-8")
-        candidate_text = candidate_source.read_text(encoding="utf-8")
-        if len(installed_text) > 1_048_576 or len(candidate_text) > 1_048_576:
-            raise ValueError("MCP source exceeds bounded inspection")
-        evidence = verifier.compare(names, installed_text, candidate_text)
-        if evidence["status"] != "NO_NAME_OR_FIELD_SUBTRACTION_DETECTED_NOT_RELEASE_APPROVED":
-            raise ReleaseError("MCP installed/live/candidate ABI is breaking or UNKNOWN; "
-                               "retain current MCP and Temporal worker")
+        installed_raw = _bounded_mcp_source(installed_source)
+        evidence = verifier.compare(names, installed_raw.decode("utf-8"), candidate_text)
         evidence["verifiedInstalledRelease"] = str(installed)
-        evidence["verifiedInstalledSourceSha256"] = hashlib.sha256(
-            installed_source.read_bytes()
-        ).hexdigest()
-        evidence["verifiedCandidateSourcePath"] = str(candidate_source.resolve(strict=True))
-        evidence["verifiedCandidateSourceSha256"] = hashlib.sha256(
-            candidate_source.read_bytes()
-        ).hexdigest()
+        evidence["verifiedInstalledSourceSha256"] = hashlib.sha256(installed_raw).hexdigest()
+        evidence["verifiedCandidateSourceSha256"] = hashlib.sha256(candidate_raw).hexdigest()
         return evidence
+    except ReleaseError:
+        raise
+    except Exception as error:
+        raise ReleaseError(
+            "MCP ABI pre-stop verification is unavailable; current services unchanged "
+            f"({type(error).__name__})"
+        ) from error
+
+
+def candidate_mcp_surface_status(repo: Path, commit: str) -> dict[str, object]:
+    """Observe an exact Git blob without materializing or activating a release."""
+    try:
+        root = git_top_level(repo)
+        subtree = release_source_subtree(root, commit)
+        relative = ((subtree or Path()) / "scripts/agent_automation_mcp.py").as_posix()
+        ref = f"{commit}:{relative}"
+        command = ["/usr/bin/git", "-C", str(root), "cat-file"]
+        size = int(run([*command, "-s", ref], timeout=20).stdout.strip())
+        if not 0 <= size <= MAX_MCP_SOURCE_BYTES:
+            raise ValueError("MCP source exceeds bounded inspection")
+        raw = subprocess.run([*command, "blob", ref], capture_output=True,
+                             check=True, timeout=20).stdout
+        if len(raw) != size:
+            raise ValueError("MCP Git blob size differs")
+        return {
+            "kind": "observed",
+            "source": {"commit": commit, "path": relative, "digest": sha(raw)},
+            "diagnostic": observe_live_mcp_surface(raw),
+        }
+    except ReleaseError as error:
+        return {"kind": "unavailable", "detail": str(error)}
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return {"kind": "unavailable", "detail": f"candidate MCP source unavailable ({type(error).__name__})"}
+
+
+def require_live_mcp_surface_compatibility(candidate_release: Path) -> dict[str, object]:
+    """Apply the unchanged fail-closed activation decision to observed evidence."""
+    try:
+        candidate_source = candidate_release / "scripts/agent_automation_mcp.py"
+        evidence = observe_live_mcp_surface(_bounded_mcp_source(candidate_source))
+        if evidence["status"] != "NO_NAME_OR_FIELD_SUBTRACTION_DETECTED_NOT_RELEASE_APPROVED":
+            raise McpSurfaceHold(evidence)
+        return {**evidence, "verifiedCandidateSourcePath": str(candidate_source.resolve(strict=True))}
     except ReleaseError:
         raise
     except Exception as error:
@@ -1163,8 +1229,8 @@ def require_same_mcp_source_before_stop(preflight: dict[str, object]) -> None:
 
 
 @contextmanager
-def release_admission_fence(commit: str, repo: Path | None = None):
-    repo = SOURCE_REPO if repo is None else Path(repo)
+def release_admission_fence(commit: str, repo: Path):
+    repo = Path(repo)
     ADMISSION_ROOT.mkdir(parents=True, exist_ok=True)
     with ADMISSION_LOCK.open("a+") as handle:
         os.chmod(ADMISSION_LOCK, 0o600)
@@ -1276,6 +1342,9 @@ def activate(repo: Path, revision: str) -> dict:
                 raise ReleaseError("new Workflow appeared during closed-admission activation")
             if not active(WORKER_UNIT) or not active(MCP_UNIT):
                 raise ReleaseError("production worker/MCP not active after activation")
+            worker_binding = worker_runtime_binding()
+            if worker_binding["kind"] != "bound":
+                raise ReleaseError("active Temporal worker interpreter differs from release")
             # Browserless network lifecycle is owned independently by Network v2; release activation
             # only opens CLI admission after source, worker, MCP, and the materialization ledger
             # authority passed currentness/health.
@@ -1290,6 +1359,7 @@ def activate(repo: Path, revision: str) -> dict:
                 "release": rel,
                 "productionRoot": str(CURRENT.resolve()),
                 "runningWorkflowCount": 0,
+                "workerRuntimeBinding": worker_binding,
                 "mcp": receipt,
                 "browserSecurityQualification": browser_security_qualification,
                 "materializationLedgerMigration": ledger_migration,
@@ -1322,16 +1392,20 @@ def activate(repo: Path, revision: str) -> dict:
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--repo", type=Path, default=SOURCE_REPO)
+    p.add_argument("--repo", type=Path, required=True, help="Explicit operator-selected source checkout")
     p.add_argument("--revision", default="main")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--plan", action="store_true")
     g.add_argument("--materialize", action="store_true")
     g.add_argument("--activate", action="store_true")
+    p.add_argument("--verify-live-surface", action="store_true",
+                   help="Observe exact Git candidate and live MCP ABI in a read-only plan")
     a = p.parse_args()
+    if a.verify_live_surface and not a.plan:
+        p.error("--verify-live-surface requires --plan")
     try:
         v = (
-            plan(a.repo, a.revision)
+            plan(a.repo, a.revision, verify_live_surface=a.verify_live_surface)
             if a.plan
             else (
                 materialize(a.repo, exact_commit(a.repo, a.revision))
@@ -1347,6 +1421,7 @@ def main() -> int:
                     "kind": "ordivon.agent-automation-release-error",
                     "standing": "HOLD",
                     "detail": str(e),
+                    **({"mcpSurface": e.diagnostic} if isinstance(e, McpSurfaceHold) else {}),
                 },
                 sort_keys=True,
             )

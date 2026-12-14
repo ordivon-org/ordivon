@@ -10,7 +10,7 @@ registry, security policy, or claim of universal correctness. The OL foundationa
 | --- | --- | --- | --- |
 | Specification | `formal/DataProduct.lean` | Optional digest observations, selected admission, exact output-port (name, optional version) abstract selection/frame law, and `(id, version)` product identity uniqueness | Python selector equivalence, source bytes and domain factual truth |
 | Model and proof | Lean 4.35 kernel | Missing digest => UNKNOWN; VERIFIED requires two matching observations; FALSIFIED requires distinct observations; a unique product registry stays unique on admission | Python installed-code correctness |
-| Implementation candidate | `src/ordivon_data/verification.py` | Pure `digest_verdict` with PEP 316 contracts; CrossHair 0.0.112 / Z3 searches symbolic executions | CrossHair bounded search is not a theorem |
+| Implementation candidate | `src/ordivon_data/verification.py` | Pure `digest_verdict` restricted to equality-only AST and executed with native Python over all five quotient classes | Exact built-in string/None inputs, supported pure fragment only; not Python runtime or physical refinement |
 | File/consumer refinement | `src/ordivon_data/catalog.py` and `tests/test_catalog.py` | Real file SHA-256 read-back, deliberate digest mismatch, unavailable/out-of-scope UNKNOWN; product ID-version reject | Atomicity against concurrent file changes; universal URI/JSON-LD semantics |
 | Native consumer | `studies/data-lifecycle/tests` + domain-specific consumers | Selected frozen Data Lifecycle, Capital/Finance, Episode and Artifact contracts | Live finance API freshness, scientific causal validity, external distribution rights |
 
@@ -23,7 +23,7 @@ Native integration: `mise run data:verify`.
 observations cannot pass if any requested verdict is UNKNOWN or FALSIFIED.
 Its *input list is assumed already selected by exact product/version/port
 identity*; the theorem does not prove that Python's lookup is correct.
-The implementation is `scripts/inspect_federation.py --require-port`,
+The implementation is `ordivon-data-inspect --require-port`,
 with a real CLI counterexample in `tests/test_odps_projection.py`:
 the selected manifest is VERIFIED, an unrelated Parquet port is FALSIFIED,
 selected exit is 0, both findings remain visible, while whole-catalog and
@@ -48,7 +48,7 @@ Native negative tests demonstrate that replacing v1 by v2 rejects the input,
 while adding same-name v2 alongside a valid v1 does not block v1.
 No claim of physical immutability, rights, generalization or Finance adoption.
 The formal task explicitly uses Ordivon's existing pinned Lean tool group and
-CrossHair's standard PEP 316 implementation; no private theorem kernel or DSL.
+the native Python compiler for the equality-only digest source fragment. Grammar admission excludes content, length, identity between strings, calls and side effects; exact built-in string equality makes five representatives exhaustive. The admission checker and compiler are trusted, not separately machine-proved.
 
 The Lean proof output depends only on Lean's ordinary `propext` axiom; there
 are no `sorry` assumptions. It proves the stated **abstract** model under
@@ -200,7 +200,7 @@ registry, a PG implementation proof, or a physical lease/GC mechanism.
 
 Source-to-model witness (different layer): Finance Accounting's real
 PostgreSQL Paper tests under
-`domains/capital/tests/test_paper_head_readback.py` verify a transaction
+`domains/finance/tests/test_paper_head_readback.py` verify a transaction
 that writes receipts/ledger state before commit remains invisible, old
 repeatable-read snapshots persist after another writer commits, same-key
 concurrent writes conflict, an actual killed backend rolls back its
@@ -223,7 +223,7 @@ tests and require domain/Persistence/consumer GC evidence before auto-delete.
   assumption under the current contract; reuse the existing
   `IOContract` and sequential refinement lemmas. Passing a file hash
   does not discharge domain semantics or a reader's compatibility guarantee.
-- **Explicit integrity gate:** `scripts/inspect_federation.py` now separates
+- **Explicit integrity gate:** `ordivon-data-inspect` now separates
   `InspectionCompleted` (ordinary read-only inspection) from
   `AllDistributionsVerified` (`--require-verified`). A catalog with only
   UNKNOWN or no distributions cannot satisfy the latter. This is artifact

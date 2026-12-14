@@ -7,7 +7,14 @@
     "purpose": "Bind exact security subjects to provider-native evidence, freshness/applicability, policy decisions, and standing projections while external tools own scanning/vulnerability/policy mechanics.",
     "sourceEvidence": [
       "README.md",
-      "docs/TECHNOLOGY-SELECTION-R2.md"
+      "docs/TECHNOLOGY-SELECTION-R2.md",
+      "src/ordivon_security_v2/attestations.py",
+      "src/ordivon_security_v2/evidence.py",
+      "mise.toml",
+      "contracts/agent-admission-v1/evaluate.py",
+      "policies/admission.rego",
+      "policies/agent_admission.rego",
+      "policies/effect_admission.rego"
     ]
   },
   "nodes": [
@@ -18,8 +25,15 @@
       "responsibility": "Bind the exact code/package/system subject under security evaluation.",
       "authority": "Security",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_security_v2/attestations.py"
+      },
       "sharedRefs": [],
       "evidence": [
+        "src/ordivon_security_v2/attestations.py",
         "README.md"
       ],
       "dependencies": [],
@@ -37,10 +51,17 @@
       "responsibility": "Retain provider-native SARIF/SBOM/OSV/decision outputs through digest-bound EvidenceRef records.",
       "authority": "Security",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_security_v2/evidence.py"
+      },
       "sharedRefs": [
         "L09"
       ],
       "evidence": [
+        "src/ordivon_security_v2/evidence.py",
         "README.md"
       ],
       "dependencies": [],
@@ -58,6 +79,12 @@
       "responsibility": "Bind freshness/applicability/admission context supplied by owner/provider.",
       "authority": "Security",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "mise.toml"
+      },
       "sharedRefs": [],
       "evidence": [
         "README.md",
@@ -78,12 +105,19 @@
       "outputs": [
         "Source-local dependency/lock freshness admission or explicit verification failure; no installed or policy admission authority."
       ],
-      "behavioralContract": "For the observed Security source-toolchain consumer only, the native mise verify task first executes uv sync --locked --python 3.15.1; a mismatched pyproject.toml and uv.lock must fail before later frozen dependency consumers. A frozen sync alone does not qualify source manifest freshness. No other S03 applicability, deployment, or policy-effect acceptance is inferred.",
+      "behavioralContract": {
+        "scope": "SOURCE_MANIFEST_LOCK",
+        "manifestLockMismatch": "REJECT_BEFORE_FROZEN_CONSUMERS",
+        "frozenSyncProvesFreshness": false
+      },
       "consumerBindings": [
         {
           "path": "mise.toml",
           "symbol": "tasks.verify.run",
-          "operation": "uv sync --locked --python 3.15.1 before ruff check and security tests",
+          "operation": {
+            "argv": ["uv", "sync", "--locked", "--python", "3.15.2"],
+            "precedesArgv": ["uv", "run", "--frozen", "--python", "3.15.2", "ruff", "check", "."]
+          },
           "standing": "SOURCE_DECLARED_NATIVE_TASK_NOT_INSTALLED"
         },
         {
@@ -105,6 +139,12 @@
       "responsibility": "Compose bounded policy input and external OPA/Rego decision without cloning the policy engine.",
       "authority": "Security + policy owner",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "contracts/agent-admission-v1/evaluate.py"
+      },
       "sharedRefs": [],
       "evidence": [
         "README.md",
@@ -141,10 +181,17 @@
       "responsibility": "Project current security standing without claiming that tool installation/selection equals admission.",
       "authority": "Security",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "policies/admission.rego"
+      },
       "sharedRefs": [
         "L11"
       ],
       "evidence": [
+        "policies/admission.rego",
         "README.md",
         "docs/TECHNOLOGY-SELECTION-R2.md"
       ],
@@ -163,6 +210,12 @@
       "responsibility": "Evaluate the qualified Agent Principal/Grant, action and risk/approval conditions to return ALLOW, DENY or STEP_UP, without executing any external effect.",
       "authority": "Security policy via mature OPA/Rego; source-only contract",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "policies/agent_admission.rego"
+      },
       "inputs": [
         "Schema-qualified normalized agent admission request, exact principal, action, audience, grant, risk and approval fields."
       ],
@@ -206,6 +259,12 @@
       "responsibility": "Run existing OPA effect-admission on the exact authorityProjection only after S06 ALLOW; keep action/resource evidence separate from a physical effect or provider acceptance.",
       "authority": "Security effect policy via mature OPA/Rego; source-only contract",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "policies/effect_admission.rego"
+      },
       "inputs": [
         "S06 ALLOW authorityProjection (exact actorId, authorityId, authorityDigest, zoneRef and capability) and effect-admission policy."
       ],

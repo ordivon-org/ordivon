@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Fail when a tracked file exceeds the size limit without an allowlist entry.
-
-Large media and build output belong in an artifact store or release asset, not
-in Git history. Files that are already accepted are listed with an exact
-``max_bytes`` so they cannot silently grow, and stale entries fail so the list
-stays honest. The check reads tracked bytes in the working tree only; it does
-not rewrite or judge history.
-"""
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
 import tomllib
-from pathlib import Path
+from collections.abc import Collection
+from enum import Enum
+from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST = Path(__file__).with_name("large_files_allowlist.toml")
+RETENTION_BASES = frozenset({
+    "manifest_member", "production_output", "production_input",
+    "catalog_consumer", "scene_resource",
+})
 
 
 class AllowlistError(ValueError):
@@ -40,57 +40,127 @@ def tracked_sizes(root: Path) -> dict[str, int]:
     return sizes
 
 
-def load_allowlist(path: Path) -> tuple[int, dict[str, int]]:
+def load_allowlist(
+    path: Path, *, tracked_paths: Collection[str] | None = None, root: Path = ROOT,
+) -> tuple[int, dict[str, int]]:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
+    if set(data) - {"limit_bytes", "file"}:
+        raise AllowlistError("invalid allowlist fields")
+    rows = data.get("file", [])
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise AllowlistError("file must be an array of tables")
     limit = data.get("limit_bytes")
     if type(limit) is not int or limit <= 0:
         raise AllowlistError("limit_bytes must be a positive integer")
     allowed: dict[str, int] = {}
-    for row in data.get("file", []):
+    for row in rows:
         name = row.get("path")
         max_bytes = row.get("max_bytes")
-        reason = row.get("reason")
+        basis = row.get("basis")
+        references = row.get("references")
         if not isinstance(name, str) or not name:
             raise AllowlistError("every [[file]] needs a path")
         if type(max_bytes) is not int or max_bytes <= 0:
             raise AllowlistError(f"{name}: max_bytes must be a positive integer")
-        if not isinstance(reason, str) or not reason.strip():
-            raise AllowlistError(f"{name}: reason is required")
+        if set(row) != {"path", "max_bytes", "basis", "references"}:
+            raise AllowlistError(f"{name}: invalid allowlist fields")
+        if not isinstance(basis, str) or basis not in RETENTION_BASES:
+            raise AllowlistError(f"{name}: invalid retention basis")
+        if not isinstance(references, list) or not references:
+            raise AllowlistError(f"{name}: references are required")
+        for ref in references:
+            if (
+                not isinstance(ref, str) or not ref or ref == name
+                or "\\" in ref or PurePosixPath(ref).is_absolute()
+                or ".." in PurePosixPath(ref).parts
+                or PurePosixPath(ref).as_posix() != ref
+                or (tracked_paths is not None and ref not in tracked_paths)
+            ):
+                raise AllowlistError(f"{name}: invalid retention reference {ref!r}")
+        if len(set(references)) != len(references):
+            raise AllowlistError(f"{name}: duplicate retention reference")
+        if basis == "manifest_member":
+            target = root / name
+            for ref in references:
+                manifest = root / ref
+                if not all(p.resolve().is_relative_to(root.resolve()) for p in (target, manifest)):
+                    raise AllowlistError(f"{name}: manifest binding escapes repository")
+                if not target.is_relative_to(manifest.parent):
+                    raise AllowlistError(f"{name}: outside manifest scope")
+                member = target.relative_to(manifest.parent).as_posix()
+                matches = [
+                    digest for line in manifest.read_text(encoding="utf-8").splitlines()
+                    for digest, sep, relative in [line.partition("  ")]
+                    if sep and relative == member
+                ]
+                with target.open("rb") as stream:
+                    observed = hashlib.file_digest(stream, "sha256").hexdigest()
+                if matches != [observed]:
+                    raise AllowlistError(f"{name}: manifest membership or digest mismatch")
         if name in allowed:
             raise AllowlistError(f"{name}: listed more than once")
         allowed[name] = max_bytes
     return limit, allowed
 
 
-def check(sizes: dict[str, int], limit: int, allowed: dict[str, int]) -> list[str]:
-    errors: list[str] = []
+class SizeViolationKind(Enum):
+    UNLISTED = "unlisted"
+    GROWTH = "growth"
+    MISSING = "missing"
+    WITHIN_LIMIT = "within_limit"
+
+
+class SizeViolation(NamedTuple):
+    kind: SizeViolationKind
+    path: str
+    actual: int | None
+    bound: int
+
+
+def check(sizes: dict[str, int], limit: int, allowed: dict[str, int]) -> list[SizeViolation]:
+    errors: list[SizeViolation] = []
     for name, size in sorted(sizes.items()):
         if size <= limit:
             continue
         if name not in allowed:
-            errors.append(
-                f"{name}: {size} bytes exceeds {limit}; keep large files out of Git "
-                "(artifact store or release asset) or add an allowlist entry with a reason"
-            )
+            errors.append(SizeViolation(SizeViolationKind.UNLISTED, name, size, limit))
         elif size > allowed[name]:
-            errors.append(f"{name}: grew to {size} bytes, allowlisted up to {allowed[name]}")
+            errors.append(SizeViolation(SizeViolationKind.GROWTH, name, size, allowed[name]))
     for name in sorted(allowed):
         if name not in sizes:
-            errors.append(f"{name}: allowlist entry is stale (file is not tracked)")
+            errors.append(SizeViolation(SizeViolationKind.MISSING, name, None, allowed[name]))
         elif sizes[name] <= limit:
-            errors.append(f"{name}: allowlist entry is stale (file is within {limit} bytes)")
+            errors.append(SizeViolation(SizeViolationKind.WITHIN_LIMIT, name, sizes[name], limit))
     return errors
+
+
+def render_violation(error: SizeViolation) -> str:
+    name, size, bound = error.path, error.actual, error.bound
+    match error.kind:
+        case SizeViolationKind.UNLISTED:
+            return (
+                f"{name}: {size} bytes exceeds {bound}; keep large files out of Git "
+                "(artifact store or release asset) or add a typed allowlist entry"
+            )
+        case SizeViolationKind.GROWTH:
+            return f"{name}: grew to {size} bytes, allowlisted up to {bound}"
+        case SizeViolationKind.MISSING:
+            return f"{name}: allowlist entry is stale (file is not tracked)"
+        case SizeViolationKind.WITHIN_LIMIT:
+            return f"{name}: allowlist entry is stale (file is within {bound} bytes)"
+    raise AssertionError(error.kind)
 
 
 def main() -> int:
     try:
-        limit, allowed = load_allowlist(ALLOWLIST)
+        sizes = tracked_sizes(ROOT)
+        limit, allowed = load_allowlist(ALLOWLIST, tracked_paths=sizes)
     except (AllowlistError, tomllib.TOMLDecodeError, OSError) as exc:
         print(f"large-file check: invalid allowlist: {exc}", file=sys.stderr)
         return 1
-    errors = check(tracked_sizes(ROOT), limit, allowed)
+    errors = check(sizes, limit, allowed)
     for error in errors:
-        print(f"large-file check: {error}", file=sys.stderr)
+        print(f"large-file check: {render_violation(error)}", file=sys.stderr)
     if errors:
         return 1
     print(f"large-file check passed: limit {limit} bytes, {len(allowed)} allowlisted")

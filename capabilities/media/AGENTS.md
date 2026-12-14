@@ -8,7 +8,7 @@ Scope: `capabilities/media/`. Inherit the monorepo `AGENTS.md`; follow this Owne
 2. If Studio work is needed, discover the current action schema with `python3 scripts/studio-agent-surface.py` from this directory. This imports only `agent_surface_contracts.py` (the one authoritative schema), not the implementation adapters; it needs no `.venv` or `node_modules`. Import the `agent_surface.py` executor only after a selected action names a real consumer.
 3. For production-specific work call `studio_production_standing` and ground **one** `productionId` in caller/owner intent before `studio_production_context`. Never infer current intent from directory sort, Git timestamps or Output status.
 4. A selected `studio_*` action enters `agent_surface.py`, which validates its JSON Schema **before** importing its natural capability owner. Do not import every Media implementation to call one action, and do not add a parallel dispatcher or registry. An invalid action must not load the equipment, Production or processing implementation.
-5. Select existing LEGO by required postcondition, exact inputs, tool read-back and source/version. The current `planning/lego-plan-r1.json` and `processing/profiles/*.json` supply the native Media planning/profile evidence; **do not** duplicate them into a new registry or invent an extra broker.
+5. Select existing capabilities by required postcondition, exact inputs, tool read-back and source/version. Use the actual action schemas, package entrypoints, `processing/profiles/*.json`, selected Production/Claims, native tests and formal models directly; **do not** duplicate them into a new registry or invent an extra broker.
 6. Only after selection, materialize relevant dependencies or submit the compiled physical effect through Runtime. Parameterized Python-only context queries may use `mise exec -- python3 scripts/materialize-python.py` and `.venv/bin/python scripts/studio-agent-surface.py`; do not install renderer dependencies for discovery. Bind resulting receipt/bytes to the **real consuming Production/Output/Claim** before declaring a result.
 
 ## Mature media engines first: build production capability, not filler output
@@ -168,13 +168,18 @@ stricter than merely trusting `dependsOn`. Distinguish
 `NO_BYTE_DRIFT_OBSERVED` (only the explicitly declared byte cut matched).
 Do **not** treat the last state as reproducible execution, cache authorization,
 semantic quality, or a licence to skip work. Every row has `actionKey=null`,
-`cacheReuseAuthorized=false`, unknown full tool/environment/recipe identity.
+`cacheReuseAuthorized=false`. The projection-wide `qualificationScope`
+identifies the unevaluated tool/environment/recipe evidence and what an
+action-qualification consumer would need.
 
 **Agent:** read the selected production, inspect the 5-step `operationLineage`
-and `revalidateStepIds`/`unresolvedStepIds`. On a changed source, propose
+and `revalidateStepIds`/`unresolvedStepIds` independently; both may contain
+the same step. Follow `unresolvedByteEvidenceStepIds` to each root's
+`unresolvedByteEvidence` and its concrete next observation. On a changed source, propose
 only the downstream checks to the human or Runtime planner; do not invoke
 SoX/FFmpeg or accept cache results without separately qualified invocation,
-tool and environment evidence. On missing bytes, preserve UNKNOWN. On local
+tool and environment evidence. On missing bytes, follow the explicit
+observation cause rather than discarding it. On local
 file-match observations, do not infer historical Runtime Job recovery or
 publication. Use `tests/test_operation_impact.py` for independent falsifiers.
 

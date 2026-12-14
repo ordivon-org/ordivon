@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 
+from ordivon_gateway.capabilities.host.dispatch import HostContinuityAdapter
 from ordivon_gateway.logic.owner_protocol import OwnerCallError
 from ordivon_gateway.transport.owner_endpoint_config import owner_endpoints_from_env
 from ordivon_gateway.transport.upstream import McpOwnerCaller
@@ -82,3 +83,31 @@ def test_invalid_harness_profile_is_denied_before_transport(monkeypatch):
     with pytest.raises(OwnerCallError) as exc:
         asyncio.run(caller.call_tool("runtime.harness", "workspace.exec", {}))
     assert "dedicated /harness/mcp endpoint" in str(exc.value)
+
+
+def test_partial_protected_read_route_is_visible_but_not_qualified(monkeypatch):
+    monkeypatch.setenv("ORDIVON_GATEWAY_HOST_URL", "http://127.0.0.1:8898/mcp")
+    monkeypatch.delenv("ORDIVON_GATEWAY_HOST_READ_URL", raising=False)
+    monkeypatch.setenv("ORDIVON_GATEWAY_HOST_READ_BEARER_TOKEN_FILE", "/tmp/read-credential")
+    caller = McpOwnerCaller.from_env()
+    assert caller.has_route("host.read")
+    assert not caller.is_configured("host.read")
+    assert "ORDIVON_GATEWAY_HOST_READ_URL" in caller.configuration_error("host.read")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("incomplete protected route must not fall back or reach transport")
+
+    monkeypatch.setattr(caller, "_http_client", unexpected)
+    with pytest.raises(OwnerCallError, match="ORDIVON_GATEWAY_HOST_READ_URL"):
+        asyncio.run(HostContinuityAdapter(caller).call("work.get", {"workRef": "work:one"}))
+
+
+def test_blank_runtime_bearer_reference_is_not_configured(monkeypatch):
+    monkeypatch.setenv("ORDIVON_GATEWAY_LINUX_RUNTIME_URL", "http://127.0.0.1:8897/mcp")
+    monkeypatch.setenv("ORDIVON_GATEWAY_LINUX_RUNTIME_BEARER_TOKEN_FILE", "   ")
+    caller = McpOwnerCaller.from_env()
+    assert caller.has_route("runtime.linux")
+    assert not caller.is_configured("runtime.linux")
+    assert "ORDIVON_GATEWAY_LINUX_RUNTIME_BEARER_TOKEN_FILE" in caller.configuration_error(
+        "runtime.linux"
+    )

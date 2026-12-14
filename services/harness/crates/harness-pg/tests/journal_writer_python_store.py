@@ -29,7 +29,7 @@ if action == "prepare":
             base.contract_object_digest, expected_kind="harness-run-contract"
         )
         runs = {}
-        for name in ("rust", "race", "rollback", "terminal", "readonly", "bounded", "expired", "reference"):
+        for name in ("rust", "race", "rollback", "terminal", "readonly", "bounded", "expired", "reference", "shared-a", "shared-b"):
             item = dict(root_contract)
             item["harnessRunId"] = "harness-run:rust-writer-source-" + name
             item["callerRunRef"] = "rust-writer-source-" + name
@@ -58,12 +58,12 @@ else:
     with PostgresHarnessStore(dsn, schema=schema, initialize=False) as store:
         store.validate_run_history(runs["rust"])
         live = store.load_run(runs["rust"])
-        assert (live.status.value, live.revision) == ("active", 3)
+        assert (live.status.value, live.revision) == ("created", 3)
         events = store.list_run_events(runs["rust"])
         assert [e.event_kind for e in events] == [
-            "harness.run-created", "harness.tool-step-unknown", "harness.trace-recorded"
+            "harness.run-created", "harness.trace-recorded", "harness.trace-recorded"
         ]
-        assert events[1].data == {"reason": "unknown-effect", "attempt": 1}
+        assert events[1].data == {"reason": "exact-replay-test", "attempt": 1}
         assert events[2].caused_by_event_id == events[1].event_id
         assert events[2].data == {"consumer": "python-source", "recoverable": True}
         assert store.get_object(artifact.digest, expected_kind=artifact.kind) == {
@@ -78,13 +78,13 @@ else:
             lease_checked_at_ms=1600,
             events=(
                 HarnessEventWrite(
-                    "event:rust-native-writer-unknown", "harness.tool-step-unknown",
-                    {"reason": "unknown-effect", "attempt": 1}, 1700
+                    "event:rust-native-writer-first", "harness.trace-recorded",
+                    {"reason": "exact-replay-test", "attempt": 1}, 1700
                 ),
                 HarnessEventWrite(
                     "event:rust-native-writer-trace", "harness.trace-recorded",
                     {"consumer": "python-source", "recoverable": True}, 1800,
-                    caused_by_event_id="event:rust-native-writer-unknown",
+                    caused_by_event_id="event:rust-native-writer-first",
                     referenced_objects=(artifact,),
                 ),
             ),
@@ -109,4 +109,7 @@ else:
         assert store.load_run(runs["expired"]).revision == 1
         store.validate_run_history(runs["reference"])
         assert store.load_run(runs["reference"]).revision == 1
+        for name in ("shared-a", "shared-b"):
+            store.validate_run_history(runs[name])
+            assert store.load_run(runs[name]).revision == 2
         print("PYTHON_VALIDATED_RUST_NATIVE_CAS_JOURNAL_REPLAY_PASS")

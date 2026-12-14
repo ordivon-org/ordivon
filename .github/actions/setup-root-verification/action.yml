@@ -19,10 +19,17 @@ runs:
           *) echo "Invalid SQL verifier setup scope" >&2; exit 2 ;;
         esac
 
+    - name: Cache verified Python distribution bytes
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ordivon-python-distribution
+        key: python-distribution-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('platform/network/consumers/developer-egress/github_release_mise.py') }}
+
     - name: Network - acquire verified Python via official GitHub API
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        ORDIVON_PYTHON_ARCHIVE_CACHE_DIR: ${{ runner.temp }}/ordivon-python-distribution
       run: python3 platform/network/consumers/developer-egress/github_release_mise.py --python
 
     - name: Cache signed mise release material
@@ -39,7 +46,7 @@ runs:
       run: python3 platform/network/consumers/developer-egress/github_release_mise.py
 
     - name: Install monorepo toolchain
-      uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       with:
         version: 2026.9.12
         sha256: e79ae57945034903aee8aa2ea66b4c7ca9cd4f4edd5a8a78a589cbae6d0f428a

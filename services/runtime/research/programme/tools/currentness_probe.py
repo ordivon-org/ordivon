@@ -11,18 +11,34 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
+from typing import Literal
 
 
 def git(root: Path, *args: str) -> str:
     return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
 
 
-def is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
-    return subprocess.run(
-        ["git", "-C", str(root), "merge-base", "--is-ancestor", ancestor, descendant],
+SourceHorizonRelation = Literal[
+    "SOURCE_FENCE_EQUALS_OBSERVED_TIP",
+    "SOURCE_FENCE_ANCESTOR_OF_OBSERVED_TIP",
+    "SOURCE_FENCE_DIVERGED_FROM_OBSERVED_TIP",
+    "SOURCE_FENCE_RELATION_UNKNOWN",
+]
+
+
+def source_horizon_relation(root: Path, source: str, tip: str) -> SourceHorizonRelation:
+    if source == tip:
+        return "SOURCE_FENCE_EQUALS_OBSERVED_TIP"
+    result = subprocess.run(
+        ["git", "-C", str(root), "merge-base", "--is-ancestor", source, tip],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-    ).returncode == 0
+    )
+    if result.returncode == 0:
+        return "SOURCE_FENCE_ANCESTOR_OF_OBSERVED_TIP"
+    if result.returncode == 1:
+        return "SOURCE_FENCE_DIVERGED_FROM_OBSERVED_TIP"
+    return "SOURCE_FENCE_RELATION_UNKNOWN"
 
 
 def publication(root: Path, authority_version_ref: str) -> tuple[Path, bytes, dict]:
@@ -60,12 +76,7 @@ def main() -> int:
 
     tip = git(root, "rev-parse", args.tip)
     source_revision = projected_pub["source"]["sourceRevision"]
-    if source_revision == tip:
-        source_horizon_relation = "SOURCE_FENCE_EQUALS_OBSERVED_TIP"
-    elif is_ancestor(root, source_revision, tip):
-        source_horizon_relation = "SOURCE_FENCE_ANCESTOR_OF_OBSERVED_TIP"
-    else:
-        source_horizon_relation = "SOURCE_FENCE_DIVERGED_FROM_OBSERVED_TIP"
+    horizon = source_horizon_relation(root, source_revision, tip)
 
     result = {
         "authorityRef": current["authorityRef"],
@@ -77,7 +88,7 @@ def main() -> int:
         "publicationDigestValid": projected_digest_valid,
         "publicationSourceRevision": source_revision,
         "observedGitTip": tip,
-        "sourceHorizonRelation": source_horizon_relation,
+        "sourceHorizonRelation": horizon,
         "invariants": {
             "gitRecencyMintsSemanticAuthority": False,
             "historicalIntegrityImpliesCurrentStanding": False,
@@ -89,8 +100,10 @@ def main() -> int:
 
     if not projected_digest_valid:
         return 2
-    if source_horizon_relation == "SOURCE_FENCE_DIVERGED_FROM_OBSERVED_TIP":
+    if horizon == "SOURCE_FENCE_DIVERGED_FROM_OBSERVED_TIP":
         return 3
+    if horizon == "SOURCE_FENCE_RELATION_UNKNOWN":
+        return 4
     return 0
 
 

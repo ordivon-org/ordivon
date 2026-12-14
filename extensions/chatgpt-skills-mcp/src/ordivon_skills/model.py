@@ -79,9 +79,9 @@ class SkillSource:
         if self.project_root is not None:
             object.__setattr__(self, "project_root", Path(self.project_root))
         for prefix in (*self.implicit_deny_prefixes, *self.explicit_deny_prefixes):
-            # Policy and SkillCatalog's source-relative paths use POSIX separators.
-            # Accept only one canonical spelling; otherwise a requested DENY
-            # silently degrades to ALLOW during raw-prefix comparison.
+
+
+
             if (
                 not isinstance(prefix, str)
                 or not prefix

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 from functools import wraps
+from typing import Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent
 from psycopg.errors import CheckViolation, SequenceGeneratorLimitExceeded
 from psycopg_pool import PoolTimeout, TooManyRequests
 from pydantic import ValidationError
@@ -14,8 +16,26 @@ from .errors import (
     InvalidArgumentError,
     WorkNotFound,
     WorkRevisionUnavailable,
+    WorkSnapshotPreconditionFailed,
 )
 from .social_errors import MessageNotFound, SpaceNotFound, TopicNotFound, TopicResumeCursorAhead
+from .wire_common import AttentionContinuation, TopicContinuation
+
+
+class _CursorMismatch(InvalidArgumentError):
+    pass
+
+
+def bound_sequence(
+    cursor: int | AttentionContinuation | TopicContinuation,
+    key: Literal["actorRef", "topicRef"],
+    ref: str,
+) -> int:
+    if not isinstance(cursor, dict):
+        return cursor
+    if cursor.get(key) != ref:
+        raise _CursorMismatch(key)
+    return cursor["afterSequence"]
 
 
 def _domain_error_payload(exc: Exception) -> dict[str, object]:
@@ -58,6 +78,26 @@ def _domain_error_payload(exc: Exception) -> dict[str, object]:
             resourceKind="message",
             resourceRef=str(exc),
             suggestedAction="inspect-owner-inventory",
+        )
+    elif isinstance(exc, WorkSnapshotPreconditionFailed):
+        action = {
+            "expected_revision_ahead": "wait-for-work-revision-and-revalidate",
+            "expected_revision_stale": "reread-current-work-and-reconcile",
+            "work_terminal": "stop-new-work-snapshot-commits",
+        }[exc.reason]
+        payload.update(
+            code="CONFLICT",
+            detail=str(exc),
+            operation="work.snapshot.commit",
+            reason=exc.reason,
+            resourceKind="work",
+            resourceRef=exc.work_ref,
+            expectedRevision=exc.expected_revision,
+            observedCurrentRevision=exc.current_revision,
+            observedWorkState=exc.work_state,
+            requestDigest=exc.request_digest,
+            evidenceBoundary="same-transaction-host-work-precondition",
+            suggestedAction=action,
         )
     elif isinstance(exc, WorkRevisionUnavailable):
         # CONFLICT and its original detail text remain compatible. Reason,
@@ -139,6 +179,17 @@ def _project_domain_errors(func):
     def wrapped(*args, **kwargs):
         try:
             return func(*args, **kwargs)
+        except _CursorMismatch as exc:
+            error = {
+                "schemaVersion": 1, "kind": "ordivon.host-domain-error",
+                "code": "INVALID_ARGUMENT", "reason": "cursor_scope_mismatch",
+                "field": str(exc), "retryable": False,
+            }
+            return CallToolResult(
+                is_error=True,
+                structured_content={"error": error},
+                content=[TextContent(type="text", text=json.dumps(error, sort_keys=True))],
+            )
         except (CheckViolation, SequenceGeneratorLimitExceeded) as exc:
             # Do not turn unrelated SQL constraint failures into capacity errors.
             if isinstance(exc, CheckViolation) and (

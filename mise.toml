@@ -6,32 +6,24 @@ shell = "bash -c"
 
 [monorepo]
 config_roots = [
-  "tools/formal",
-  "studies/experimental-episodes/episode-store",
-  "packages/composition",
-  "packages/data",
-  "catalogs/authorities",
-  "services/runtime",
-  "services/host",
-  "services/harness",
-  "extensions/chatgpt-skills-mcp",
-  "platform/security",
-  "platform/workstation",
-  "platform/network",
-  "capabilities/artifact",
-  "capabilities/distribution",
-  "capabilities/media",
-  "domains/game",
-  "domains/capital",
-  "apps/web",
+  "apps/*",
+  "capabilities/*",
+  "catalogs/*",
+  "domains/*",
+  "extensions/*",
+  "packages/*",
+  "platform/*",
+  "services/*",
+  "studies/experimental-episodes/*",
+  "tools/*",
 ]
 lockfile = false
 
 [tools]
 python = "3.15.1"
-uv = "latest"
+uv = "0.13.15"
 actionlint = "1.7.12"
-shellcheck = "0.11.0"
+shellcheck = "0.12.0"
 sqlite = "3.54.1"
 gitleaks = "8.30.1"
 
@@ -61,7 +53,7 @@ tools/repo/test-check-archived-source-boundary.sh
 run = """
 set -euo pipefail
 python3 -m unittest tools/repo/test_sql_dialects.py
-uv run --with pglast==8.6 python tools/repo/check_sql_dialects.py
+uv run --with pglast==8.6 python tools/repo/check_sql_dialects.py --sqlite-executable "$(mise which sqlite3)"
 """
 
 [tasks."repo:ci"]
@@ -72,30 +64,23 @@ python3 -m unittest tools/repo/test_tracked_secrets.py
 python3 -m unittest tools/repo/test_check_large_files.py
 python3 tools/repo/check_large_files.py
 python3 -m unittest tools/repo/test_install_verified_cargo_deny.py
-python3 -m unittest tools/repo/test_source_history_legos.py
+python3 -m unittest discover -s tools/repo -p 'test_source_history_*.py'
 python3 -m unittest tools.repo.test_source_content_facets
 python3 -m unittest tools.repo.test_exhaustive_coverage.PythonStaticConsumerFrontierTests tools.repo.test_exhaustive_coverage.ExactGitCrossFormatReferenceTests tools.repo.test_exhaustive_coverage.CrossScopeLexicalHintsTests
 python3 -m unittest discover -s catalogs/capabilities/tests -p 'test_external_capability_evaluation.py'
 uv run --with check-jsonschema==0.38.0 check-jsonschema --schemafile catalogs/capabilities/schemas/external-capability-candidate-r1.schema.json catalogs/capabilities/evidence/worktrunk-candidate-20261106.json
 python3 catalogs/capabilities/scripts/check_external_candidate_references.py catalogs/capabilities/evidence/worktrunk-candidate-20261106.json
-python3 -m unittest tools/repo/test_formal_source_contract.py
+uv run --with pyyaml==6.0.3 python -m unittest tools/repo/test_formal_source_contract.py tools/repo/test_dependency_update_ownership.py
 python3 -m unittest tools/repo/test_workspace_ready.py
-uv run --with pyyaml==6.0.3 python -m unittest tools/repo/test_dependency_update_ownership.py
-python3 -m unittest tools/repo/test_sql_dialects.py
-mise run chaoxing:verify
-uv run --with pglast==8.6 python tools/repo/check_sql_dialects.py
+python3 -m unittest discover -s tools/repo -p 'test_pr_queue_observation.py'
+mise run repo:sql:verify
 python3 tools/repo/test_affected_owners.py
 python3 tools/repo/test_ci_owner_shards.py
 python3 tools/repo/test_convergence_plan.py
 python3 tools/repo/test_owner_boundaries.py
 python3 tools/repo/check_owner_boundaries.py
-python3 tools/repo/check_composition_architecture.py
-python3 tools/repo/check_structure_r2.py
-python3 tools/repo/check_architecture_docs.py
-env -u PYTEST_ADDOPTS -u PYTEST_PLUGINS -u PYTEST_DISABLE_PLUGIN_AUTOLOAD uv run --with pytest==9.1.1 --with jsonschema==4.26.0 --with "hypothesis>=6,<7" python -m pytest --disable-plugin-autoload -p hypothesispytest -o addopts= -q tools/repo/test_verification_properties.py tools/repo/test_composition_architecture.py tools/repo/test_structure_r2.py tools/repo/test_architecture_docs.py tools/repo/test_issue_owner_registration.py tools/repo/test_lego_graph_laws.py tools/repo/test_evidence_validity.py tests/catalogs/test_research_tool_and_mechanical_component_contracts.py studies/data-lifecycle/tests
-tools/repo/migration/test-integrate-main.sh
-tools/repo/migration/test-check-publication-main.sh
-tools/repo/migration/test-git-pack-preservation.sh
+env -u PYTEST_ADDOPTS -u PYTEST_PLUGINS -u PYTEST_DISABLE_PLUGIN_AUTOLOAD uv run --with pyyaml==6.0.3 --with pytest==9.1.1 --with jsonschema==4.26.0 --with "hypothesis>=6,<7" python -m pytest --disable-plugin-autoload -p hypothesispytest -o addopts= -q tools/repo/test_verification_properties.py tools/repo/test_structure_r2.py tools/repo/test_architecture_docs.py tools/repo/test_issue_owner_registration.py tools/repo/test_lego_graph_*.py tools/repo/test_evidence_validity.py tests/catalogs/test_research_tool_and_mechanical_component_contracts.py studies/data-lifecycle/tests
+mise run repo:integration:test
 uv run --with pyyaml==6.0.3 python -m unittest tools/repo/test_github_governance.py tools/repo/test_github_governance_modules.py
 uv run --with pyyaml==6.0.3 python tools/repo/check_github_governance.py
 actionlint .github/workflows/*.yml
@@ -111,60 +96,67 @@ tools/repo/migration/test-git-pack-preservation.sh
 """
 
 [tasks."repo:primary:verify"]
+usage = 'arg "<repo>" help="Explicit primary checkout root"'
 run = """
 set -euo pipefail
-tools/repo/migration/check-primary-main.sh /root/projects/ordivon
+tools/repo/migration/check-primary-main.sh "$usage_repo"
 """
 
 # Read-only source publication; do not push or change protected main.
 [tasks."repo:publication:inspect"]
+usage = 'arg "<repo>" help="Explicit primary checkout root"'
 run = """
 set -euo pipefail
-tools/repo/migration/check-publication-main.sh /root/projects/ordivon
+tools/repo/migration/check-publication-main.sh "$usage_repo"
 """
 
 [tasks."authority-catalog:verify"]
-run = "cd catalogs/authorities && mise run verify"
+depends = ["//catalogs/authorities:verify"]
 
 [tasks."capability-catalog:verify"]
+sources = [
+  "./**/*",
+  "../../packages/composition/uv.lock",
+  "../../tools/repo/source_content_facets.py",
+  "../../packages/composition/pyproject.toml",
+]
+outputs = []
+cache = { enabled = false }
+dir = "catalogs/capabilities"
 run = """
 set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
 uv run --project catalogs/capabilities --locked python -m pytest -q catalogs/capabilities/tests
 cd packages/composition
-uv run --locked --group reasoning python ../../catalogs/capabilities/scripts/verify_reasoning_providers.py
+uv lock --check --offline
+uv run --isolated --locked --only-group reasoning python -I ../../catalogs/capabilities/scripts/verify_reasoning_providers.py
 """
 
 [tasks."experimental-episodes:verify"]
-run = """
-set -euo pipefail
-cd studies/experimental-episodes/episode-store
-mise install
-mise run verify
-"""
+depends = ["//studies/experimental-episodes/episode-store:verify"]
+
+[tasks."experimental-episodes:verify:postgres"]
+depends = ["//studies/experimental-episodes/episode-store:verify:postgres"]
 
 [tasks."composition:verify"]
-run = """
-set -euo pipefail
-cd packages/composition
-mise install
-mise run verify
-"""
+depends = ["//packages/composition:verify"]
 
 [tasks."data:verify"]
-run = """
-set -euo pipefail
-cd packages/data
-mise run verify
-"""
+depends = ["//packages/data:verify"]
 
 [tasks."data:formal:verify"]
-run = """
-set -euo pipefail
-cd packages/data
-mise run verify:formal
-"""
+depends = ["//packages/data:verify:formal"]
 
 [tasks."control-plugin:verify"]
+sources = [
+  "./**/*",
+  "../../tools/repo/agent_plugin/test_materialize.py",
+  "../../tools/repo/agent_plugin/materialize.py",
+  "../../tools/repo/agent_plugin/source.py",
+]
+outputs = []
+cache = { enabled = false }
+dir = "extensions/ordivon-control-plane"
 run = """
 set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
@@ -188,124 +180,49 @@ PY
 """
 
 [tasks."runtime:verify"]
-run = """
-set -euo pipefail
-cd services/runtime
-mise install
-mise run verify
-"""
+depends = ["//services/runtime:verify"]
 
 [tasks."host:verify"]
-run = """
-set -euo pipefail
-cd services/host
-mise install
-mise run verify
-"""
+depends = ["//services/host:verify"]
 
 [tasks."host:queue"]
-run = """
-set -euo pipefail
-cd services/host
-mise install
-mise run queue
-"""
+depends = ["//services/host:queue"]
 
 [tasks."harness:verify"]
-run = """
-set -euo pipefail
-cd services/harness
-mise install
-mise run verify
-"""
+depends = ["//services/harness:verify"]
 
 [tasks."skills:verify"]
-run = """
-set -euo pipefail
-cd extensions/chatgpt-skills-mcp
-mise install
-mise run verify
-"""
+depends = ["//extensions/chatgpt-skills-mcp:verify"]
 
 [tasks."security:verify"]
-run = """
-set -euo pipefail
-cd platform/security
-mise install
-mise run verify
-"""
+depends = ["//platform/security:verify"]
 
 [tasks."workstation:ci"]
-run = """
-set -euo pipefail
-cd platform/workstation
-mise install
-mise run ci
-"""
+depends = ["//platform/workstation:ci"]
 
 [tasks."workstation:verify"]
-run = """
-set -euo pipefail
-cd platform/workstation
-mise install
-mise run verify
-"""
+depends = ["//platform/workstation:verify"]
 
 [tasks."network:ci"]
-run = """
-set -euo pipefail
-cd platform/network
-mise install
-mise run ci
-"""
+depends = ["//platform/network:ci"]
 
 [tasks."artifact:verify"]
-run = """
-set -euo pipefail
-cd capabilities/artifact
-mise install
-mise run verify
-"""
+depends = ["//capabilities/artifact:verify"]
 
 [tasks."artifact:queue"]
-run = """
-set -euo pipefail
-cd capabilities/artifact
-mise install
-mise run queue
-"""
+depends = ["//capabilities/artifact:queue"]
 
 [tasks."distribution:verify"]
-run = """
-set -euo pipefail
-cd capabilities/distribution
-mise install
-mise run verify
-"""
+depends = ["//capabilities/distribution:verify"]
 
 [tasks."media:verify"]
-run = """
-set -euo pipefail
-cd capabilities/media
-mise install
-mise run verify
-"""
+depends = ["//capabilities/media:verify"]
 
 [tasks."game:verify"]
-run = """
-set -euo pipefail
-cd domains/game
-mise install
-mise run verify
-"""
+depends = ["//domains/game:verify"]
 
-[tasks."capital:verify"]
-run = """
-set -euo pipefail
-cd domains/capital
-mise install
-mise run verify
-"""
+[tasks."finance:verify"]
+depends = ["//domains/finance:verify"]
 
 [tasks."network:verify"]
 run = """
@@ -316,14 +233,14 @@ task all:validate
 
 
 [tasks."harness:queue"]
-run = """
-set -euo pipefail
-cd services/harness
-mise install
-mise run queue
-"""
+depends = ["//services/harness:queue"]
 
 [tasks."gateway:verify"]
+sources = [
+  "./**/*",
+]
+outputs = []
+cache = { enabled = false }
 dir = "services/gateway"
 run = """
 set -euo pipefail
@@ -420,29 +337,37 @@ for check in 'GatewayAgentWorkspaceBindingR1.reachability.cfg:NeverAccepted' 'Ga
 done
 """
 
-[tasks."chaoxing:verify"]
+[tasks."chaoxing-autosign:verify"]
+sources = [
+  "./**/*",
+]
+outputs = []
+cache = { enabled = false }
+alias = "chaoxing:verify"
+dir = "apps/chaoxing-autosign"
 run = """
 set -euo pipefail
-python3 -m unittest discover -s apps/chaoxing-autosign/tests -p "test_*.py"
+python3 -m unittest discover -s tests -p "test_*.py"
 """
 
 [tasks."web:verify"]
-run = """
-set -euo pipefail
-cd apps/web
-mise install
-mise run verify
-"""
+depends = ["//apps/web:verify"]
 
 [tasks."preservation:verify"]
+sources = [
+  "./**/*",
+]
+outputs = []
+cache = { enabled = false }
+dir = "capabilities/preservation"
 run = """
 set -euo pipefail
-uv run --with pyyaml==6.0.3 python capabilities/preservation/scripts/test_verify_source.py
-uv run --with pyyaml==6.0.3 python capabilities/preservation/scripts/verify_source.py
+uv run --with pyyaml==6.0.3 python scripts/test_verify_source.py
+uv run --with pyyaml==6.0.3 python scripts/verify_source.py
 """
 
 [tasks."formal:verify"]
-run = "cd tools/formal && mise run verify"
+depends = ["//tools/formal:verify"]
 
 # Host owns the model; repo root composes Runtime-owned pinned TLC toolchain.
 [tasks."host:formal:attention-reentry"]

@@ -4,10 +4,13 @@ from __future__ import annotations
 import importlib.util
 import json
 from itertools import combinations
+from contextlib import contextmanager
+from functools import cache, wraps
 import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import textwrap
 import unittest
 from unittest import mock
@@ -21,6 +24,604 @@ sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
 
+def _seed_subject_projects(repo: Path):
+    # The subject needs its own committed endpoints for the real seam policy.
+    config = tomllib.loads(MODULE.ROOT_TASKS_PATH.read_text(encoding="utf-8"))
+    roots = config["monorepo"]["config_roots"]
+    delegates = MODULE.affected_owners.root_delegates(config["tasks"])
+    selected = set()
+    runners = []
+    for project in MODULE.affected_owners.verification_projects():
+        root = project.root.rstrip("/")
+        directory = repo / root
+        directory.mkdir(parents=True, exist_ok=True)
+        if project.task.startswith("//"):
+            source = directory / "mise.toml"
+            tasks = sorted({project.task, project.queue_task})
+            selected.update(tasks)
+            source.write_text("".join(
+                f'[tasks.{task.rsplit(":", 1)[1]}]\nrun = "false"\n'
+                + ('alias = "ci:verify"\n' if task.endswith((":queue", ":ci")) else "")
+                for task in tasks
+            ), encoding="utf-8")
+        else:
+            (directory / "input.txt").touch()
+            runners.append(f'[tasks."{project.task}"]\ndir = "{root}"\nrun = "false"\n')
+    (repo / "mise.toml").write_text(
+        f'monorepo_root = true\n[monorepo]\nconfig_roots = {json.dumps(roots)}\n'
+        '[tasks.check]\nrun = "true"\n' + "".join(runners) + "".join(
+            f'[tasks."{alias}"]\ndepends = ["{task}"]\n'
+            for alias, task in delegates.items() if task in selected
+        ),
+        encoding="utf-8",
+    )
+
+
+@contextmanager
+def _standalone_runner(manifest):
+    # Only replace the runner under test. The standalone TOML is not a Git
+    # project catalog and the dependency policy still belongs to the selector.
+    selector = MODULE.affected_owners
+    with (
+        mock.patch.object(selector, "verification_projects", return_value=selector.verification_projects()),
+        mock.patch.object(MODULE, "ROOT_TASKS_PATH", manifest),
+    ):
+        yield
+
+
+class NativeProjectQueueTests(unittest.TestCase):
+    def test_deleted_project_routes_by_subject_tree_not_checkout_residue(self):
+        from contextlib import chdir
+
+        mapping = self.repo / "docs/architecture/structure-r2-transition-r1.json"
+        mapping.parent.mkdir(parents=True)
+        mapping.write_text(json.dumps({"mappings": [{
+            "owner": "//services/runtime", "mode": "move", "standing": "DEPLOYED",
+            "sourcePaths": ["services/retired/"], "targetPaths": ["services/runtime/"],
+        }]}))
+        old = self.repo / "services/retired/source.py"
+        old.parent.mkdir()
+        old.touch()
+        previous = self.snapshot("old path")
+        old.unlink()
+        deleted = self.snapshot("retire path")
+        old.touch()
+        restored = self.snapshot("restore path")
+        old.unlink()
+        (old.parent / "cache").touch()
+        with chdir(self.repo):
+            for changed in (False, True):
+                if changed:
+                    mapping.write_text('{"mappings":[]}')
+                plan = MODULE.build_plan(base=previous, head=deleted)
+                self.assertEqual(plan["directOwners"], ["//services/runtime"])
+                self.assertIn("//services/runtime:verify", plan["queueVerifyTasks"])
+                with self.assertRaisesRegex(ValueError, "unregistered owner path"):
+                    MODULE.build_plan(base=deleted, head=restored)
+
+    def test_partition_checks_the_subject_tree_even_on_cross_cutting_changes(self):
+        from contextlib import chdir
+
+        policy = self.repo / "tools/repo/owners.toml"
+        policy.parent.mkdir(parents=True)
+        policy.write_bytes(MODULE.affected_owners.MANIFEST_PATH.read_bytes())
+        base = self.snapshot("current policy")
+        probes = ("catalogs/probe/mise.toml", "studies/experimental-episodes/probe/mise.toml",
+                  "tools/probe/mise.toml")
+        for name in probes:
+            file = self.repo / name
+            file.parent.mkdir(parents=True)
+            file.write_text('[tasks.utility]\nrun = "false"\n')
+        gap = self.snapshot("unclassified additions")
+        self.root.write_text(self.root.read_text() + "\n# unrelated root change\n")
+        mixed = self.snapshot("select every project")
+        for name in probes:
+            (self.repo / name).unlink()
+        removed = self.snapshot("remove unclassified additions")
+        with chdir(self.repo):
+            for cut in (gap, mixed):
+                with self.assertRaises(ValueError) as ex:
+                    MODULE.build_plan(base=base, head=cut)
+                self.assertEqual(json.loads(str(ex.exception)), {
+                    "kind": "ordivon.source-registration-gaps",
+                    "gaps": [{"path": p, "standing": "UNASSIGNED", "matches": []} for p in probes],
+                })
+            self.assertEqual(MODULE.build_plan(base=mixed, head=removed)["queueVerifyTasks"], [])
+
+    def test_partition_tracks_exact_git_names_and_reports_overlapping_regions(self):
+        from contextlib import chdir
+
+        policy = self.repo / "tools/repo/owners.toml"
+        policy.parent.mkdir(parents=True)
+        policy.write_bytes(MODULE.affected_owners.MANIFEST_PATH.read_bytes())
+        base = self.snapshot("current policy")
+        path = "tools/probe/odd\tname\n.json"
+        (self.repo / path).parent.mkdir(parents=True)
+        (self.repo / path).touch()
+        (self.repo / "mise.toml ").touch()
+        policy.write_text(policy.read_text() + "".join(
+            f'\n[[source_regions]]\nname = "{name}"\npaths = ["tools/probe/"]\n'
+            for name in ("one", "two")
+        ))
+        invalid = self.snapshot("ambiguous regions")
+        policy.write_bytes(MODULE.affected_owners.MANIFEST_PATH.read_bytes())
+        with chdir(self.repo), self.assertRaises(ValueError) as ex:
+            MODULE.build_plan(base=base, head=invalid)
+        self.assertEqual(json.loads(str(ex.exception))["gaps"], [
+            {"path": "mise.toml ", "standing": "UNASSIGNED", "matches": []},
+            {"path": path, "standing": "AMBIGUOUS", "matches": ["REGION:one", "REGION:two"]},
+        ])
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="ordivon-mise-project-")
+        self.addCleanup(directory.cleanup)
+        self.repo = Path(directory.name).resolve()
+        self.root = self.repo / "mise.toml"
+        _seed_subject_projects(self.repo)
+        packages = self.repo / "packages"
+        packages.mkdir(exist_ok=True)
+        self.project = Path(tempfile.mkdtemp(prefix="probe-", dir=packages))
+        root = self.project.relative_to(self.repo).as_posix()
+        self.name = "//" + root
+        self.task = self.name + ":verify"
+        self.path = root + "/mise.toml"
+        self.git("init", "-q")
+        self.base = self.snapshot("root")
+        self.enterContext(mock.patch.object(MODULE, "ROOT_TASKS_PATH", self.root))
+        self.enterContext(mock.patch.dict(os.environ, {"MISE_TRUSTED_CONFIG_PATHS": str(self.repo)}))
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-C", str(self.repo), "-c", "user.name=Test", "-c",
+             "user.email=fixture@example.invalid", *args],
+            env=MODULE.affected_owners._source_git_env(), text=True, stderr=subprocess.PIPE,
+        ).strip()
+
+    def snapshot(self, message):
+        self.git("add", ".")
+        self.git("commit", "-qm", message)
+        return self.git("rev-parse", "HEAD")
+
+    def test_range_uses_project_at_requested_head_after_its_removal(self):
+        from contextlib import chdir
+
+        manifest = self.repo / self.path
+        manifest.write_text('[tasks.verify]\nrun = "false"\n', encoding="utf-8")
+        added = self.snapshot("add project")
+        manifest.unlink()
+        removed = self.snapshot("remove project")
+        with chdir(self.repo):
+            plan = MODULE.build_plan(base=self.base, head=added)
+            self.assertEqual(plan["directOwners"], [self.name])
+            self.assertEqual(plan["verificationOwners"], [self.name])
+            self.assertEqual(plan["queueVerifyTasks"], [self.task])
+            self.assertEqual(plan["verifyTasks"], [self.task])
+            with self.assertRaisesRegex(ValueError, "unregistered owner path"):
+                MODULE.build_plan(base=added, head=removed)
+
+    def test_missing_subject_endpoint_cannot_borrow_the_selectors_game_project(self):
+        from contextlib import chdir
+
+        endpoint = self.repo / "domains/game/mise.toml"
+        endpoint.unlink()
+        deleted = self.snapshot("delete seam endpoint")
+        endpoint.write_text('[tasks.verify]\nrun = "false"\n', encoding="utf-8")
+        with chdir(self.repo):
+            # The current selector and even the subject's working tree still
+            # have Game. Neither may supply the missing committed endpoint.
+            with self.assertRaisesRegex(ValueError, "unregistered owner path"):
+                MODULE.build_plan(base=self.base, head=deleted)
+            with self.assertRaisesRegex(ValueError, "unknown owner: .*//domains/game"):
+                MODULE.build_plan(base=deleted, head=deleted)
+            previous = MODULE.build_plan(base=self.base, head=self.base)
+            self.assertEqual(previous["queueVerifyTasks"], [])
+
+    def test_historical_root_name_is_observable_but_cannot_supply_a_queue_runner(self):
+        from contextlib import chdir
+        from source_history_legos import source_owners
+
+        owner = "chaoxing-autosign"
+        old_task, new_task = "chaoxing:verify", owner + ":verify"
+        root = "apps/" + owner
+        policy = self.repo / "tools/repo/owners.toml"
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        header = 'schema_version=1\ntruth_role="repository-mechanics-only-not-domain-authority"\n'
+        policy.write_text(
+            header + f'[[owners]]\nname="{owner}"\nroot="{root}/"\nverify_task="{old_task}"\n'
+        )
+        current = self.root.read_text()
+        self.root.write_text(current.replace(
+            f'[tasks."{new_task}"]\ndir = "{root}"', f'[tasks."{old_task}"]'
+        ))
+        previous = self.snapshot("legacy root task")
+        (self.repo / root / "input.txt").write_text("changed")
+        historical = self.snapshot("change in historical project")
+        self.root.write_text(current)
+        policy.write_text(header)
+        migrated = self.snapshot("bind root task to the project directory")
+
+        observed, = (p for p in source_owners(self.repo, historical) if p.name == owner)
+        self.assertEqual((observed.root, observed.queue_task), (root + "/", old_task))
+        live, = (p for p in source_owners(self.repo, migrated) if p.name == "//" + root)
+        self.assertEqual((live.root, live.queue_task), (observed.root, new_task))
+        with chdir(self.repo):
+            with self.assertRaisesRegex(ValueError, "unregistered owner path"):
+                MODULE.build_plan(base=previous, head=historical)
+            plan = MODULE.build_plan(base=historical, head=migrated)
+        self.assertIn(live.name, plan["verificationOwners"])
+        self.assertNotIn(owner, plan["verificationOwners"])
+        self.assertEqual(plan["queueVerifyTasks"].count(new_task), 1)
+        self.assertNotIn(old_task, plan["queueVerifyTasks"])
+
+    def test_root_runner_requires_committed_source_and_exact_directory(self):
+        project = "//services/gateway"
+        task = "gateway:verify"
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": self.base}):
+            MODULE.validate_queue_task_selection([project], [task])
+            with self.assertRaisesRegex(ValueError, "identity is unknown"):
+                MODULE.validate_queue_task_selection(["gateway"], [task])
+            rows = MODULE._mise_tasks(self.repo, "ls", "--all", "--hidden")
+            row, = (r for r in rows if r["name"] == "//:" + task)
+            self.assertEqual(row["dir"], str(self.repo / "services/gateway"))
+            row["dir"] = str(self.repo / "packages/data")
+            with mock.patch.object(MODULE, "_mise_tasks", return_value=rows):
+                with self.assertRaisesRegex(ValueError, "root mise runner"):
+                    MODULE.validate_queue_task_selection([project], [task])
+            with self.root.open("a", encoding="utf-8") as stream:
+                stream.write("# uncommitted change\n")
+            with self.assertRaisesRegex(ValueError, "differs from Git"):
+                MODULE.validate_queue_task_selection([project], [task])
+
+    def test_root_runner_requires_a_real_project_directory(self):
+        directory = self.repo / "services/gateway"
+        moved = directory.rename(directory.with_name("another"))
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": self.base}):
+            for state in ("absent", "redirected"):
+                if state == "redirected":
+                    directory.symlink_to(moved, target_is_directory=True)
+                with self.subTest(state=state), self.assertRaisesRegex(ValueError, "working directory"):
+                    MODULE.validate_queue_task_selection(["//services/gateway"], ["gateway:verify"])
+
+    def test_host_queue_cannot_be_replaced_by_full_verify(self):
+        project = "//services/host"
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": self.base}):
+            MODULE.validate_queue_task_selection([project], [project + ":queue"])
+            with self.assertRaisesRegex(ValueError, "canonical owner tasks"):
+                MODULE.validate_queue_task_selection([project], [project + ":verify"])
+
+    def test_file_task_is_a_runner_with_no_project_manifest(self):
+        script = self.project / "mise-tasks/verify"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\nexit 73\n")
+        script.chmod(0o755)
+        cut = self.snapshot("file-only verifier")
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": cut}):
+            MODULE.validate_queue_task_selection(
+                [self.name], [self.task], [script.relative_to(self.repo).as_posix()]
+            )
+            script.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "mode"):
+                MODULE.validate_queue_task_selection([self.name], [self.task])
+            script.chmod(0o755)
+            script.write_text("#!/bin/sh\nexit 74\n")
+            with self.assertRaisesRegex(ValueError, "differs from Git"):
+                MODULE.validate_queue_task_selection([self.name], [self.task])
+
+    def test_native_script_extension_does_not_authorize_another_directory_or_link(self):
+        script = self.project / "mise-tasks/verify.sh"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\nexit 73\n")
+        script.chmod(0o755)
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot("named script")}):
+            MODULE.validate_queue_task_selection([self.name], [self.task])
+            other = script.with_name("original")
+            script.rename(other)
+            script.symlink_to(other)
+            with self.assertRaisesRegex(ValueError, "nonregular"):
+                MODULE.validate_queue_task_selection([self.name], [self.task])
+            script.unlink()
+            other.rename(script)
+        script.write_text('#!/bin/sh\n#MISE dir=".."\nexit 73\n')
+        with (mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot("redirect")}),
+              self.assertRaisesRegex(ValueError, "native project")):
+            MODULE.validate_queue_task_selection([self.name], [self.task])
+
+    def test_ci_alias_selects_the_local_toml_role_without_a_root_wrapper(self):
+        verify = self.project / "mise-tasks/verify"
+        verify.parent.mkdir()
+        verify.write_text("#!/bin/sh\nexit 73\n")
+        verify.chmod(0o755)
+        manifest = self.project / ".mise.toml"
+        for role, alias in (("queue", '["probe", "ci:verify"]'), ("ci", '"ci:verify"')):
+            manifest.write_text(f'[tasks.{role}]\nalias = {alias}\nrun = "false"\n')
+            task = f"{self.name}:{role}"
+            with (self.subTest(role=role),
+                  mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot(role)})):
+                MODULE.validate_queue_task_selection([self.name], [task])
+                for other in (self.task, self.name + ":ci:verify"):
+                    with self.assertRaisesRegex(ValueError, "canonical owner tasks"):
+                        MODULE.validate_queue_task_selection([self.name], [other])
+
+    def test_file_role_alias_cannot_redirect_a_local_verifier(self):
+        (self.project / ".mise.toml").write_text('[tasks.verify]\nrun = "false"\n')
+        for role in ("queue", "ci"):
+            script = self.project / "mise-tasks" / role
+            script.parent.mkdir(exist_ok=True)
+            script.write_text("#!/bin/sh\nexit 73\n")
+            script.chmod(0o755)
+            task = f"{self.name}:{role}"
+            with (self.subTest(role=role),
+                  mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot(role)})):
+                MODULE.validate_queue_task_selection([self.name], [self.task])
+                with self.assertRaisesRegex(ValueError, "canonical owner tasks"):
+                    MODULE.validate_queue_task_selection([self.name], [task])
+            script.write_text('#!/bin/sh\n#MISE alias="ci:verify"\nexit 73\n')
+            with (self.subTest(file_alias=role),
+                  mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot("file alias")}),
+                  self.assertRaisesRegex(ValueError, "native project.*ci:verify")):
+                MODULE.validate_queue_task_selection([self.name], [self.task])
+            script.unlink()
+
+    def test_native_lookup_rejects_a_real_task_shadowing_the_alias(self):
+        # Native validate permits this shadow. Exercise the runtime check
+        # independently of the selector's own rejection of the TOML.
+        project, = (p for p in MODULE.affected_owners.verification_projects(self.repo)
+                    if p.name == "//services/host")
+        with (self.repo / project.queue_source).open("a") as out:
+            out.write('[tasks."ci:verify"]\nrun = "false"\n')
+        with (mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot("shadow")}),
+              self.assertRaisesRegex(ValueError, "native project.*ci:verify")):
+            MODULE._validate_task_bindings([project.queue_task], {project.queue_task: project})
+
+    def test_ci_alias_requires_unique_scoped_listing_and_exact_reverse_lookup(self):
+        project = "//services/host"
+        task = project + ":queue"
+        marker = project + ":ci:verify"
+        native = MODULE._mise_tasks
+        for error in ("absent", "duplicate", "other", "redirect", "source"):
+            def read(directory, *args):
+                row = native(directory, *args)
+                if args[0] == "ls":
+                    queue, = (r for r in row if r["name"] == task)
+                    if error == "absent":
+                        queue["aliases"] = []
+                    elif error == "duplicate":
+                        queue["aliases"].append("ci:verify")
+                    elif error == "other":
+                        other, = (r for r in row if r["name"] == project + ":verify")
+                        other["aliases"].append("ci:verify")
+                if args == ("info", marker):
+                    if error == "redirect":
+                        row["name"] = project + ":verify"
+                    elif error == "source":
+                        row["source"] = str(self.root)
+                return row
+
+            with (self.subTest(error=error), mock.patch.object(MODULE, "_mise_tasks", read),
+                  mock.patch.dict(os.environ, {"GITHUB_SHA": self.base}),
+                  self.assertRaisesRegex(ValueError, "native project.*ci:verify")):
+                MODULE.validate_queue_task_selection([project], [task])
+
+    def test_task_info_must_match_listing_and_committed_source(self):
+        manifest = self.repo / self.path
+        manifest.write_text('[tasks.verify]\nrun = "false"\n')
+        cut = self.snapshot("regular manifest")
+        native = MODULE._mise_tasks
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": cut}):
+            for key, forged in (
+                ("source", str(self.root)), ("dir", str(self.project) + "/."),
+                ("file", str(manifest)), ("config_sources", [str(manifest), str(self.root)]),
+                ("run", ["other"]), ("aliases", ["ci:verify"]),
+            ):
+                def read(directory, *args, key=key, forged=forged):
+                    row = native(directory, *args)
+                    if args == ("info", self.task):
+                        row[key] = forged
+                    return row
+
+                with (self.subTest(key=key), mock.patch.object(MODULE, "_mise_tasks", read),
+                      self.assertRaisesRegex(ValueError, "native project")):
+                    MODULE.validate_queue_task_selection([self.name], [self.task])
+
+    def test_file_drift_during_native_inspection_is_rejected(self):
+        script = self.project / "mise-tasks/verify"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\nexit 73\n")
+        script.chmod(0o755)
+        cut = self.snapshot("verified file")
+        native = MODULE._mise_tasks
+
+        def change_after_read(directory, *args):
+            row = native(directory, *args)
+            if args == ("info", self.task):
+                script.write_text("#!/bin/sh\nexit 74\n")
+            return row
+
+        with (mock.patch.dict(os.environ, {"GITHUB_SHA": cut}),
+              mock.patch.object(MODULE, "_mise_tasks", change_after_read),
+              self.assertRaisesRegex(ValueError, "differs from Git")):
+            MODULE.validate_queue_task_selection([self.name], [self.task])
+
+    def test_witness_checks_task_files_hidden_manifests_and_mode(self):
+        from ci_mise_source_witness import qualify
+
+        manifest = self.project / ".mise.toml"
+        manifest.write_text('[tasks.verify]\nrun = "false"\n')
+        other = self.project / "mise-tasks/verify"
+        other.parent.mkdir()
+        other.write_text("#!/bin/sh\nexit 1\n")
+        other.chmod(0o644)
+        cut = self.snapshot("dormant nonexecutable file")
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": cut}):
+            qualify(self.repo)
+            original = manifest.read_bytes()
+            manifest.write_bytes(original + b"# drift\n")
+            with self.assertRaisesRegex(ValueError, "differs from Git"):
+                qualify(self.repo)
+            manifest.write_bytes(original)
+            other.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, "mode"):
+                qualify(self.repo)
+            other.chmod(0o644)
+            shadow = other.with_suffix(".sh")
+            shadow.write_bytes(other.read_bytes())
+            shadow.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, "untracked"):
+                qualify(self.repo)
+
+    def test_queue_rejects_untracked_shadow_even_when_native_manifest_wins(self):
+        manifest = self.repo / self.path
+        manifest.write_text('[tasks.verify]\nrun = "false"\n', encoding="utf-8")
+        revision = self.snapshot("verify")
+        # The pinned and newer Mise releases resolve this collision differently.
+        other = self.project / "mise-tasks/verify"
+        other.parent.mkdir()
+        other.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        other.chmod(0o755)
+        rows = json.loads(subprocess.check_output(
+            ["mise", "--cd", str(self.repo), "tasks", "ls", "--all", "--hidden", "--json"],
+            text=True,
+        ))
+        source, = (row["source"] for row in rows if row["name"] == self.task)
+        self.assertIn(source, (str(manifest), str(other)))
+        with (mock.patch.dict(os.environ, {"GITHUB_SHA": revision}),
+              self.assertRaisesRegex(ValueError, "untracked")):
+            MODULE.validate_queue_task_selection([self.name], [self.task])
+
+    def test_queue_binds_native_project_name_source_directory_and_body(self):
+        manifest = self.repo / self.path
+        (self.repo / "packages/other").mkdir(exist_ok=True)
+        for label, body, expected_error in (
+            ("valid", 'run = "false"', None),
+            ("wrong-task", 'run = "false"', "unregistered owner path"),
+            ("redirected", 'dir = "../other"\nrun = "false"', "native project"),
+            ("empty", 'run = ["  "]', "empty-script"),
+            ("windows-only", 'run_windows = "false"', "no local execution"),
+        ):
+            with self.subTest(label=label):
+                key = "another" if label == "wrong-task" else "verify"
+                manifest.write_text(f"[tasks.{key}]\n{body}\n", encoding="utf-8")
+                revision = self.snapshot(label)
+                with mock.patch.dict(os.environ, {"GITHUB_SHA": revision}):
+                    def validate():
+                        MODULE.validate_queue_task_selection([self.name], [self.task], [self.path])
+
+                    if expected_error:
+                        with self.assertRaisesRegex(ValueError, expected_error):
+                            validate()
+                    else:
+                        validate()
+                        MODULE.validate_queue_task_selection([self.name], [self.task])
+                        manifest.write_text('[tasks.verify]\nrun = "true"\n', encoding="utf-8")
+                        with self.assertRaisesRegex(ValueError, "differs from Git"):
+                            validate()
+
+
+class GatewayObservationSelectionTests(unittest.TestCase):
+    def test_gateway_tlc_suite_selects_exact_model_and_configuration_inputs(self):
+        # Use the tracked formal suite as the independent oracle. A removed
+        # input must still select the suite when present only in the diff.
+        files = subprocess.check_output(
+            ["git", "-C", str(MODULE_PATH.parents[2]), "ls-files", "-z", "--",
+             ":(glob)services/gateway/formal/*.tla",
+             ":(glob)services/gateway/formal/*.cfg"],
+            text=True,
+        ).strip("\0").split("\0")
+        self.assertTrue(any(path.endswith(".tla") for path in files))
+        self.assertTrue(any(path.endswith(".cfg") for path in files))
+        for path in files:
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertIs(plan["gatewayOwnerObservationFormal"], True)
+                self.assertEqual(plan["queueVerifyTasks"], ["gateway:verify"])
+
+    def test_gateway_observation_follows_the_project_even_when_its_old_name_is_reused(self):
+        projects = MODULE.affected_owners.verification_projects()
+        owner = MODULE.affected_owners.Owner
+        others = tuple(project for project in projects if project.root != "services/gateway/")
+        edge = owner("//services/gateway", "services/gateway/", "edge:verify", "edge:queue")
+        unrelated = owner("//services/unrelated", "services/unrelated/", "gateway:verify", "gateway:verify")
+        for path, required in (("services/runtime/scripts/tla-formal", True),
+                               ("services/gateway/formal/GatewayRoutingR1.tla", True),
+                               ("services/gateway/mcp-surface.json", False),
+                               ("services/harness/src/ordivon_harness/agent_run.py", False),
+                               ("platform/security/README.md", False)):
+            original = MODULE.build_plan(changed_files=[path])
+            for extra in ((), (unrelated,)):
+                with self.subTest(extra=extra, path=path):
+                    plan = MODULE.build_plan(changed_files=[path], owners=(*others, edge, *extra))
+                    for key in ("dependencyContractDigest", "declaredInteractionEdges", "directOwners",
+                                "taskLocalTestConsumers", "verificationOwners", "scopeIds"):
+                        self.assertEqual(plan[key], original[key], key)
+                    self.assertIs(plan["gatewayOwnerObservationFormal"], required)
+                    self.assertIn(edge.name, plan["verificationOwners"])
+                    self.assertIn(edge.task, plan["verifyTasks"])
+                    self.assertIn(edge.queue_task, plan["queueVerifyTasks"])
+                    self.assertNotIn(unrelated.queue_task, plan["queueVerifyTasks"])
+
+    def test_gateway_witness_runs_on_its_inputs_not_on_its_entire_owner(self):
+        for path, want in (
+            ("services/gateway/formal/GatewayOwnerObservationR1.reachability.cfg", True),
+            ("services/gateway/src/ordivon_gateway/logic/runtime_status.py", True),
+            ("services/runtime/formal/toolchain.lock.json", True),
+            ("services/gateway/mcp-surface.json", False),
+            ("services/gateway/formal/GatewayRoutingR1.tla.bak", False),
+            ("services/gateway/formal/GatewayRoutingR1.unused.cfg", False),
+            ("services/gateway/formal/evidence/GatewayRoutingR1-20261107.json", False),
+            ("services/gateway/formal/Other.cfg", False),
+            ("README.md", False),
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertIs(plan["gatewayOwnerObservationFormal"], want)
+                if want or path.startswith("services/gateway/"):
+                    self.assertIn("gateway:verify", plan["queueVerifyTasks"])
+
+
+    def test_source_explanation_preserves_exact_gateway_checker_decision(self):
+        cut = MODULE._git("rev-parse", "HEAD")
+        for name, want in (("GatewayRoutingR1.tla", True), ("Other.cfg", False)):
+            plan = MODULE.build_plan(changed_files=["services/gateway/formal/" + name])
+            with self.subTest(name=name):
+                result = MODULE.explain_source_impacts(plan, source_cut=cut)
+                self.assertIs(result.get("gatewayOwnerObservationFormal"), want)
+                self.assertEqual(result["queueVerifyTasks"], ["gateway:verify"])
+                self.assertEqual(result["verificationStanding"], "REQUIRED_NOT_EXECUTED_BY_PROJECTION")
+            for value in (not want, int(want), None):
+                with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                    MODULE.explain_source_impacts(
+                        dict(plan, gatewayOwnerObservationFormal=value), source_cut=cut
+                    )
+
+
+class EpisodeVerificationSelectionTests(unittest.TestCase):
+    def test_episode_verifier_follows_package_and_consumed_data_not_the_entire_study(self):
+        root = "studies/experimental-episodes/"
+        task = "//studies/experimental-episodes/episode-store:verify"
+        for path in (
+            root + "episode-store/pyproject.toml",
+            root + "episode-store/tests/test_ingest_contract.py",
+            root + "episode-store/src/ordivon_experimental_episode_store/ingest.py",
+            root + "evidence/acceptance/experimental-episode-rw5-bindings.json",
+            root + "evidence/corpus-r1/manifest.json",
+            root + "evidence/data-products/experimental-episode-analysis-r1/receipt.json",
+            "catalogs/data-products/experimental-episode-corpus-r1/odcs.json",
+            "studies/data-lifecycle/evidence/data-products-r2/federated-catalog.dcat.jsonld",
+            "capabilities/artifact/artifact-delivery/shadow-contracts/dataset-contract-v1.schema.json",
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertEqual(plan["queueVerifyTasks"].count(task), 1)
+                self.assertNotIn(task + ":postgres", plan["queueVerifyTasks"])
+        for path in (
+            root + "experiments/evidence-consumer-pilot-r1/pilot.py",
+            root + "evidence/analysis/experimental-system-analysis-r1.json",
+            root + "evidence/corpus-r1/manifest.json.bak",
+            "services/runtime/crates/ordivon-runtime-core/src/lib.rs",
+            "catalogs/data-products/unrelated/odcs.json",
+        ):
+            with self.subTest(path=path):
+                self.assertNotIn(task, MODULE.build_plan(changed_files=[path])["queueVerifyTasks"])
 
 
 class CandidateSourceRedundancyTests(unittest.TestCase):
@@ -216,6 +817,70 @@ class CandidateSourceRedundancyTests(unittest.TestCase):
                             main=foreign_main, repo=repo_b,
                         )
                         self.assertTrue(actual_b["candidateInMainHistory"])
+
+    def test_native_gitlink_changes_cannot_be_hidden_by_diff_preferences(self) -> None:
+        """The immutable tree delta is independent of presentation defaults."""
+        with tempfile.TemporaryDirectory(prefix="ordivon-gitlink-delta-") as tmp:
+            repo = Path(tmp)
+            def git(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", "-C", str(repo), *args], text=True,
+                    stderr=subprocess.PIPE, timeout=20,
+                ).strip()
+
+            git("init", "-q")
+            git("config", "user.email", "source-oracle@example.invalid")
+            git("config", "user.name", "Source oracle")
+            (repo / "value").write_text("old")
+            git("add", ".")
+            git("commit", "-qm", "old nested identity")
+            nested_old = git("rev-parse", "HEAD")
+            (repo / "value").write_text("new")
+            git("add", ".")
+            git("commit", "-qm", "new nested identity")
+            nested_new = git("rev-parse", "HEAD")
+            git("update-index", "--add", "--cacheinfo",
+                "160000," + nested_old + ",vendor/lib")
+            git("commit", "-qm", "fork")
+            fork = git("rev-parse", "HEAD")
+
+            git("update-index", "--cacheinfo",
+                "160000," + nested_new + ",vendor/lib")
+            git("commit", "-qm", "candidate nested dependency")
+            candidate = git("rev-parse", "HEAD")
+            git("checkout", "--detach", "-q", fork)
+            (repo / "main").write_text("main")
+            git("add", "main")
+            git("commit", "-qm", "independent main")
+            main = git("rev-parse", "HEAD")
+
+            git("update-index", "--cacheinfo",
+                "160000," + nested_new + ",vendor/lib")
+            git("commit", "-qm", "other candidate same dependency")
+            other = git("rev-parse", "HEAD")
+            git("config", "diff.ignoreSubmodules", "all")
+            git("config", "diff.relative", "true")
+            self.assertEqual(git("diff", "--name-only", fork, candidate), "")
+            self.assertEqual(git("diff", "--ignore-submodules=none",
+                                 "--no-relative", "--name-only", fork, candidate),
+                             "vendor/lib")
+            self.assertEqual(
+                MODULE.affected_owners.changed_paths(fork, candidate, source_repo_root=repo),
+                ("vendor/lib",),
+            )
+
+            receipt = MODULE.assess_candidate_source_redundancy(
+                candidate=candidate, main=main, repo=repo)
+            self.assertEqual(receipt["candidateChangePaths"], ["vendor/lib"])
+            self.assertEqual(receipt["mainDifferingPaths"], ["vendor/lib"])
+            self.assertEqual(receipt["sourceStanding"],
+                             "CANDIDATE_TOUCHED_BLOBS_DIFFER_FROM_MAIN")
+            self.assertFalse(receipt["retirementAdmissible"])
+            pair = MODULE.assess_candidate_pair_confluence(
+                left=candidate, right=other, repo=repo)
+            self.assertEqual(pair["sharedChangedPaths"], ["vendor/lib"])
+            self.assertFalse(pair["semanticConfluenceQualified"])
+            self.assertFalse(pair["integrationAdmissible"])
 
     def test_native_cli_on_real_source_cuts_denies_deletion(self) -> None:
         repo = MODULE_PATH.parents[2]
@@ -495,7 +1160,59 @@ class SourceCutGitEnvironmentTests(unittest.TestCase):
                 os.chdir(original)
 
 
+def _reuse_fixed_native_mise_validation(test):
+    """Recheck the same native facts on both sides of a fixed Git fixture sweep."""
+    import ci_mise_source_witness as witness
+
+    @wraps(test)
+    def wrapped(self):
+        repo = MODULE.ROOT_TASKS_PATH.parent
+        inventory = MODULE.affected_owners.verification_projects
+        projects = inventory(repo)
+        source = MODULE.ROOT_TASKS_PATH.read_bytes()
+        native = MODULE._mise_tasks
+        calls = {}
+
+        def read(*args):
+            if args not in calls:
+                calls[args] = native(*args)
+            return calls[args]
+
+        qualify = cache(witness.qualify)
+        with (
+            mock.patch.object(MODULE.affected_owners, "verification_projects", cache(inventory)),
+            mock.patch.object(witness, "qualify", qualify),
+            mock.patch.object(MODULE, "_mise_tasks", read),
+        ):
+            test(self)
+        self.assertEqual(projects, inventory(repo))
+        self.assertEqual(MODULE.ROOT_TASKS_PATH.read_bytes(), source)
+        if qualify.cache_info().currsize:
+            witness.qualify(repo)
+        self.assertIn((repo, "ls", "--all", "--hidden"), calls)
+        self.assertIn((repo, "validate"), calls)
+        for args, expected in calls.items():
+            self.assertEqual(expected, native(*args))
+
+    return wrapped
+
+
 class ConvergencePlanTests(unittest.TestCase):
+    def test_original_issuer_locator_runs_once_per_graph_evaluation(self) -> None:
+        original = MODULE._original_harness_issuer_behavior_source
+        with mock.patch.object(
+            MODULE, "_original_harness_issuer_behavior_source", wraps=original,
+        ) as locate:
+            first_consumers = []
+            first = MODULE.load_dependency_graph(test_only_consumers=first_consumers)
+            self.assertEqual(locate.call_count, 1)
+            second_consumers = []
+            second = MODULE.load_dependency_graph(test_only_consumers=second_consumers)
+            self.assertEqual(locate.call_count, 2)
+        self.assertEqual(first, second)
+        self.assertEqual(first_consumers, second_consumers)
+
+    @_reuse_fixed_native_mise_validation
     def test_all_native_owner_combinations_preserve_mandatory_queue_closure(self) -> None:
         """A finite consumer CDC bridge for existing R2.1 monotone-impact laws.
 
@@ -507,7 +1224,7 @@ class ConvergencePlanTests(unittest.TestCase):
         or installed effect acceptance.
         """
         repo = MODULE_PATH.parents[2]
-        native_owners = MODULE.affected_owners.OWNERS
+        native_owners = MODULE.affected_owners.verification_projects()
         self.assertTrue(native_owners)
         actual_paths: dict[str, str] = {}
         plans: dict[str, dict[str, object]] = {}
@@ -515,10 +1232,11 @@ class ConvergencePlanTests(unittest.TestCase):
             git_paths = subprocess.check_output(
                 ["git", "ls-files", "-z", "--", owner.root],
                 cwd=repo, timeout=20,
-            ).split(b"\\0")
+            ).split(b"\0")
             candidates = [os.fsdecode(path) for path in git_paths if path]
             self.assertTrue(candidates, f"no real tracked source for {owner.name}")
             source = candidates[0]
+            self.assertTrue((repo / source).is_file(), source)
             actual_paths[owner.name] = source
             plan = MODULE.build_plan(changed_files=[source])
             plans[owner.name] = plan
@@ -569,8 +1287,8 @@ class ConvergencePlanTests(unittest.TestCase):
         # extensions/chatgpt-skills-mcp/tests/test_recursive_lego_math_discovery.py reads this source.
         path = ".agents/skills/recursive-lego-calculus/SKILL.md"
         plan = MODULE.build_plan(changed_files=[path])
-        self.assertIn("skills", plan["verificationOwners"])
-        self.assertIn("skills:verify", plan["queueVerifyTasks"])
+        self.assertIn("//extensions/chatgpt-skills-mcp", plan["verificationOwners"])
+        self.assertIn("//extensions/chatgpt-skills-mcp:verify", plan["queueVerifyTasks"])
         with self.assertRaisesRegex(ValueError, "queue source impact"):
             MODULE.validate_queue_task_selection([], [], [path])
         MODULE.validate_queue_task_selection(
@@ -586,8 +1304,8 @@ class ConvergencePlanTests(unittest.TestCase):
     def test_runtime_release_workflow_retains_actual_runtime_gate(self) -> None:
         path = ".github/workflows/runtime-release.yml"
         plan = MODULE.build_plan(changed_files=[path])
-        self.assertIn("runtime", plan["verificationOwners"])
-        self.assertIn("runtime:verify", plan["queueVerifyTasks"])
+        self.assertIn("//services/runtime", plan["verificationOwners"])
+        self.assertIn("//services/runtime:verify", plan["queueVerifyTasks"])
         with self.assertRaisesRegex(ValueError, "queue source impact"):
             MODULE.validate_queue_task_selection([], [], [path])
 
@@ -609,6 +1327,7 @@ class ConvergencePlanTests(unittest.TestCase):
             git("init", "-q")
             git("config", "user.email", "formal-cut-fixture@example.invalid")
             git("config", "user.name", "Ordivon source-cut fixture")
+            _seed_subject_projects(repo)
             (repo / "tools/formal").mkdir(parents=True)
             (repo / "docs").mkdir()
             (repo / "tools/formal/Proof.qnt").write_text("version 1\\n")
@@ -658,6 +1377,7 @@ class ConvergencePlanTests(unittest.TestCase):
             git("init", "-q")
             git("config", "user.email", "formal-cut-fixture@example.invalid")
             git("config", "user.name", "Ordivon source-cut fixture")
+            _seed_subject_projects(repo)
             (repo / "tools/formal").mkdir(parents=True)
             (repo / "tools/formal/Proof.qnt").write_text("before\n")
             git("add", ".")
@@ -833,6 +1553,25 @@ class ConvergencePlanTests(unittest.TestCase):
             finally:
                 source.write_bytes(original)
 
+    def test_impact_without_a_present_python_provider_needs_no_ast_scan(self) -> None:
+        cut = MODULE._git("rev-parse", "HEAD")
+        lean = "tools/formal/RecursiveLegoRefinement.lean"
+        missing = "tools/repo/definitely-absent.py"
+        for plan in (
+            MODULE.build_plan(base=cut, head=cut),
+            MODULE.build_plan(changed_files=[lean, missing]),
+        ):
+            with self.subTest(paths=plan["changedPaths"]), mock.patch(
+                "ast.parse", side_effect=AssertionError("unrelated Python source parsed")
+            ):
+                result = MODULE.explain_source_impacts(plan, source_cut=cut)
+                self.assertEqual(result["staticPythonCandidateCount"], 0)
+                self.assertEqual(result["queueVerifyTasks"], plan["queueVerifyTasks"])
+                self.assertEqual(result["unindexedChangedPaths"],
+                                 [missing] if plan["changedPaths"] else [])
+                self.assertFalse(result["impactClosureAdmissible"])
+                self.assertFalse(result["proofReuseAdmissible"])
+
     def test_self_hosted_impact_explanation_binds_real_source_and_verification(self) -> None:
         source = "tools/repo/affected_owners.py"
         plan = MODULE.build_plan(changed_files=[source])
@@ -910,7 +1649,7 @@ class ConvergencePlanTests(unittest.TestCase):
         evidence = MODULE.explain_source_impacts(
             plan, source_cut=MODULE._git("rev-parse", "HEAD")
         )
-        owner_count = len(MODULE.affected_owners.OWNERS)
+        owner_count = len(MODULE.affected_owners.verification_projects())
         self.assertEqual(len(evidence["verificationOwners"]), owner_count)
         self.assertEqual(len(evidence["queueVerifyTasks"]), owner_count + 1)
         self.assertEqual(evidence["queueVerifyTasks"].count("formal:verify"), 1)
@@ -925,11 +1664,11 @@ class ConvergencePlanTests(unittest.TestCase):
         """Never accept a caller-manufactured reduced queue as canonical impact."""
         source = "services/runtime/crates/ordivon-runtime-core/src/lib.rs"
         plan = MODULE.build_plan(changed_files=[source])
-        self.assertEqual(plan["verificationOwners"], ["composition", "runtime"])
+        self.assertEqual(plan["verificationOwners"], ["//packages/composition", "//services/runtime"])
         cut = MODULE._git("rev-parse", "HEAD")
         for owners, tasks in (
             ([], []),
-            (["runtime"], ["runtime:verify"]),
+            (["//services/runtime"], ["//services/runtime:verify"]),
         ):
             with self.subTest(owners=owners, tasks=tasks):
                 forged = {**plan, "verificationOwners": owners, "queueVerifyTasks": tasks}
@@ -987,6 +1726,41 @@ class ConvergencePlanTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "outside active Git"):
                     MODULE.explain_source_impacts(plan, source_cut=cut)
 
+    def test_directory_validation_preserves_selection_order_on_concurrent_failures(self):
+        import threading
+        from collections import Counter
+        from unittest.mock import patch
+
+        repo = MODULE.ROOT_TASKS_PATH.parent
+        projects = [p for p in MODULE.affected_owners.verification_projects(repo)
+                    if p.queue_task.startswith("//")][:2]
+        self.assertEqual(len(projects), 2)
+        first, second = [repo / p.root for p in projects]
+        finished = threading.Event()
+        seen = []
+
+        def read(directory, command):
+            self.assertEqual(command, "validate")
+            seen.append(directory)
+            if directory == repo:
+                return {"issues": []}
+            if directory == first:
+                self.assertTrue(finished.wait(timeout=3))
+                return {"issues": [{"task": "check", "category": "empty-script"}]}
+            self.assertEqual(directory, second)
+            finished.set()
+            raise ValueError("later invalid project")
+
+        with (patch.object(MODULE, "_validate_task_bindings"),
+              patch.object(MODULE, "_mise_tasks", read),
+              self.assertRaises(ValueError) as failure):
+            MODULE.validate_queue_task_selection(
+                [p.name for p in projects], [p.queue_task for p in projects]
+            )
+        self.assertEqual(str(failure.exception), f"{first}: native mise empty-script warning")
+        self.assertEqual(seen[0], repo)
+        self.assertEqual(Counter(seen), Counter([repo, first, second]))
+
     def test_self_hosted_impact_cli_returns_same_bounded_contract(self) -> None:
         output = subprocess.check_output([
             sys.executable, str(MODULE_PATH),
@@ -1017,14 +1791,14 @@ class ConvergencePlanTests(unittest.TestCase):
         plan = MODULE.build_plan(
             changed_files=["services/runtime/crates/ordivon-runtime-core/src/lib.rs"]
         )
-        self.assertEqual(plan["directOwners"], ["runtime"])
+        self.assertEqual(plan["directOwners"], ["//services/runtime"])
         # One test-only Runtime trace consumer must not merge the entire
         # security/harness/web component into Runtime's business closure.
-        self.assertEqual(plan["verificationOwners"], ["composition", "runtime"])
-        self.assertEqual(plan["taskLocalTestConsumers"], ["composition"])
-        self.assertEqual(plan["verifyTasks"], ["composition:verify", "runtime:verify"])
-        self.assertEqual(plan["queueVerifyTasks"], ["composition:verify", "runtime:verify"])
-        self.assertEqual(plan["scopeIds"], ["owner-component:runtime"])
+        self.assertEqual(plan["verificationOwners"], ["//packages/composition", "//services/runtime"])
+        self.assertEqual(plan["taskLocalTestConsumers"], ["//packages/composition"])
+        self.assertEqual(plan["verifyTasks"], ["//packages/composition:verify", "//services/runtime:verify"])
+        self.assertEqual(plan["queueVerifyTasks"], ["//packages/composition:verify", "//services/runtime:verify"])
+        self.assertEqual(plan["scopeIds"], ["owner-component://services/runtime"])
         self.assertEqual(plan["queueClass"], "SCOPED")
         self.assertEqual(
             plan["independenceClaim"],
@@ -1036,12 +1810,12 @@ class ConvergencePlanTests(unittest.TestCase):
         ordinary = MODULE.build_plan(
             changed_files=["services/runtime/crates/ordivon-runtime-core/src/lib.rs"]
         )
-        self.assertEqual(ordinary["verificationOwners"], ["composition", "runtime"])
+        self.assertEqual(ordinary["verificationOwners"], ["//packages/composition", "//services/runtime"])
         fixture = MODULE.build_plan(
             changed_files=["services/harness/tests/original_pg_issuer_native_fixture.py"]
         )
-        self.assertIn("runtime", fixture["verificationOwners"])
-        self.assertNotIn("composition", fixture["verificationOwners"])
+        self.assertIn("//services/runtime", fixture["verificationOwners"])
+        self.assertNotIn("//packages/composition", fixture["verificationOwners"])
 
     def test_original_harness_pg_issuer_test_seam_cannot_be_widened(self) -> None:
         """An arbitrary Runtime file cannot opt out of real dependency closure."""
@@ -1133,15 +1907,95 @@ class ConvergencePlanTests(unittest.TestCase):
 
     def test_authority_catalog_queue_projection_uses_native_verification(self) -> None:
         plan = MODULE.build_plan(changed_files=["catalogs/authorities/README.md"])
-        self.assertIn("authority-catalog:verify", plan["verifyTasks"])
-        self.assertIn("authority-catalog:verify", plan["queueVerifyTasks"])
+        self.assertIn("//catalogs/authorities:verify", plan["verifyTasks"])
+        self.assertIn("//catalogs/authorities:verify", plan["queueVerifyTasks"])
+
+    def test_authority_verifier_reads_the_package_without_a_product_edge(self):
+        project = "//catalogs/authorities"
+        for path in (
+            "packages/composition/pyproject.toml",
+            "packages/composition/src/ordivon_composition/standard_native_enterprise_r2.py",
+            "packages/composition/src/ordivon_composition/schemas/standard-native-profile-projection-v1.schema.json",
+        ):
+            plan = MODULE.build_plan(changed_files=[path])
+            self.assertIn(project, plan["taskLocalTestConsumers"])
+            self.assertEqual(plan["queueVerifyTasks"].count(project + ":verify"), 1)
+        for other in ("catalogs/knowledge/README.md", "tools/repo/source_history_legos.py"):
+            self.assertNotIn(project, MODULE.build_plan(changed_files=[other])["verificationOwners"])
+        self.assertNotIn("//packages/composition", MODULE.build_plan(
+            changed_files=["catalogs/authorities/README.md"]
+        )["verificationOwners"])
+
+    def test_root_verifier_inputs_add_only_the_executing_consumers(self) -> None:
+        plugin = "tools/repo/agent_plugin/source.py"
+        manifest = "packages/composition/pyproject.toml"
+        lock = "packages/composition/uv.lock"
+        selected = MODULE.build_plan(changed_files=[plugin])
+        self.assertEqual(selected["verificationOwners"], ["//extensions/ordivon-control-plane"])
+        self.assertEqual(selected["queueVerifyTasks"], ["control-plugin:verify"])
+        adjacent = MODULE.build_plan(changed_files=["packages/composition/tests/test_reasoning.py"])
+        self.assertNotIn("//catalogs/capabilities", adjacent["verificationOwners"])
+        for path in (manifest, lock):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertCountEqual(plan["queueVerifyTasks"],
+                                      [*adjacent["queueVerifyTasks"], "capability-catalog:verify"])
+                self.assertEqual(plan["taskLocalTestConsumers"], adjacent["taskLocalTestConsumers"])
+        paths = [plugin, "./" + lock, manifest, "tools/repo/agent_plugin/test_materialize.py"]
+        plan = MODULE.build_plan(changed_files=paths)
+        self.assertCountEqual(plan["queueVerifyTasks"], [
+            *adjacent["queueVerifyTasks"], "capability-catalog:verify", "control-plugin:verify",
+        ])
+        with self.assertRaisesRegex(ValueError, "queue source impact"):
+            MODULE.validate_queue_task_selection(
+                adjacent["verificationOwners"], adjacent["queueVerifyTasks"], paths
+            )
+
+    def test_authority_checker_uses_declared_package_in_the_native_verify_task(self):
+        import ast
+
+        root = MODULE_PATH.parents[2] / "catalogs/authorities"
+        task = tomllib.loads((root / "mise.toml").read_text(encoding="utf-8"))["tasks"]["verify"]
+        self.assertIn("python scripts/check_authority_catalog_r1.py", task["run"])
+        tree = ast.parse((root / "scripts/check_authority_catalog_r1.py").read_text(encoding="utf-8"))
+        self.assertTrue(any(
+            isinstance(node, ast.ImportFrom) and node.level == 0
+            and node.module == "ordivon_composition.standard_native_enterprise_r2"
+            and any(item.name == "authority_decision_ids" for item in node.names)
+            for node in tree.body
+        ))
+
+    def test_authority_package_requires_the_declared_uv_source_and_real_verifier(self):
+        manifest = MODULE_PATH.parents[2] / "catalogs/authorities/pyproject.toml"
+        read = Path.read_text
+        for file, actual, other in (
+            (manifest, 'dependencies = ["ordivon-composition"]', 'dependencies = []'),
+            (manifest, "package = false", "package = true"),
+            (manifest, "../../packages/composition", "../../packages/composition-other"),
+            (manifest, 'path = "../../packages/composition"', 'path = "../../packages/composition", editable = true'),
+            (MODULE.DEPENDENCY_PATH, 'contract_ref = "catalogs/authorities/scripts/check_authority_catalog_r1.py"',
+             'contract_ref = "catalogs/authorities/scripts/authority_catalog.py"'),
+            (MODULE.DEPENDENCY_PATH, 'allowed_fragment = "packages/composition"',
+             'allowed_fragment = "packages/composition/"'),
+            (MODULE.DEPENDENCY_PATH, 'selection_scope = "PATH"\ncontract_ref = "catalogs/authorities/',
+             'selection_scope = "OWNER"\ncontract_ref = "catalogs/authorities/'),
+        ):
+            with self.subTest(file=file, mutation=other):
+                self.assertIn(actual, read(file))
+                def mutated(path, *args, **kwargs):
+                    text = read(path, *args, **kwargs)
+                    return text.replace(actual, other) if path == file else text
+
+                with mock.patch.object(Path, "read_text", mutated):
+                    with self.assertRaisesRegex(ValueError, "unapproved test-only source contract"):
+                        MODULE.load_dependency_graph()
 
     def test_ele_source_research_projection_is_not_execution_coupling(self) -> None:
         plan = MODULE.build_plan(
             changed_files=["catalogs/capabilities/ele/studies.py"]
         )
-        self.assertEqual(plan["directOwners"], ["capability-catalog"])
-        self.assertEqual(plan["verificationOwners"], ["capability-catalog"])
+        self.assertEqual(plan["directOwners"], ["//catalogs/capabilities"])
+        self.assertEqual(plan["verificationOwners"], ["//catalogs/capabilities"])
         self.assertEqual(plan["queueVerifyTasks"], ["capability-catalog:verify"])
 
     def test_unapproved_source_only_kind_cannot_suppress_live_owner_edge(self) -> None:
@@ -1164,28 +2018,72 @@ class ConvergencePlanTests(unittest.TestCase):
         plan = MODULE.build_plan(
             changed_files=["capabilities/media/src/ordivon_studio/agent_surface.py"]
         )
-        self.assertEqual(plan["directOwners"], ["media"])
+        self.assertEqual(plan["directOwners"], ["//capabilities/media"])
         self.assertEqual(
             plan["verificationOwners"],
-            ["artifact", "authority-catalog", "media", "workstation"],
+            ["//capabilities/artifact", "//capabilities/media", "//catalogs/authorities", "//platform/workstation"],
         )
-        self.assertEqual(plan["taskLocalTestConsumers"], ["workstation"])
-        self.assertEqual(len(plan["scopeIds"]), 1)
-        self.assertIn("artifact:verify", plan["verifyTasks"])
-        self.assertIn("artifact:queue", plan["queueVerifyTasks"])
+        self.assertEqual(plan["taskLocalTestConsumers"], ["//platform/workstation"])
+        self.assertEqual(plan["scopeIds"], ["owner-component://capabilities/artifact+//capabilities/media+//catalogs/authorities"])
+        self.assertEqual(plan["verifyTasks"], [
+            "//capabilities/artifact:verify", "//capabilities/media:verify", "//catalogs/authorities:verify",
+            "//platform/workstation:ci", "formal:verify",
+        ])
+        self.assertEqual(plan["queueVerifyTasks"], [
+            "//capabilities/artifact:queue", "//capabilities/media:verify", "//catalogs/authorities:verify",
+            "//platform/workstation:ci", "formal:verify",
+        ])
+
+    def test_native_migration_impact_is_exact_and_bidirectional(self) -> None:
+        migration = (
+            "services/runtime/crates/ordivon-runtime-core/sql/"
+            "pg_workspace_activity_generation_r1.sql"
+        )
+        playbook = "platform/workstation/ansible/postgresql-backup.yml"
+        graph = MODULE.load_dependency_graph()
+        self.assertNotIn("//services/runtime", graph["//platform/workstation"])
+        self.assertNotIn("//platform/workstation", graph["//services/runtime"])
+        for path in (migration, playbook):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertTrue({"//services/runtime", "//platform/workstation"} <= set(plan["verificationOwners"]))
+                self.assertIn("//services/runtime:verify", plan["queueVerifyTasks"])
+                self.assertIn("//platform/workstation:ci", plan["queueVerifyTasks"])
+                self.assertNotIn("//platform/workstation", plan["taskLocalTestConsumers"])
+                MODULE.validate_queue_task_selection(
+                    plan["verificationOwners"], plan["queueVerifyTasks"], [path],
+                )
+        for path, absent in (
+            ("services/runtime/crates/ordivon-runtime-core/src/lib.rs", "//platform/workstation"),
+            ("platform/workstation/tests/test_workstation_consequences.py", "//services/runtime"),
+        ):
+            with self.subTest(unrelated=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertNotIn(absent, plan["verificationOwners"])
 
     def test_workstation_environment_fixtures_are_directed_test_consumers(self) -> None:
         """Test-only Game/Media path readings do not create product SCCs."""
         graph = MODULE.load_dependency_graph()
-        self.assertNotIn("game", graph["workstation"])
-        self.assertNotIn("media", graph["workstation"])
+        self.assertIn("//domains/game", graph)
+        self.assertNotIn("//domains/game", graph["//platform/workstation"])
+        self.assertIn("//capabilities/media", graph)
+        self.assertNotIn("//capabilities/media", graph["//platform/workstation"])
         game = MODULE.build_plan(changed_files=["domains/game/package.json"])
-        self.assertEqual(game["verificationOwners"], ["game", "workstation"])
-        self.assertEqual(game["taskLocalTestConsumers"], ["workstation"])
+        self.assertEqual(game["verificationOwners"], ["//domains/game", "//platform/workstation"])
+        self.assertEqual(game["queueVerifyTasks"], ["//domains/game:verify", "//platform/workstation:ci"])
+        self.assertEqual(game["taskLocalTestConsumers"], ["//platform/workstation"])
+        rows = MODULE._mise_tasks(MODULE_PATH.parents[2], "ls", "--all", "--hidden")
+        alias, = (row for row in rows if row["name"] == "//:game:verify")
+        self.assertEqual(alias["depends"], ["//domains/game:verify"])
+        with self.assertRaisesRegex(ValueError, "queue source impact"):
+            MODULE.validate_queue_task_selection(
+                game["verificationOwners"], ["game:verify", "//platform/workstation:ci"], game["changedPaths"],
+            )
         workstation = MODULE.build_plan(
             changed_files=["platform/workstation/tests/test_workstation_consequences.py"]
         )
-        self.assertEqual(workstation["verificationOwners"], ["distribution", "workstation"])
+        self.assertEqual(workstation["verificationOwners"], ["//capabilities/distribution", "//platform/workstation"])
+        self.assertEqual(workstation["queueVerifyTasks"], ["//capabilities/distribution:verify", "//platform/workstation:ci"])
         self.assertEqual(workstation["taskLocalTestConsumers"], [])
 
     def test_gateway_test_only_consumers_are_directed_not_product_dependencies(self) -> None:
@@ -1193,35 +2091,43 @@ class ConvergencePlanTests(unittest.TestCase):
         gateway = MODULE.build_plan(changed_files=[
             "services/gateway/src/ordivon_gateway/mcp_server.py"
         ])
-        self.assertEqual(gateway["verificationOwners"], ["gateway"])
+        self.assertEqual(gateway["verificationOwners"], ["//services/gateway"])
         self.assertEqual(gateway["taskLocalTestConsumers"], [])
 
         # This exact Gateway surface is read by a Security-owned test.
         surface = MODULE.build_plan(changed_files=[
             "services/gateway/enforcement-surface.json"
         ])
-        self.assertEqual(surface["verificationOwners"], ["gateway", "security"])
-        self.assertEqual(surface["taskLocalTestConsumers"], ["security"])
+        self.assertEqual(surface["directOwners"], ["//services/gateway"])
+        self.assertEqual(surface["verificationOwners"], ["//platform/security", "//services/gateway"])
+        self.assertEqual(surface["taskLocalTestConsumers"], ["//platform/security"])
+        self.assertEqual(surface["queueVerifyTasks"], ["//platform/security:verify", "gateway:verify"])
 
         # Harness is a genuine Gateway TEST consumer; its changed source
         # must still select Gateway and Runtime original test dependents.
         harness = MODULE.build_plan(changed_files=[
             "services/harness/src/ordivon_harness/agent_run.py"
         ])
+        self.assertEqual(harness["directOwners"], ["//services/harness"])
         self.assertEqual(
             harness["verificationOwners"],
-            ["gateway", "harness", "runtime", "security", "web"],
+            ["//apps/web", "//platform/security", "//services/gateway", "//services/harness", "//services/runtime"],
         )
-        self.assertIn("gateway", harness["taskLocalTestConsumers"])
+        self.assertEqual(harness["taskLocalTestConsumers"], ["//services/gateway", "//services/runtime"])
+        self.assertEqual(harness["queueVerifyTasks"], [
+            "//apps/web:verify", "//platform/security:verify", "gateway:verify",
+            "//services/harness:queue", "//services/runtime:verify",
+        ])
 
         security = MODULE.build_plan(changed_files=[
             "platform/security/services/gateway-authzen/README.md"
         ])
+        self.assertEqual(security["directOwners"], ["//platform/security"])
         self.assertEqual(
             security["verificationOwners"],
-            ["gateway", "harness", "security", "web"],
+            ["//apps/web", "//platform/security", "//services/gateway", "//services/harness"],
         )
-        self.assertIn("gateway", security["taskLocalTestConsumers"])
+        self.assertEqual(security["taskLocalTestConsumers"], ["//services/gateway"])
 
     def test_gateway_harness_test_import_exception_cannot_hide_foreign_import(self) -> None:
         policy = MODULE.DEPENDENCY_PATH.read_text(encoding="utf-8")
@@ -1242,15 +2148,30 @@ class ConvergencePlanTests(unittest.TestCase):
 
     def test_security_change_expands_to_actual_gateway_harness_web_consumers(self) -> None:
         plan = MODULE.build_plan(changed_files=["platform/security/README.md"])
-        # The native Gateway PG acceptance now imports real Harness API in
-        # exactly one declared test-only dependency seam. This is a genuine
-        # downstream test consumer, not an invented authority/production edge.
+        self.assertEqual(plan["directOwners"], ["//platform/security"])
         self.assertEqual(
             plan["verificationOwners"],
-            ["gateway", "harness", "security", "web"],
+            ["//apps/web", "//platform/security", "//services/gateway", "//services/harness"],
         )
-        self.assertIn("harness:verify", plan["verifyTasks"])
-        self.assertIn("harness:queue", plan["queueVerifyTasks"])
+        self.assertEqual(plan["taskLocalTestConsumers"], ["//services/gateway"])
+        self.assertEqual(plan["verifyTasks"], [
+            "//apps/web:verify", "//platform/security:verify", "gateway:verify", "//services/harness:verify",
+        ])
+        self.assertEqual(plan["queueVerifyTasks"], [
+            "//apps/web:verify", "//platform/security:verify", "gateway:verify", "//services/harness:queue",
+        ])
+
+    def test_web_selects_security_and_harness_without_a_transitive_test_edge(self) -> None:
+        plan = MODULE.build_plan(changed_files=["apps/web/src/security-agent-verifier.ts"])
+        self.assertEqual(plan["directOwners"], ["//apps/web"])
+        self.assertEqual(plan["verificationOwners"], ["//apps/web", "//platform/security", "//services/harness"])
+        self.assertEqual(plan["taskLocalTestConsumers"], [])
+        self.assertEqual(plan["verifyTasks"], [
+            "//apps/web:verify", "//platform/security:verify", "//services/harness:verify",
+        ])
+        self.assertEqual(plan["queueVerifyTasks"], [
+            "//apps/web:verify", "//platform/security:verify", "//services/harness:queue",
+        ])
 
     def test_cross_cutting_change_requires_all_owner_verification(self) -> None:
         plan = MODULE.build_plan(
@@ -1260,7 +2181,7 @@ class ConvergencePlanTests(unittest.TestCase):
         self.assertEqual(plan["queueClass"], "CROSS_CUTTING")
         self.assertEqual(
             plan["verificationOwners"],
-            sorted(owner.name for owner in MODULE.affected_owners.OWNERS),
+            sorted(owner.name for owner in MODULE.affected_owners.verification_projects()),
         )
         self.assertEqual(plan["scopeIds"], ["owner-component:ALL"])
 
@@ -1292,6 +2213,95 @@ class ConvergencePlanTests(unittest.TestCase):
         ], text=True)
         self.assertEqual(result.splitlines()[-1], "formal:verify")
 
+    def test_exact_impact_ignores_unrelated_git_cwd(self):
+        from contextlib import chdir
+
+        repo = MODULE_PATH.parents[2]
+        cut = MODULE._git("-C", str(repo), "rev-parse", "HEAD")
+        plan = MODULE.build_plan(base=cut, head=cut)
+        with tempfile.TemporaryDirectory() as temp, chdir(temp):
+            subprocess.run(["git", "init", "-q"], check=True)
+            result = MODULE.explain_source_impacts(plan, source_cut=cut, repo=repo)
+            self.assertEqual(result["sourceCut"], cut)
+            self.assertEqual(result["queueVerifyTasks"], [])
+
+    def test_formal_z3_pin_projects_only_its_finance_consumer(self) -> None:
+        from contextlib import chdir
+        from ci_owner_shards import shard_queue
+
+        source = "tools/formal/mise.toml"
+        pin = '"pypi:z3-solver" = "5.5.0.0"\n'
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            def git(*args):
+                return subprocess.check_output(["git", *args], text=True).strip()
+
+            git("init", "--quiet")
+            git("config", "user.name", "Formal selection fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            _seed_subject_projects(Path(tmp))
+            git("add", ".")
+            Path(source).parent.mkdir(parents=True, exist_ok=True)
+
+            def revision(tools):
+                Path(source).write_text("[tools]\n" + tools)
+                git("add", "--", source)
+                git("commit", "--quiet", "-m", "formal tool configuration")
+                return git("rev-parse", "HEAD")
+
+            base = revision(pin)
+            for tools, required in (
+                (pin.replace("5.5.0.0", "5.4.1.0"), True),
+                ("", True),
+                ('"github:Z3Prover/z3" = "5.3.2"\n', True),
+                (pin + "# comment\n", False),
+                (pin + '"github:informalsystems/quint" = "0.35.0"\n', False),
+            ):
+                with self.subTest(tools=tools):
+                    head = revision(tools)
+                    # Selection reads the two Git objects, not the checkout.
+                    Path(source).write_text("[tools]\n" + pin)
+                    with tempfile.TemporaryDirectory() as other, chdir(other):
+                        plan = MODULE.build_plan(base=base, head=head, source=(Path(tmp), head))
+                    consumers = ["//domains/finance:verify"] if required else []
+                    tasks = [*consumers, "formal:verify"]
+                    self.assertEqual(plan["queueVerifyTasks"], tasks)
+                    self.assertEqual(plan["directOwners"], [])
+                    self.assertEqual(
+                        [task for lane in shard_queue(tasks)["include"] for task in lane["tasks"]],
+                        consumers,
+                    )
+                    MODULE.validate_queue_task_selection(
+                        plan["verificationOwners"], tasks, [source], base=base, head=head
+                    )
+                    if required:
+                        with self.assertRaisesRegex(ValueError, "queue source impact"):
+                            MODULE.validate_queue_task_selection(
+                                [], ["formal:verify"], [source], base=base, head=head
+                            )
+            self.assertEqual(MODULE.build_plan(changed_files=[source])["queueVerifyTasks"],
+                             ["//domains/finance:verify", "formal:verify"])
+
+            # CI must not mistake a scoped projection for an entire Git delta.
+            other = "tools/formal/Proof.qnt"
+            Path(other).write_text("// also changed\n")
+            git("add", "--", other)
+            mixed = revision(pin.replace("5.5.0.0", "5.4.1.0"))
+            for changed, tasks in (([other], ["formal:verify"]), ([], [])):
+                with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "Git changes"):
+                    MODULE.validate_queue_task_selection([], tasks, changed, base=base, head=mixed)
+
+            for removal in ("delete", "rename"):
+                with self.subTest(removal=removal):
+                    git("switch", "--quiet", "--detach", base)
+                    if removal == "rename":
+                        git("mv", source, "tools/formal/moved.toml")
+                    else:
+                        git("rm", "-q", source)
+                    git("commit", "-qm", removal)
+                    deleted = MODULE.build_plan(base=base, head=git("rev-parse", "HEAD"))
+                    self.assertIn(source, deleted["changedPaths"])
+                    self.assertEqual(deleted["queueVerifyTasks"], ["//domains/finance:verify", "formal:verify"])
+
     def test_formal_source_change_queues_existing_formal_verifier_without_owner(self) -> None:
         """Mathematical source changes need the real formal task, not just REPOSITORY_ONLY."""
         for path in (
@@ -1319,12 +2329,12 @@ class ConvergencePlanTests(unittest.TestCase):
             "services/runtime/crates/ordivon-runtime-core/src/lib.rs",
         ])
         self.assertEqual(plan["queueClass"], "SCOPED")
-        self.assertEqual(plan["verificationOwners"], ["composition", "runtime"])
+        self.assertEqual(plan["verificationOwners"], ["//packages/composition", "//services/runtime"])
         self.assertEqual(
             plan["queueVerifyTasks"],
-            ["composition:verify", "runtime:verify", "formal:verify"],
+            ["//packages/composition:verify", "//services/runtime:verify", "formal:verify"],
         )
-        self.assertEqual(plan["scopeIds"], ["owner-component:runtime"])
+        self.assertEqual(plan["scopeIds"], ["owner-component://services/runtime"])
 
     def test_repository_docs_do_not_enqueue_formal_tools(self) -> None:
         plan = MODULE.build_plan(changed_files=["docs/architecture/EXAMPLE.md"])
@@ -1337,8 +2347,8 @@ class ConvergencePlanTests(unittest.TestCase):
             ["tools/formal/RecursiveLegoRefinement.lean"],
         )
         MODULE.validate_queue_task_selection(
-            ["composition", "runtime"],
-            ["composition:verify", "runtime:verify", "formal:verify"],
+            ["//packages/composition", "//services/runtime"],
+            ["//packages/composition:verify", "//services/runtime:verify", "formal:verify"],
             ["services/runtime/crates/ordivon-runtime-core/src/lib.rs",
              "tools/formal/Proof.qnt"],
         )
@@ -1348,9 +2358,9 @@ class ConvergencePlanTests(unittest.TestCase):
         runtime = "services/runtime/crates/ordivon-runtime-core/src/lib.rs"
         changes = (
             ([runtime], [], []),
-            ([runtime], ["runtime"], ["runtime:verify"]),
+            ([runtime], ["//services/runtime"], ["//services/runtime:verify"]),
             (["tools/repo/owners.toml"], [], []),
-            (["tools/repo/owners.toml"], ["runtime"], ["runtime:verify"]),
+            (["tools/repo/owners.toml"], ["//services/runtime"], ["//services/runtime:verify"]),
         )
         for paths, selected, tasks in changes:
             with self.subTest(paths=paths, selected=selected):
@@ -1371,10 +2381,12 @@ class ConvergencePlanTests(unittest.TestCase):
                 )
         # Manual/schedule with no planned change remain governed by complete
         # canonical Owner->task consistency, not an invented empty source delta.
-        all_owners = [item.name for item in MODULE.affected_owners.OWNERS]
-        all_tasks = [item.queue_task for item in MODULE.affected_owners.OWNERS]
+        projects = MODULE.affected_owners.verification_projects()
+        all_owners = [item.name for item in projects]
+        all_tasks = [item.queue_task for item in projects]
         MODULE.validate_queue_task_selection(all_owners, all_tasks)
 
+    @_reuse_fixed_native_mise_validation
     def test_every_real_single_and_pair_owner_source_change_rejects_queue_omissions(self) -> None:
         """R2.1 finite source-consumer closure: all registered owner roots, every pair.
 
@@ -1389,7 +2401,8 @@ class ConvergencePlanTests(unittest.TestCase):
             cwd=root, text=True,
         ).splitlines()
         samples = {}
-        for owner in MODULE.affected_owners.OWNERS:
+        projects = MODULE.affected_owners.verification_projects()
+        for owner in projects:
             real_paths = [path for path in tracked if path.startswith(owner.root)]
             self.assertTrue(real_paths, f"unmaterialized owner source: {owner.name}")
             code_paths = [
@@ -1398,7 +2411,7 @@ class ConvergencePlanTests(unittest.TestCase):
                 and "/test" not in path
             ]
             samples[owner.name] = (code_paths or real_paths)[0]
-        owner_count = len(MODULE.affected_owners.OWNERS)
+        owner_count = len(projects)
         self.assertEqual(len(samples), owner_count)
         self.assertEqual(len(samples), len(set(samples.values())))
         groups = [(name,) for name in samples] + list(combinations(samples, 2))
@@ -1440,12 +2453,10 @@ class ConvergencePlanTests(unittest.TestCase):
         root_path = ["mise.toml"]
         root_plan = MODULE.build_plan(changed_files=root_path)
         all_tasks = root_plan["queueVerifyTasks"]
-        # Current root policy can gain scoped Formal selection independently
-        # of the 18-owner population. Derive the optional source obligation
-        # instead of freezing a command-count implementation detail.
+        # The optional Formal obligation is independent of the project set.
         formal_root = MODULE.affected_owners.requires_core_formal_verification(root_path)
         self.assertEqual(
-            len(all_tasks), len(MODULE.affected_owners.OWNERS) + int(formal_root)
+            len(all_tasks), len(MODULE.affected_owners.verification_projects()) + int(formal_root)
         )
         self.assertEqual(all_tasks.count("formal:verify"), int(formal_root))
         MODULE.validate_queue_task_selection(
@@ -1471,9 +2482,9 @@ class ConvergencePlanTests(unittest.TestCase):
             ([], [], ["tools/formal/Proof.qnt"]),
             ([], ["formal:verify"], ["docs/architecture/EXAMPLE.md"]),
             ([], ["formal:verify", "formal:verify"], ["tools/formal/Proof.qnt"]),
-            ([], ["runtime:verify"], ["tools/formal/Proof.qnt"]),
-            (["runtime"], ["formal:verify"], ["tools/formal/Proof.qnt"]),
-            (["runtime", "runtime"], ["runtime:verify", "runtime:verify"], []),
+            ([], ["//services/runtime:verify"], ["tools/formal/Proof.qnt"]),
+            (["//services/runtime"], ["formal:verify"], ["tools/formal/Proof.qnt"]),
+            (["//services/runtime", "//services/runtime"], ["//services/runtime:verify", "//services/runtime:verify"], []),
             (["made-up-owner"], ["formal:verify"], ["tools/formal/Proof.qnt"]),
         ):
             with self.subTest(owners=owners, requested=requested, changed=changed):
@@ -1482,69 +2493,50 @@ class ConvergencePlanTests(unittest.TestCase):
 
     def test_selected_queue_tasks_must_resolve_in_current_root_mise_source(self) -> None:
         """An allowlisted queue task name is not enough if its runner disappears."""
-        import unittest.mock
         import tomllib
         root = MODULE_PATH.parents[2]
         original = tomllib.loads((root / "mise.toml").read_text(encoding="utf-8"))
         declared = original["tasks"]
-        expected = {o.queue_task for o in MODULE.affected_owners.OWNERS}
+        expected = {
+            o.queue_task for o in MODULE.affected_owners.verification_projects()
+            if not o.queue_task.startswith("//")
+        }
         expected.add("formal:verify")
         self.assertTrue(expected.issubset(declared.keys()))
         for name in expected:
             with self.subTest(working=name):
                 self.assertTrue(declared[name].get("run") or declared[name].get("depends"))
 
-        runtime_source = "services/runtime/crates/ordivon-runtime-core/src/lib.rs"
+        root_source = "services/gateway/src/ordivon_gateway/mcp_server.py"
         formal_source = "tools/formal/RecursiveLegoRefinement.lean"
 
-        def declared_task_manifest(task_names: list[str]) -> str:
-            return "[tasks]\n" + "".join(
-                f'[tasks."{task_name}"]\\nrun = "echo native task"\\n'
-                for task_name in task_names
-            ).replace("\\n", "\n")
-
-        with tempfile.TemporaryDirectory() as directory:
-            mock_file = Path(directory) / "mise.toml"
-            for missing, changed in (
-                ("runtime:verify", [runtime_source]),
-                ("formal:verify", [formal_source]),
+        rows = MODULE._mise_tasks(root, "ls", "--all", "--hidden")
+        for missing, changed in (
+            ("gateway:verify", [root_source]),
+            ("formal:verify", [formal_source]),
+        ):
+            plan = MODULE.build_plan(changed_files=changed)
+            self.assertIn(missing, plan["queueVerifyTasks"])
+            selected = plan["verificationOwners"], plan["queueVerifyTasks"], changed
+            MODULE.validate_queue_task_selection(*selected)
+            # Preserve every other native runner and all committed declarations.
+            remaining = [row for row in rows if row["name"] not in (missing, "//:" + missing)]
+            self.assertEqual(len(remaining), len(rows) - 1)
+            with (
+                self.subTest(missing=missing),
+                mock.patch.object(MODULE, "_mise_tasks", return_value=remaining),
             ):
-                plan = MODULE.build_plan(changed_files=changed)
-                self.assertIn(missing, plan["queueVerifyTasks"])
-                with self.subTest(missing=missing):
-                    # Preserve every other CURRENT canonical consumer task,
-                    # so a failure must be caused by the missing root runner.
-                    still_available = [
-                        task for task in plan["queueVerifyTasks"] if task != missing
-                    ]
-                    mock_file.write_text(
-                        declared_task_manifest(still_available), encoding="utf-8"
-                    )
-                    with unittest.mock.patch.object(
-                        MODULE, "ROOT_TASKS_PATH", mock_file, create=True
-                    ):
-                        with self.assertRaisesRegex(ValueError, "root mise runner"):
-                            MODULE.validate_queue_task_selection(
-                                plan["verificationOwners"],
-                                plan["queueVerifyTasks"],
-                                changed,
-                            )
-            for changed in ([runtime_source], [formal_source]):
-                plan = MODULE.build_plan(changed_files=changed)
-                mock_file.write_text(
-                    declared_task_manifest(plan["queueVerifyTasks"]),
-                    encoding="utf-8",
-                )
-                with unittest.mock.patch.object(
-                    MODULE, "ROOT_TASKS_PATH", mock_file, create=True
-                ):
-                    MODULE.validate_queue_task_selection(
-                        plan["verificationOwners"], plan["queueVerifyTasks"], changed
-                    )
+                with self.assertRaisesRegex(ValueError, "root mise runner"):
+                    MODULE.validate_queue_task_selection(*selected)
+
+    def test_root_alias_does_not_replace_the_canonical_queue_task(self):
+        owner = "//apps/chaoxing-autosign"
+        MODULE.validate_queue_task_selection([owner], ["chaoxing-autosign:verify"])
+        with self.assertRaisesRegex(ValueError, "canonical owner tasks"):
+            MODULE.validate_queue_task_selection([owner], ["chaoxing:verify"])
 
     def test_selected_queue_task_matches_native_mise_admission(self) -> None:
         """A truthy TOML field is not an executable task contract in real mise."""
-        import unittest.mock
 
         changed = ["tools/formal/Proof.qnt"]
         cases = {
@@ -1566,7 +2558,7 @@ class ConvergencePlanTests(unittest.TestCase):
                         capture_output=True, text=True, timeout=20,
                     )
                     self.assertNotEqual(native.returncode, 0)
-                    with unittest.mock.patch.object(MODULE, "ROOT_TASKS_PATH", task_path):
+                    with _standalone_runner(task_path):
                         with self.assertRaisesRegex(
                             ValueError, "native mise task validation"
                         ):
@@ -1577,7 +2569,6 @@ class ConvergencePlanTests(unittest.TestCase):
     def test_selected_queue_native_empty_script_warning_is_not_runnable(self) -> None:
         """Mise exits zero for empty-script warnings: CI cannot treat that as a runner."""
         import json
-        import unittest.mock
 
         changed = ["tools/formal/Proof.qnt"]
         with tempfile.TemporaryDirectory(prefix="ordivon-mise-empty-script-") as temp:
@@ -1597,7 +2588,7 @@ class ConvergencePlanTests(unittest.TestCase):
                 and issue["category"] == "empty-script"
                 for issue in issues
             ))
-            with unittest.mock.patch.object(MODULE, "ROOT_TASKS_PATH", manifest):
+            with _standalone_runner(manifest):
                 with self.assertRaisesRegex(ValueError, "empty-script"):
                     MODULE.validate_queue_task_selection(
                         [], ["formal:verify"], changed
@@ -1611,7 +2602,6 @@ class ConvergencePlanTests(unittest.TestCase):
         also invalidate native queue admission; do not claim a closed graph.
         """
         import json
-        import unittest.mock
 
         selected = ["formal:verify"]
         changed = ["tools/formal/Proof.qnt"]
@@ -1642,13 +2632,12 @@ class ConvergencePlanTests(unittest.TestCase):
                         and issue.get("category") == "empty-script"
                         for issue in json.loads(result.stdout)["issues"]
                     ))
-                    with unittest.mock.patch.object(MODULE, "ROOT_TASKS_PATH", manifest):
+                    with _standalone_runner(manifest):
                         with self.assertRaisesRegex(ValueError, "empty-script"):
                             MODULE.validate_queue_task_selection([], selected, changed)
 
     def test_selected_queue_preserves_native_mise_task_object_forms(self) -> None:
         """Do not replace the real Mise type system with a string-only validator."""
-        import unittest.mock
 
         changed = ["tools/formal/Proof.qnt"]
         admitted = (
@@ -1666,7 +2655,7 @@ class ConvergencePlanTests(unittest.TestCase):
                         '[tasks."formal:verify"]\n' + task + '\n',
                         encoding="utf-8",
                     )
-                    with unittest.mock.patch.object(MODULE, "ROOT_TASKS_PATH", manifest):
+                    with _standalone_runner(manifest):
                         MODULE.validate_queue_task_selection(
                             [], ["formal:verify"], changed
                         )
@@ -1677,13 +2666,15 @@ class ConvergencePlanTests(unittest.TestCase):
         self.assertIn("ordivon-convergence-plan.json", workflow)
         self.assertIn('mise run "$task"', workflow)
 
+    @_reuse_fixed_native_mise_validation
     def test_real_github_queue_inline_validator_rejects_forged_formal_tasks(self) -> None:
         """Execute the exact inline Python consumer, not a duplicate example."""
+        from contextlib import chdir
         root = MODULE_PATH.parents[2]
         workflow = (root / ".github/workflows/ci.yml").read_text()
         marker = (
             '          python3 - "$owners_file" "$tasks_file" '
-            '"$RUNNER_TEMP/ordivon-convergence-plan.json" <<' + "'PY'"
+            '"$RUNNER_TEMP/ordivon-convergence-plan.json" "${base:-}" "${head:-}" <<' + "'PY'"
         )
         self.assertEqual(workflow.count(marker), 1)
         body = workflow.split(marker, 1)[1].split("          PY", 1)[0]
@@ -1694,19 +2685,19 @@ class ConvergencePlanTests(unittest.TestCase):
         )
         examples = (
             ([], ["formal:verify"], ["tools/formal/Proof.qnt"], True),
-            (["composition", "runtime"], ["composition:verify", "runtime:verify"],
+            (["//packages/composition", "//services/runtime"], ["//packages/composition:verify", "//services/runtime:verify"],
              ["services/runtime/crates/ordivon-runtime-core/src/lib.rs"], True),
             ([], [], ["services/runtime/crates/ordivon-runtime-core/src/lib.rs"], False),
-            (["runtime"], ["runtime:verify"],
+            (["//services/runtime"], ["//services/runtime:verify"],
              ["services/runtime/crates/ordivon-runtime-core/src/lib.rs"], False),
             ([], [], ["tools/repo/owners.toml"], False),
-            (["composition", "runtime"],
-             ["composition:verify", "runtime:verify", "formal:verify"],
+            (["//packages/composition", "//services/runtime"],
+             ["//packages/composition:verify", "//services/runtime:verify", "formal:verify"],
              ["services/runtime/crates/ordivon-runtime-core/src/lib.rs",
               "tools/formal/RecursiveLegoRefinement.lean"], True),
             ([], ["formal:verify"], ["docs/architecture/EXAMPLE.md"], False),
             ([], [], ["tools/formal/Proof.qnt"], False),
-            (["runtime"], ["runtime:verify", "unexpected-task"],
+            (["//services/runtime"], ["//services/runtime:verify", "unexpected-task"],
              ["tools/formal/Proof.qnt"], False),
         )
         # Validate the *actual* GitHub inline consumer as well as the Python
@@ -1717,7 +2708,8 @@ class ConvergencePlanTests(unittest.TestCase):
             cwd=root, text=True,
         ).splitlines()
         samples = {}
-        for owner in MODULE.affected_owners.OWNERS:
+        projects = MODULE.affected_owners.verification_projects()
+        for owner in projects:
             paths = [path for path in git_paths if path.startswith(owner.root)]
             self.assertTrue(paths)
             code_paths = [
@@ -1726,7 +2718,7 @@ class ConvergencePlanTests(unittest.TestCase):
                 and "/test" not in path
             ]
             samples[owner.name] = (code_paths or paths)[0]
-        owner_count = len(MODULE.affected_owners.OWNERS)
+        owner_count = len(projects)
         self.assertEqual(len(samples), owner_count)
         cohorts = [(name,) for name in samples] + list(combinations(samples, 2))
         self.assertEqual(len(cohorts), owner_count * (owner_count + 1) // 2)
@@ -1739,27 +2731,43 @@ class ConvergencePlanTests(unittest.TestCase):
                 ([], [], changed, False),
             )
         self.assertEqual(len(examples) - original_cases, 2 * len(cohorts))
+        compiled = compile(code, "<github-queue-inline>", "exec")
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             owners_path = folder / "owners.txt"
             tasks_path = folder / "tasks.txt"
             plan_path = folder / "plan.json"
-            for owners, tasks, changed, accepted in examples:
+            for index, (owners, tasks, changed, accepted) in enumerate(examples):
                 with self.subTest(owners=owners, tasks=tasks, changed=changed):
                     owners_path.write_text("\n".join(owners) + "\n")
                     tasks_path.write_text("\n".join(tasks) + "\n")
                     plan_path.write_text(__import__("json").dumps({
                         "changedPaths": changed,
                     }))
-                    result = subprocess.run(
-                        [sys.executable, "-c", code,
-                         str(owners_path), str(tasks_path), str(plan_path)],
-                        cwd=root, capture_output=True, text=True, timeout=20,
-                    )
-                    self.assertEqual(
-                        result.returncode == 0, accepted,
-                        result.stdout + result.stderr,
-                    )
+                    arguments = [str(owners_path), str(tasks_path), str(plan_path), "", ""]
+                    if index < original_cases:
+                        # Preserve the original fresh-process CLI integration cases.
+                        result = subprocess.run(
+                            [sys.executable, "-c", code, *arguments],
+                            cwd=root, capture_output=True, text=True, timeout=20,
+                        )
+                        self.assertEqual(
+                            result.returncode == 0, accepted,
+                            result.stdout + result.stderr,
+                        )
+                    else:
+                        # All finite cohorts still execute the exact compiled CI
+                        # source with fresh globals and newly written input files.
+                        # The fixed-manifest native validator is bracketed by
+                        # the existing before/after native validation witness.
+                        with chdir(root), mock.patch.object(
+                            sys, "argv", ["-c", *arguments]
+                        ), mock.patch.object(sys, "path", list(sys.path)):
+                            if accepted:
+                                exec(compiled, {"__name__": "__main__"})
+                            else:
+                                with self.assertRaisesRegex(SystemExit, "queue source impact"):
+                                    exec(compiled, {"__name__": "__main__"})
 
     def test_explicit_owner_universe_is_used_for_direct_selection(self) -> None:
         # Scoped owner sets must not leak global owner identities into plans.
@@ -1791,22 +2799,51 @@ class ConvergencePlanTests(unittest.TestCase):
             )
             self.assertEqual(cross_cutting["queueClass"], "CROSS_CUTTING")
             self.assertEqual(cross_cutting["verificationOwners"], ["scoped-runtime"])
+            scoped = MODULE.build_plan(changed_files=["mise.toml"], owners=(scoped_owner,),
+                                       dependency_path=path)
+            self.assertFalse(scoped["gatewayOwnerObservationFormal"])
+            self.assertEqual(scoped["verificationOwners"], ["scoped-runtime"])
 
     def test_pinned_upstream_formal_tool_is_not_a_runtime_business_owner_dependency(self) -> None:
         """A public mathematical tool may be shared without merging owner scopes."""
         graph = MODULE.load_dependency_graph()
-        self.assertNotIn("runtime", graph["composition"])
-        self.assertNotIn("composition", graph["runtime"])
-        self.assertNotIn("runtime", graph["harness"])
-        self.assertNotIn("harness", graph["runtime"])
+        self.assertNotIn("//services/runtime", graph["//packages/composition"])
+        self.assertNotIn("//packages/composition", graph["//services/runtime"])
+        self.assertNotIn("//services/runtime", graph["//services/harness"])
+        self.assertNotIn("//services/harness", graph["//services/runtime"])
         # The retired Next catalog-to-composition shim is gone. No
         # synthetic cross-owner edge should be inherited from that shim.
-        self.assertNotIn("authority-catalog", graph["composition"])
+        self.assertNotIn("//catalogs/authorities", graph["//packages/composition"])
         runtime = MODULE.build_plan(changed_files=["services/runtime/crates/ordivon-runtime-core/src/lib.rs"])
         # The direct test witness is selected without merging the operational
         # composition/harness/security/web owner component into Runtime.
-        self.assertEqual(runtime["verificationOwners"], ["composition", "runtime"])
-        self.assertEqual(runtime["taskLocalTestConsumers"], ["composition"])
+        self.assertEqual(runtime["verificationOwners"], ["//packages/composition", "//services/runtime"])
+        self.assertEqual(runtime["taskLocalTestConsumers"], ["//packages/composition"])
+
+    def test_pinned_tool_changes_select_only_their_real_queue_consumers(self) -> None:
+        # Directory and command evidence are independent of dependency graph construction.
+        repo = MODULE_PATH.parents[2]
+        inputs = ["services/runtime/scripts/tla-formal", "services/runtime/formal/toolchain.lock.json"]
+        self.assertIn('LOCK="$ROOT/formal/toolchain.lock.json"', (repo / inputs[0]).read_text())
+        consumers = set()
+        for directory, role in (("services/harness", "queue"), ("packages/composition", "verify")):
+            tasks = tomllib.loads((repo / directory / "mise.toml").read_text())["tasks"]
+            self.assertIn("mise run formal:verify", tasks[role]["run"])
+            self.assertIn('scripts/tla-formal" ensure', tasks["formal:verify"]["run"])
+            consumers.add("//" + directory)
+        for paths in ([inputs[0]], [inputs[1]], inputs, list(reversed(inputs))):
+            with self.subTest(paths=paths):
+                plan = MODULE.build_plan(changed_files=paths)
+                self.assertEqual(set(plan["taskLocalTestConsumers"]), consumers)
+                self.assertEqual(sorted(plan["queueVerifyTasks"]), [
+                    "//packages/composition:verify", "//services/harness:queue",
+                    "//services/runtime:verify", "gateway:verify",
+                ])
+                self.assertTrue(plan["gatewayOwnerObservationFormal"])
+        for path in inputs:
+            adjacent = MODULE.build_plan(changed_files=[path + ".bak"])
+            self.assertNotIn("//services/harness:queue", adjacent["queueVerifyTasks"])
+            self.assertFalse(adjacent["gatewayOwnerObservationFormal"])
 
     def test_formal_toolchain_exception_rejects_unapproved_consumer_paths(self) -> None:
         """The tool-only exemption is an exact named file, not owner authority."""
@@ -1851,7 +2888,7 @@ class ConvergencePlanTests(unittest.TestCase):
 kind = "ordivon.repo-owner-dependency-contracts"
 truth_role = "repository-boundary-policy-not-domain-authority"
 [[seams]]
-from_owner = "runtime"
+from_owner = "//services/runtime"
 to_owner = "missing"
 """
         with tempfile.TemporaryDirectory() as directory:
@@ -1881,7 +2918,7 @@ class OwnerVerificationExecutionTests(unittest.TestCase):
             root = Path(tmp)
             # The matrix shard receives canonical Owner task IDs as JSON.
             tasks_array = tasks.splitlines()
-            if tasks_array != ["artifact:queue", "data:verify"]:
+            if tasks_array != ["//capabilities/artifact:queue", "//packages/data:verify"]:
                 raise ValueError("unexpected Owner verification fixture")
             fake = root / "mise"
             fake.write_text(
@@ -1889,7 +2926,7 @@ class OwnerVerificationExecutionTests(unittest.TestCase):
                 'if [ "$1" = "--cd" ] && [ "$3" = "config" ]; then echo "[]"; exit 0; fi\n'
                 'printf "%s\\n" "$2" >> "$RUNNER_TEMP/called"\n'
                 'cat >/dev/null\n'
-                'if [ "$2" = "data:verify" ]; then exit 29; fi\n',
+                'if [ "$2" = "//packages/data:verify" ]; then exit 29; fi\n',
                 encoding="utf-8",
             )
             fake.chmod(0o755)
@@ -1914,14 +2951,140 @@ class OwnerVerificationExecutionTests(unittest.TestCase):
             return proc, called
 
     def test_earlier_owner_consuming_stdin_cannot_skip_failing_next_owner(self) -> None:
-        proc, called = self.verify_tasks("artifact:queue\ndata:verify\n")
+        proc, called = self.verify_tasks("//capabilities/artifact:queue\n//packages/data:verify\n")
         self.assertEqual(proc.returncode, 29, proc.stdout + proc.stderr)
-        self.assertEqual(called, ["artifact:queue", "data:verify"])
+        self.assertEqual(called, ["//capabilities/artifact:queue", "//packages/data:verify"])
 
     def test_final_task_without_newline_must_not_be_skipped(self) -> None:
-        proc, called = self.verify_tasks("artifact:queue\ndata:verify")
+        proc, called = self.verify_tasks("//capabilities/artifact:queue\n//packages/data:verify")
         self.assertEqual(proc.returncode, 29, proc.stdout + proc.stderr)
-        self.assertEqual(called, ["artifact:queue", "data:verify"])
+        self.assertEqual(called, ["//capabilities/artifact:queue", "//packages/data:verify"])
+
+class PullRequestExecutionRangeTests(unittest.TestCase):
+    def test_native_merge_cut_and_conservative_scope(self):
+        import ci_pr_execution_range as ranges
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(repo), *args], text=True,
+                    stderr=subprocess.PIPE, timeout=15,
+                ).strip()
+            git("init", "-q")
+            git("config", "user.name", "fixture")
+            git("config", "user.email", "fixture@local.invalid")
+            def commit(name, value):
+                (repo / name).write_text(value)
+                git("add", ".")
+                git("commit", "-qm", name)
+                return git("rev-parse", "HEAD")
+            base = commit("base.txt", "base")
+            git("switch", "-qc", "pr")
+            head = commit("feature.txt", "feature")
+            git("switch", "--detach", "-q", base)
+            parent = commit("advanced.txt", "main advanced")
+            git("merge", "--no-ff", "--no-edit", head)
+            cut = git("rev-parse", "HEAD")
+            self.assertEqual(ranges.resolve(repo, base, head, cut), (parent, cut))
+            # The original Base can be stale but cannot be divergent.
+            for b, h, c in ((head, head, cut), (base, parent, cut),
+                            (base, head, head), (base, head, "HEAD"),
+                            ("0" * 40, head, cut)):
+                with self.subTest(b=b, h=h, c=c), self.assertRaises(ValueError):
+                    ranges.resolve(repo, b, h, c)
+            # A merge resolution can change an additional path, invisible
+            # in original PR diff. Both orders of parent must be conserved.
+            (repo / "merge-only.txt").write_text("resolution")
+            git("add", ".")
+            git("commit", "--amend", "--no-edit", "-q")
+            extra = git("rev-parse", "HEAD")
+            self.assertIsNone(ranges.resolve(repo, base, head, extra))
+            # A different real merge cut, with valid parent identities,
+            # must not be accepted as the current execution checkout.
+            with self.assertRaisesRegex(ValueError, "checkout mismatch"):
+                ranges.resolve(repo, base, head, cut)
+            # Original PR change already present on new base: do not
+            # silently shrink prior obligation even if merge is a no-op.
+            git("switch", "--detach", "-q", base)
+            commit("feature.txt", "feature")
+            # Distinguish coincident same-second commit identities.
+            git("commit", "--amend", "-qm", "independent main copy")
+            git("merge", "--no-ff", "--no-edit", head)
+            self.assertIsNone(ranges.resolve(repo, base, head, git("rev-parse", "HEAD")))
+            # Raw immutable parents remain authoritative despite replace refs.
+            git("switch", "--detach", "-q", cut)
+            git("replace", cut, extra)
+            try:
+                self.assertEqual(ranges.resolve(repo, base, head, cut), (parent, cut))
+            finally:
+                git("replace", "-d", cut)
+
+
+    def test_actual_workflow_uses_execution_cut_or_all_obligations(self):
+        source = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory(prefix="ordivon-pr-execution-") as td:
+            root = Path(td)
+            repo = root / "repo"
+            subprocess.run(
+                ["git", "clone", "-q", "--shared", str(source), str(repo)],
+                check=True, timeout=35, capture_output=True,
+            )
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(repo), *args], text=True,
+                    stderr=subprocess.PIPE, timeout=15,
+                ).strip()
+            git("config", "user.name", "CI fixture")
+            git("config", "user.email", "fixture@local.invalid")
+            base = git("rev-parse", "HEAD")
+            git("switch", "-qc", "fixture-pr")
+            (repo / "domains/game/r5-ci-fixture.txt").write_text("feature")
+            git("add", ".")
+            git("commit", "-qm", "feature")
+            head = git("rev-parse", "HEAD")
+            git("switch", "--detach", "-q", base)
+            (repo / "r5-ci-fixture.txt").write_text("advanced base")
+            git("add", ".")
+            git("commit", "-qm", "base advance")
+            parent = git("rev-parse", "HEAD")
+            git("merge", "--no-ff", "--no-edit", head)
+            cut = git("rev-parse", "HEAD")
+            env = dict(os.environ, EVENT_NAME="pull_request", PR_BASE=base, PR_HEAD=head,
+                       MISE_TRUSTED_CONFIG_PATHS=str(repo),
+                       RUNNER_TEMP=str(root), GITHUB_OUTPUT=str(root / "output"),
+                       GITHUB_STEP_SUMMARY=str(root / "summary"))
+            def invoke(c):
+                (root / "output").write_text("")
+                result = subprocess.run(
+                    ["bash", "-c", OwnerSelectorFailClosedRegression.selection_shell()],
+                    cwd=repo, env=dict(env, EVENT_HEAD=c, GITHUB_SHA=c),
+                    capture_output=True, text=True, timeout=30,
+                )
+                return result, (root / "output").read_text()
+            result, outputs = invoke(cut)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            plan = json.loads((root / "ordivon-convergence-plan.json").read_text())
+            self.assertEqual(plan["baseRevision"], parent)
+            self.assertEqual(plan["headRevision"], cut)
+            self.assertEqual(plan["queueVerifyTasks"], ["//domains/game:verify", "//platform/workstation:ci"])
+            # Deliberately leave the prior plan in place; fallback must
+            # clear it rather than silently reuse a stale exact-range plan.
+            (repo / "services/runtime/r5-ci-fixture.txt").write_text("merge-only")
+            git("add", ".")
+            git("commit", "--amend", "--no-edit", "-q")
+            extra = git("rev-parse", "HEAD")
+            result, outputs = invoke(extra)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((root / "ordivon-convergence-plan.json").exists())
+            self.assertIn("formal=true", outputs)
+            tasks = (root / "ordivon-affected-tasks.txt").read_text().splitlines()
+            projects = MODULE.affected_owners.verification_projects(repo, extra)
+            self.assertCountEqual(tasks, [project.queue_task for project in projects])
+            result, outputs = invoke(cut)
+            self.assertEqual(result.returncode, 43, result.stderr)
+            self.assertEqual(outputs, "")
+
 
 class OwnerSelectorFailClosedRegression(unittest.TestCase):
     """Run the actual protected GitHub Actions shell, not a Python stand-in."""
@@ -1951,6 +3114,7 @@ class OwnerSelectorFailClosedRegression(unittest.TestCase):
                 "EVENT_NAME": event,
                 "PR_BASE": "a" * 40,
                 "PR_HEAD": "b" * 40,
+                "EVENT_HEAD": "c" * 40,
                 "RUNNER_TEMP": str(folder),
                 "GITHUB_OUTPUT": str(folder / "output"),
                 "GITHUB_STEP_SUMMARY": str(folder / "summary"),
@@ -1964,10 +3128,31 @@ class OwnerSelectorFailClosedRegression(unittest.TestCase):
                 timeout=12,
             )
 
+    def test_plan_admission_requires_event_range(self):
+        shell = self.selection_shell()
+        admission = shell[shell.index("mapfile -t owners"):shell.index("# The native convergence plan")]
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / "ordivon-convergence-plan.json"
+            plan.write_text(json.dumps({"changedPaths": ["tools/formal/Proof.qnt"]}))
+            owners, tasks = Path(tmp) / "owners", Path(tmp) / "tasks"
+            owners.write_text("")
+            tasks.write_text("formal:verify\n")
+            result = subprocess.run(
+                ["bash", "-ec", "unset base head\n" + admission],
+                cwd=MODULE_PATH.parents[2], capture_output=True, text=True, timeout=20,
+                env=dict(os.environ, RUNNER_TEMP=tmp, owners_file=str(owners), tasks_file=str(tasks)),
+            )
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertIn("missing selection base", result.stderr)
+
     def test_failing_owner_selector_never_becomes_empty_green_scope(self):
         stub = (
+            'if [ "$1" = "tools/repo/ci_pr_execution_range.py" ]; then\n'
+            '  printf "%s %s\\n" "$PR_BASE" "$EVENT_HEAD"\n'
+            '  exit 0\n'
+            'fi\n'
             'if [ "$1" = "tools/repo/convergence_plan.py" ]; then\n'
-            '  echo \'{"verificationOwners":["runtime"],"queueVerifyTasks":["runtime:verify"]}\'\n'
+            '  echo \'{"verificationOwners":["//services/runtime"],"queueVerifyTasks":["//services/runtime:verify"]}\'\n'
             '  exit 0\n'
             'fi\n'
             'exit 29\n'
@@ -1979,8 +3164,12 @@ class OwnerSelectorFailClosedRegression(unittest.TestCase):
 
     def test_selected_owner_without_executable_queue_task_is_rejected(self):
         stub = (
+            'if [ "$1" = "tools/repo/ci_pr_execution_range.py" ]; then\n'
+            '  printf "%s %s\\n" "$PR_BASE" "$EVENT_HEAD"\n'
+            '  exit 0\n'
+            'fi\n'
             'if [ "$1" = "tools/repo/convergence_plan.py" ]; then\n'
-            '  echo \'{"verificationOwners":["runtime"],"queueVerifyTasks":[]}\'\n'
+            '  echo \'{"verificationOwners":["//services/runtime"],"queueVerifyTasks":[],"changedPaths":[]}\'\n'
             '  exit 0\n'
             'fi\n'
             'exec /usr/bin/python3 "$@"\n'
@@ -1993,38 +3182,196 @@ class OwnerSelectorFailClosedRegression(unittest.TestCase):
 class DataProducerToConsumerImpactTests(unittest.TestCase):
     """Protect the actual GitHub owner queue from missed Data consumers."""
 
+    def test_data_native_external_discovery_and_scoped_inputs(self):
+        pilot = "studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/"
+        lifecycle = "studies/data-lifecycle/tests/"
+        tracked = subprocess.check_output(
+            ["git", "-C", str(MODULE_PATH.parents[2]), "ls-files", "--",
+             ":(glob)" + pilot + "test_*.py", ":(glob)" + lifecycle + "test_*.py"],
+            text=True,
+        ).splitlines()
+        for directory in (pilot, lifecycle):
+            self.assertTrue(any(path.startswith(directory) for path in tracked))
+        for path in (
+            *tracked, pilot + "test_removed.py", lifecycle + "test_removed.py",
+            pilot + "pilot.py", pilot + "deliver_research.py", pilot + "task_outcome_pilot.py",
+            pilot + "task-outcomes-20261109.json",
+            "studies/experimental-episodes/evidence/analysis/experimental-system-analysis-r1.json",
+            "services/harness/evals/harness-repository-repair-001/verifier/test_outcome.py",
+            "services/harness/fixtures/harness-replacement-repository-repair-v1/SPEC.md",
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertEqual(plan["queueVerifyTasks"].count("//packages/data:verify"), 1)
+                if path.startswith((pilot, lifecycle)):
+                    self.assertEqual(plan["queueVerifyTasks"], ["//packages/data:verify"])
+        for path in (
+            pilot + "README.md", pilot + "result-20261108.json", pilot + "delivery-20261109.json",
+            pilot + "test_unused.py.bak", pilot + "unused.py", lifecycle + "unused.py",
+            "services/harness/evals/harness-repository-repair-001/known-invalid/floor-only.py",
+        ):
+            with self.subTest(path=path):
+                self.assertNotIn("//packages/data:verify", MODULE.build_plan(changed_files=[path])["queueVerifyTasks"])
+
+    def test_native_readbacks_include_dot_manifest_and_allow_file_only_projects(self):
+        from exhaustive_coverage import tree
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder).resolve()
+            (repo / "mise.toml").write_text(
+                'monorepo_root = true\n[monorepo]\nconfig_roots = ["packages/*"]\n'
+            )
+            dot = repo / "packages/test/.mise.toml"
+            dot.parent.mkdir(parents=True)
+            dot.write_text('[tasks.verify]\nrun = "exit 1"\n[tasks.readback]\nrun = "exit 1"\n')
+            script = repo / "packages/bare/mise-tasks/verify"
+            script.parent.mkdir(parents=True)
+            script.write_text("#!/bin/sh\nexit 1\n")
+            script.chmod(0o755)
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+            git("init", "-q")
+            git("add", ".")
+            git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
+            cut = git("rev-parse", "HEAD")
+            indexed = {row["path"]: row for row in tree(repo, cut)}
+            projects = MODULE.affected_owners.verification_projects(repo, cut, owners=())
+            selected = ["//packages/test", "//packages/bare"]
+            self.assertCountEqual(selected, [p.name for p in projects])
+            result = MODULE._native_readbacks(repo, indexed, selected, projects)
+            self.assertEqual(result[selected[0]][0]["standing"], "ARGUMENTS_REQUIRED")
+            self.assertEqual(result[selected[1]], [])
+            dot.write_text("")
+            with self.assertRaisesRegex(ValueError, "differs from Git source"):
+                MODULE._native_readbacks(repo, indexed, selected, projects)
+
+    def test_readbacks_batch_exact_git_blobs_and_keep_declarations_distinct_from_live_tasks(self):
+        from exhaustive_coverage import tree
+        repo = MODULE_PATH.parents[2]
+        cut = MODULE._git("rev-parse", "HEAD")
+        indexed = {row["path"]: row for row in tree(repo, cut)}
+        projects = MODULE.affected_owners.verification_projects(repo, cut)
+        selected = [o.name for o in projects]
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as native:
+            result = MODULE._native_readbacks(repo, indexed, selected, projects)
+        commands = [call.args[0] for call in native.call_args_list]
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(commands[0][-2:], ["cat-file", "--batch"])
+        self.assertEqual(result["//packages/data"][0]["operation"], "digest-source-refinement")
+        path = "packages/data/mise.toml"
+        # A non-blob masquerading as an existing regular path must not parse.
+        for identity in ("100644:blob:" + cut, "120000:blob:" + cut):
+            with self.subTest(identity=identity), self.assertRaises(ValueError):
+                MODULE._native_readbacks(repo, {path: {"sourceIdentity": identity}}, ["//packages/data"], projects)
+
+    def test_post_observation_rechecks_selected_manifest(self):
+        manifest = MODULE_PATH.parents[2] / "packages/data/mise.toml"
+        plan = MODULE.build_plan(changed_files=["packages/data/mise.toml"])
+        cut = MODULE._git("rev-parse", "HEAD")
+        read = MODULE._native_readbacks
+        original = manifest.read_bytes()
+
+        def drift(*args):
+            result = read(*args)
+            manifest.write_bytes(original + b"\n# changed after discovery\n")
+            return result
+
+        try:
+            with mock.patch.object(MODULE, "_native_readbacks", side_effect=drift):
+                with self.assertRaisesRegex(ValueError, "differs from exact Git SourceCut"):
+                    MODULE.explain_source_impacts(plan, source_cut=cut)
+        finally:
+            manifest.write_bytes(original)
+
+    def test_native_package_entry_and_nested_test_changes_affect_pilot_discovery(self):
+        pilot = "studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/"
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td) / "data_pilot_test_fixtures" / "cases"
+            folder.mkdir(parents=True)
+            (folder.parent / "__init__.py").touch()
+            test = folder / "test_nested.py"
+            test.write_text("import unittest\\nclass T(unittest.TestCase):\\n def test_one(self): pass\\n")
+            package = folder / "__init__.py"
+
+            def count():
+                return unittest.TestLoader().discover(td, pattern="test_*.py").countTestCases()
+
+            def check(file, expected):
+                path = pilot + file.relative_to(td).as_posix()
+                self.assertEqual(count(), expected)
+                self.assertEqual(MODULE.build_plan(changed_files=[path])["queueVerifyTasks"], ["//packages/data:verify"])
+
+            with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", sys.path.copy()):
+                self.assertEqual(count(), 0)
+                package.touch()
+                check(package, 1)
+                package.unlink()
+                check(package, 0)
+                package.touch()
+                test.unlink()
+                check(test, 0)
+            for path in ("examples/cases/helper.py", "examples/test_pkg/notes.txt"):
+                self.assertEqual(MODULE.build_plan(changed_files=[pilot + path])["queueVerifyTasks"], [])
+
+    def test_projection_discovers_only_selected_native_readback_tasks_without_running_them(self):
+        plan = MODULE.build_plan(changed_files=[
+            "packages/data/mise.toml", "services/runtime/mise.toml", "services/gateway/mise.toml",
+        ])
+        cut = MODULE._git("rev-parse", "HEAD")
+        evidence = MODULE.explain_source_impacts(plan, source_cut=cut)
+        self.assertEqual(evidence["queueVerifyTasks"], plan["queueVerifyTasks"])
+        routes = evidence["nativeReadbacks"]
+        self.assertEqual(set(routes), set(plan["verificationOwners"]))
+        self.assertNotIn("//platform/workstation", routes)
+        self.assertEqual(routes["//services/gateway"], [])
+        data, = routes["//packages/data"]
+        self.assertEqual(data["operation"], "digest-source-refinement")
+        self.assertEqual(data["argv"], ["mise", "--cd", "packages/data", "run", "verify:digest"])
+        native = json.loads(subprocess.check_output(
+            ["mise", "--cd", str(MODULE_PATH.parents[2]), "tasks", "--all", "--json"], text=True,
+        ))
+        task, = [row for row in native if row["name"] == "//packages/data:verify:digest"]
+        self.assertIn("readback-no-args:" + data["operation"], task["aliases"])
+        runtime, = routes["//services/runtime"]
+        self.assertNotIn("argv", runtime)
+        self.assertEqual(runtime["argvPrefix"], ["mise", "--cd", "services/runtime", "run", "readback", "--"])
+        self.assertEqual(runtime["helpArgv"], [*runtime["argvPrefix"], "--help"])
+        self.assertIs(evidence["proofReuseAdmissible"], False)
+        self.assertEqual(evidence["verificationStanding"], "REQUIRED_NOT_EXECUTED_BY_PROJECTION")
+
     def test_capital_odps_change_requires_data_consumer_without_reverse_edge(self) -> None:
         upstream = MODULE.build_plan(
-            changed_files=["domains/capital/data-products/crypto-public-shadow-r2/odps.json"]
+            changed_files=["domains/finance/data-products/crypto-public-shadow-r2/odps.json"]
         )
-        self.assertEqual(upstream["directOwners"], ["capital"])
-        self.assertEqual(upstream["verificationOwners"], ["capital", "data"])
-        self.assertEqual(upstream["taskLocalTestConsumers"], ["data"])
-        self.assertIn("data:verify", upstream["queueVerifyTasks"])
+        self.assertEqual(upstream["directOwners"], ["//domains/finance"])
+        self.assertEqual(upstream["verificationOwners"], ["//domains/finance", "//packages/data"])
+        self.assertEqual(upstream["taskLocalTestConsumers"], ["//packages/data"])
+        self.assertIn("//packages/data:verify", upstream["queueVerifyTasks"])
 
         downstream = MODULE.build_plan(
             changed_files=["packages/data/src/ordivon_data/odps_projection.py"]
         )
-        self.assertEqual(downstream["verificationOwners"], ["data"])
-        self.assertNotIn("capital", downstream["taskLocalTestConsumers"])
+        self.assertEqual(downstream["verificationOwners"], ["//packages/data"])
+        self.assertNotIn("//domains/finance", downstream["taskLocalTestConsumers"])
 
     def test_finance_composition_consumer_is_selected_only_for_its_actual_inputs(self) -> None:
         for source in (
-            "domains/capital/scripts/strategic_contribution_brief.py",
-            "domains/capital/src/ordivon_capital/portfolio/strategic_contribution.py",
-            "domains/capital/examples/strategic_contribution_r1.json",
-            "domains/capital/scripts/finance_lego.py",
-            "domains/capital/src/ordivon_capital/research/experiment_protocol.py",
+            "domains/finance/scripts/strategic_contribution_brief.py",
+            "domains/finance/src/ordivon_capital/portfolio/strategic_contribution.py",
+            "domains/finance/examples/strategic_contribution_r1.json",
+            "domains/finance/scripts/finance_lego.py",
+            "domains/finance/src/ordivon_capital/research/experiment_protocol.py",
         ):
             plan = MODULE.build_plan(changed_files=[source])
-            self.assertIn("composition", plan["taskLocalTestConsumers"])
-            self.assertIn("composition:verify", plan["queueVerifyTasks"])
+            self.assertIn("//packages/composition", plan["taskLocalTestConsumers"])
+            self.assertIn("//packages/composition:verify", plan["queueVerifyTasks"])
 
         unrelated = MODULE.build_plan(
-            changed_files=["domains/capital/data-products/crypto-public-shadow-r2/odps.json"]
+            changed_files=["domains/finance/data-products/crypto-public-shadow-r2/odps.json"]
         )
-        self.assertEqual(unrelated["taskLocalTestConsumers"], ["data"])
-        self.assertNotIn("composition", unrelated["verificationOwners"])
+        self.assertEqual(unrelated["taskLocalTestConsumers"], ["//packages/data"])
+        self.assertNotIn("//packages/composition", unrelated["verificationOwners"])
 
     def test_test_only_consumer_source_must_be_actual_exact_registered_file(self) -> None:
         policy = MODULE.DEPENDENCY_PATH.read_text(encoding="utf-8")

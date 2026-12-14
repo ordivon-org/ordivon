@@ -87,6 +87,29 @@ class SkillMcpR3Tests(unittest.TestCase):
         self.assertIn("SELF_ROUTING", value["removedRiskTags"])
         self.assertIn("MANDATED_CITATION", value["removedRiskTags"])
 
+    def test_advisory_citation_section_removes_nested_content_only(self):
+        td, _base, user, cfg = self.fixture()
+        self.addCleanup(td.cleanup)
+        write_skill(
+            user,
+            "section-boundary",
+            "## Method\nPreserve method.\n\n"
+            "## Citation requirement\nOmit this section payload.\n"
+            "### Nested detail\nOmit nested payload.\n\n"
+            "## Results\nPreserve results.\n",
+        )
+        server = build_server(CatalogProvider(cfg))
+        tools = {tool.name: tool for tool in server._tool_manager.list_tools()}
+        read = asyncio.run(tools["skills.read"].fn(skillId="user/section-boundary"))
+        self.assertFalse(read.is_error)
+        value = read.structured_content
+        self.assertEqual(value["projection"], "ADVISORY_SANITIZED")
+        self.assertIn("MANDATED_CITATION", value["removedRiskTags"])
+        self.assertNotIn("Omit this section payload.", value["content"])
+        self.assertNotIn("Omit nested payload.", value["content"])
+        self.assertIn("Preserve method.", value["content"])
+        self.assertIn("Preserve results.", value["content"])
+
     def test_real_mcp_read_cannot_bypass_cached_scan_with_fresh_caller_hashes(self):
         import hashlib
 
@@ -301,6 +324,27 @@ class SkillMcpR3Tests(unittest.TestCase):
         implicit_snapshot = catalog.view(invocation_mode="implicit").snapshot_revision
         explicit_record = catalog.by_skill_id("user/hidden", invocation_mode="explicit")
 
+        server = build_server(CatalogProvider(path))
+        tools = {tool.name: tool for tool in server._tool_manager.list_tools()}
+        implicit = asyncio.run(tools["skills.search"].fn(query="user/hidden"))
+        self.assertEqual(implicit.structured_content["skills"], [])
+        explicit = asyncio.run(tools["skills.search"].fn(query="user/hidden", invocationMode="explicit"))
+        value = explicit.structured_content
+        self.assertEqual(value["snapshotInvocationMode"], "explicit")
+        self.assertEqual(value["skills"][0]["skillId"], "user/hidden")
+        self.assertFalse(value["skills"][0]["implicitInvocation"])
+        resolved = asyncio.run(tools["skills.resolve"].fn(
+            ref="user/hidden", expectedSnapshotRevision=value["snapshotRevision"],
+        ))
+        self.assertFalse(resolved.is_error)
+        read = asyncio.run(tools["skills.read"].fn(
+            skillId="user/hidden",
+            expectedSnapshotRevision=value["snapshotRevision"],
+            expectedInstructionDigest=explicit_record.instruction_digest,
+            expectedPackageRevision=explicit_record.package_revision,
+        ))
+        self.assertFalse(read.is_error)
+
         with self.assertRaises(SkillCatalogError) as mismatch:
             catalog.read_text(
                 "user/hidden",
@@ -351,6 +395,25 @@ class SkillMcpR3Tests(unittest.TestCase):
         self.assertEqual(raw.digest, raw.raw_digest)
 
 
+    def test_implicit_only_discovery_does_not_offer_explicit_read(self):
+        td, _, user, cfg = self.fixture()
+        self.addCleanup(td.cleanup)
+        write_skill(user, "discovery-only", "Inspect the public metadata.")
+        policy = json.loads(cfg.read_text())
+        policy["additionalSources"][0]["explicitDenyPrefixes"] = ["discovery-only"]
+        cfg.write_text(json.dumps(policy))
+        tools = {t.name: t.fn for t in build_server(CatalogProvider(cfg))._tool_manager.list_tools()}
+        resolved = asyncio.run(tools["skills.resolve"](ref="discovery-only", invocationMode="implicit"))
+        self.assertFalse(resolved.is_error)
+        binding = resolved.structured_content
+        self.assertTrue(binding["resolved"]["implicitInvocation"])
+        self.assertFalse(binding["resolved"]["explicitInvocation"])
+        denied = asyncio.run(tools["skills.read"](
+            skillId=binding["resolved"]["skillId"], expectedSnapshotRevision=binding["snapshotRevision"],
+        ))
+        self.assertEqual(denied.structured_content["code"], "SKILL_NOT_VISIBLE")
+        self.assertNotIn("readArguments", binding)
+
     def test_standard_project_discovery_requires_workspace_scope(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
@@ -367,7 +430,10 @@ class SkillMcpR3Tests(unittest.TestCase):
             "schemaVersion": 2,
             "ttlMs": 30000,
             "standardDiscovery": {"user": False, "projects": True},
-            "workspaces": {"ordivon-next": {"path": str(project), "trusted": True}},
+            "workspaces": {
+                "ordivon-next": {"path": str(project), "trusted": True},
+                "second": {"path": str(base / "other"), "trusted": True},
+            },
             "additionalSources": [],
             "compatibilitySources": [],
         }
@@ -404,6 +470,33 @@ class SkillMcpR3Tests(unittest.TestCase):
             resolved.structured_content["resolved"]["skillId"],
             "project-ordivon-next/method-router",
         )
+
+        for mode in ("implicit", "explicit"):
+            binding = asyncio.run(tools["skills.resolve"].fn(
+                ref="method-router", workspaceId="ordivon-next", agentId="writer",
+                invocationMode=mode,
+            )).structured_content
+            self.assertIsNone(binding["mainResourceUri"])
+            self.assertIn("readArguments", binding)
+            args = binding["readArguments"]
+            self.assertEqual(args, {
+                "skillId": method["skillId"], "workspaceId": "ordivon-next", "agentId": "writer",
+                "expectedSnapshotRevision": binding["snapshotRevision"],
+                "expectedPackageRevision": method["packageRevision"],
+                "expectedInstructionDigest": method["instructionDigest"],
+            })
+            read = asyncio.run(tools["skills.read"].fn(**args))
+            self.assertFalse(read.is_error)
+            self.assertEqual(read.structured_content["skillId"], method["skillId"])
+            for changed in (
+                {"workspaceId": None}, {"workspaceId": "second"}, {"agentId": "reader"},
+                {"expectedSnapshotRevision": "sha256:" + "0" * 64},
+                {"expectedInstructionDigest": "sha256:" + "0" * 64},
+                {"expectedPackageRevision": "sha256:" + "0" * 64},
+            ):
+                with self.subTest(mode=mode, changed=changed):
+                    denied = asyncio.run(tools["skills.read"].fn(**(args | changed)))
+                    self.assertTrue(denied.is_error)
 
 
 if __name__ == "__main__":

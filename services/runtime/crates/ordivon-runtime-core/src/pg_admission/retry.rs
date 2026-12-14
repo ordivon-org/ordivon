@@ -24,58 +24,49 @@ pub(crate) fn retry_aborted_transaction<T, E>(
 #[cfg(test)]
 mod serializable_retry_tests {
     use super::*;
+    use proptest::prelude::*;
+
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum Fault {
         Aborted,
         UnknownCommit,
         Other,
     }
-    #[test]
-    fn retries_complete_aborts_but_not_unknown_commit_or_other_errors() {
-        let mut attempts = 0;
-        let mut delays = Vec::new();
-        let outcome = retry_aborted_transaction(
-            || {
-                attempts += 1;
-                if attempts < 3 {
-                    Err(Fault::Aborted)
-                } else {
-                    Ok(attempts)
-                }
-            },
-            |e| *e == Fault::Aborted,
-            |d| delays.push(d.as_millis() as u64),
-        );
-        assert_eq!(outcome, Ok(3));
-        assert_eq!(delays, [4, 8]);
-        for e in [Fault::UnknownCommit, Fault::Other] {
-            let mut count = 0;
-            let r: Result<(), Fault> = retry_aborted_transaction(
+
+    proptest! {
+        #[test]
+        fn recovery_model_retries_only_whole_aborted_transactions(
+            aborts in 0usize..=10, acknowledged in any::<bool>(), applied in any::<bool>(),
+        ) {
+            // 0..aborts previously aborted transactions have no durable effects.
+            // After that prefix the server either acknowledged the effect, lost
+            // its acknowledgement (with or without a commit), or rejected it.
+            let terminal = match (acknowledged, applied) {
+                (true, true) => Ok(()),
+                (true, false) => Err(Fault::Other),
+                (false, _) => Err(Fault::UnknownCommit),
+            };
+            let mut calls = 0;
+            let mut effects = 0;
+            let mut waits = Vec::new();
+            let result = retry_aborted_transaction(
                 || {
-                    count += 1;
-                    Err(e)
+                    calls += 1;
+                    if calls <= aborts {
+                        return Err(Fault::Aborted);
+                    }
+                    effects += usize::from(applied);
+                    terminal
                 },
-                |e| *e == Fault::Aborted,
-                |_| panic!("must never retry unknown or unrelated errors"),
+                |err| *err == Fault::Aborted,
+                |d| waits.push(d.as_millis()),
             );
-            assert_eq!(r, Err(e));
-            assert_eq!(count, 1);
+            let schedule = [4, 8, 16, 32, 64, 64, 64];
+            let budget = schedule.len() + 1;
+            prop_assert_eq!(result, if aborts < budget { terminal } else { Err(Fault::Aborted) });
+            prop_assert_eq!(calls, budget.min(aborts + 1));
+            prop_assert_eq!(effects, usize::from(applied && aborts < budget));
+            prop_assert_eq!(waits.as_slice(), &schedule[..schedule.len().min(aborts)]);
         }
-    }
-    #[test]
-    fn bounded_exhaustion_preserves_serialization_error() {
-        let mut count = 0;
-        let mut delays = Vec::new();
-        let r: Result<(), Fault> = retry_aborted_transaction(
-            || {
-                count += 1;
-                Err(Fault::Aborted)
-            },
-            |e| *e == Fault::Aborted,
-            |d| delays.push(d.as_millis() as u64),
-        );
-        assert_eq!(r, Err(Fault::Aborted));
-        assert_eq!(count, 8);
-        assert_eq!(delays, [4, 8, 16, 32, 64, 64, 64]);
     }
 }

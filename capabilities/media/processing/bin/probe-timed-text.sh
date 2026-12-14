@@ -6,33 +6,11 @@ if [[ $# -ne 3 ]]; then
   exit 64
 fi
 
-input=$(realpath "$1")
-profile=$(realpath "$2")
-out=$3
-
-# Reserve exactly one execution destination without overwriting prior evidence.
-mkdir -p -- "$(dirname -- "$out")"
-if ! mkdir -- "$out"; then
-  echo "evidence directory must be new: $out" >&2
-  exit 3
-fi
-out=$(realpath -- "$out")
 root=$(cd "$(dirname "$0")/../.." && pwd)
-ttconv="$root/processing/bin/ttconv-pinned.sh"
-
-[[ -f "$input" ]] || { echo "timed text not found: $input" >&2; exit 66; }
-[[ -f "$profile" ]] || { echo "profile not found: $profile" >&2; exit 66; }
-command -v ffprobe >/dev/null
-command -v jq >/dev/null
-command -v sha256sum >/dev/null
-command -v python3 >/dev/null
-
-# Retain the single admitted profile byte stream. Native validation,
-# execution policy and receipt digest all consume this attempt-owned copy.
-profile_source=$profile
-profile="$out/profile.json"
-python3 -I "$root/src/ordivon_studio/strict_json.py" "$profile_source" "$profile"
-
+# shellcheck source=processing/bin/native-input.sh
+source "$root/processing/bin/native-input.sh"
+prepare_probe_input "$root" "timed text" "$@"
+ttconv=(/usr/bin/mise -C "$root" run --quiet timed-text:convert --)
 
 # jq's alternative operator treats false as absent. Validate explicit
 # optional boolean controls before invoking native conversion.
@@ -47,9 +25,7 @@ jq -e '
   (if has("requireNonemptyPackets") then (.requireNonemptyPackets | type) == "boolean" else true end)
 ' "$profile" >/dev/null || { echo "invalid timed-text profile" >&2; exit 65; }
 
-# shellcheck source=processing/bin/native-input.sh
-source "$root/processing/bin/native-input.sh"
-input_custody_start "$input" "$out"
+input_custody_start "$artifact" "$out"
 
 mkdir -p "$out/raw"
 normalized="$out/raw/normalized.vtt"
@@ -64,7 +40,7 @@ case "$format" in
     command -v xmllint >/dev/null
     xmllint --noout "$input_snapshot"
     actual_language=$(xmllint --xpath 'string(/*/@xml:lang)' "$input_snapshot")
-    "$ttconv" convert -i "$input_snapshot" -o "$normalized" --otype VTT \
+    "${ttconv[@]}" convert -i "$input_snapshot" -o "$normalized" --otype VTT \
       --config '{"general":{"progress_bar":false,"log_level":"WARN"},"vtt_writer":{"cue_id":true}}'
     ;;
   vtt)
@@ -121,7 +97,7 @@ assertions_sha="sha256:$(sha256sum "$assertions" | awk '{print $1}')"
 ok=$(jq -r '.ok' "$assertions")
 
 jq -n \
-  --arg input "$input" \
+  --arg input "$artifact" \
   --arg inputDigest "$input_sha" \
   --argjson inputBytes "$input_bytes" \
   --arg evidenceDirectory "$out" \

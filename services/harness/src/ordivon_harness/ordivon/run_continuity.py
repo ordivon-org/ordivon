@@ -72,6 +72,7 @@ from .model import (
     AgentTurnRequest,
     AgentTurnResult,
 )
+from .provider_claim_decision import ClaimDisposition, classify_same_call_claim
 from .provider_state_guards import (
     _require_provider_request_matches,
     _require_provider_outcome_state,
@@ -877,12 +878,13 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
     ) -> tuple[int | None, tuple[dict[str, JsonValue], ...]]:
         """Derive the current caller-owned interaction ingress from Snapshot authority.
 
-        The latest needs-input Snapshot is the interaction boundary. Exact plain
-        user messages immediately following that Snapshot state are caller
-        cognition until the next non-user Run-history message. They are not
-        WorkingSet selection and are consumed by the next needs-input Snapshot.
+        The latest needs-input Snapshot is the interaction boundary. The first
+        durable Provider claim freezes the caller reply for that interaction.
+        Subsequent Harness-generated user-role feedback is not caller ingress.
+        Before that claim, the immediate plain-user suffix is the proposed reply.
         """
         pause_event: HarnessRunEventRecord | None = None
+        first_claim: HarnessRunEventRecord | None = None
         for event in self.store.list_run_events(self.harness_run_id):
             if before_event_sequence is not None and event.sequence >= before_event_sequence:
                 break
@@ -891,6 +893,13 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
                 and event.data.get("pauseReason") == HarnessRunPauseReason.NEEDS_INPUT.value
             ):
                 pause_event = event
+                first_claim = None
+            elif (
+                pause_event is not None
+                and first_claim is None
+                and event.event_kind == "harness.provider-call-claimed"
+            ):
+                first_claim = event
         if pause_event is None:
             return None, ()
         retained = self._load_snapshot_from_event(pause_event)
@@ -903,8 +912,23 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
             raise HarnessProviderCallRequestMismatch(
                 "caller cognition ingress state does not extend the latest needs-input Snapshot"
             )
+        source_messages = messages
+        if first_claim is not None:
+            claimed_state = self._load_provider_from_event(first_claim).state
+            if not claimed_state.messages_retained:
+                raise HarnessProviderCallRecoveryRequired(
+                    "caller cognition ingress requires the retained first Provider claim state"
+                )
+            source_messages = claimed_state.messages
+            if (
+                source_messages[: len(prefix)] != prefix
+                or messages[: len(source_messages)] != source_messages
+            ):
+                raise HarnessProviderCallRequestMismatch(
+                    "caller cognition ingress differs from the first Provider claim state"
+                )
         ingress: list[dict[str, JsonValue]] = []
-        for message in messages[len(prefix) :]:
+        for message in source_messages[len(prefix) :]:
             if message.get("role") != "user":
                 break
             if set(message) != {"role", "content"} or not isinstance(message.get("content"), str):
@@ -1359,8 +1383,13 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
                 retained_observations,
                 current=spec,
                 before_event_sequence=before_event_sequence,
+                consumed_model_call_ids=frozenset(state.seen_model_call_ids),
             )
-            if retained_observations
+            if retained_observations or (
+                state.seen_model_call_ids
+                and self.contract.privacy.allow_model_content
+                and self.contract.privacy.allow_tool_content
+            )
             else ()
         )
         expected_overlay: list[dict[str, JsonValue]] = []
@@ -1490,15 +1519,12 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
                 adapter_id=adapter_id,
                 requested_model_id=requested_model_id,
             )
-            if previous_before_lease.status is HarnessProviderCallStatus.DISPATCHING:
+            disposition = classify_same_call_claim(self.store, previous_before_lease, holder_id, now_ms)
+            if disposition is ClaimDisposition.RECONCILE:
                 raise HarnessProviderCallRecoveryRequired(
                     "Provider Call may already have been dispatched; explicit reconciliation is required"
                 )
-            if (
-                previous_before_lease.status is HarnessProviderCallStatus.CLAIMED
-                and previous_before_lease.holder_id != holder_id
-                and now_ms <= previous_before_lease.expires_at_ms
-            ):
+            if disposition is ClaimDisposition.HELD:
                 raise HarnessProviderCallClaimHeld(
                     "Provider Call is claimed by another Harness execution"
                 )
@@ -1531,38 +1557,31 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
                         adapter_id=adapter_id,
                         requested_model_id=requested_model_id,
                     )
-                    if previous.status in {
-                        HarnessProviderCallStatus.COMPLETED,
-                        HarnessProviderCallStatus.FAILED,
-                        HarnessProviderCallStatus.UNKNOWN,
-                    }:
+                    disposition = classify_same_call_claim(self.store, previous, holder_id, now_ms)
+                    if disposition is ClaimDisposition.REPLAY_TERMINAL:
                         return active
-                    if previous.status is HarnessProviderCallStatus.CLAIMED:
-                        if previous.holder_id == holder_id:
-                            if active.state_object.digest != state_object.digest:
-                                raise HarnessProviderCallRequestMismatch(
-                                    "Provider Call claimant state differs from its durable claim"
-                                )
-                            return active
-                        if now_ms <= previous.expires_at_ms:
-                            raise HarnessProviderCallClaimHeld(
-                                "Provider Call is claimed by another Harness execution"
+                    if disposition is ClaimDisposition.REPLAY_HOLDER:
+                        if active.state_object.digest != state_object.digest:
+                            raise HarnessProviderCallRequestMismatch(
+                                "Provider Call claimant state differs from its durable claim"
                             )
-                        _require_provider_outcome_state(
-                            active.state,
-                            state,
-                            label="expired Provider Call claim",
+                        return active
+                    if disposition is ClaimDisposition.HELD:
+                        raise HarnessProviderCallClaimHeld(
+                            "Provider Call is claimed by another Harness execution"
                         )
-                        generation = previous.claim_generation + 1
-                        event_kind = "harness.provider-call-superseded"
-                    elif previous.status is HarnessProviderCallStatus.DISPATCHING:
+                    if disposition is ClaimDisposition.RECONCILE:
                         raise HarnessProviderCallRecoveryRequired(
                             "Provider Call may already have been dispatched; explicit reconciliation is required"
                         )
-                    else:
-                        raise HarnessProviderCallRecoveryRequired(
-                            "Provider Call has a terminal attempt that was not consumed"
-                        )
+                    assert disposition is ClaimDisposition.SUPERSEDE_EXPIRED
+                    _require_provider_outcome_state(
+                        active.state,
+                        state,
+                        label="expired Provider Call claim",
+                    )
+                    generation = previous.claim_generation + 1
+                    event_kind = "harness.provider-call-superseded"
                 elif (
                     previous.status is HarnessProviderCallStatus.COMPLETED
                     and previous.source_kind is source.kind
@@ -2184,12 +2203,30 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
         *,
         require_unexpired: bool = True,
     ) -> None:
-        step = self.load_current_tool_step()
-        projection = self.store.load_run(self.harness_run_id)
-        if step.fence != fence or step.intent.digest != fence.intent_digest:
-            raise HarnessSuperseded("Harness Dispatch Fence is no longer current")
-        if projection.revision != fence.authority_generation:
-            raise HarnessSuperseded("Harness Dispatch Fence revision is no longer current")
+        native_read = getattr(self.store, "load_native_tool_fence", None)
+        head = native_read(self.harness_run_id) if native_read is not None else None
+        if head is not None:
+            # Native classification replaces the old head read, but remains an
+            # observation. The Runtime must independently fence actual spawn.
+            if (
+                head["preparedCurrent"] is not True
+                or head["runRevision"] != fence.authority_generation
+                or head["preparedRevision"] != fence.authority_generation
+                or head["intentDigest"] != fence.intent_digest
+                or head["fenceDigest"] != fence.digest
+                or head["fenceId"] != fence.fence_id
+                or head["clientRequestId"] != fence.client_request_id
+                or head["runtimeOperation"] != fence.runtime_operation
+                or fence.harness_run_id != self.harness_run_id
+            ):
+                raise HarnessSuperseded("Harness Dispatch Fence is no longer current")
+        else:
+            step = self.load_current_tool_step()
+            projection = self.store.load_run(self.harness_run_id)
+            if step.fence != fence or step.intent.digest != fence.intent_digest:
+                raise HarnessSuperseded("Harness Dispatch Fence is no longer current")
+            if projection.revision != fence.authority_generation:
+                raise HarnessSuperseded("Harness Dispatch Fence revision is no longer current")
         if require_unexpired and self.clock_ms() > fence.expires_at_ms:
             raise HarnessSuperseded("Harness Dispatch Fence expired before Runtime admission")
 
@@ -2637,7 +2674,32 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
         termination, all future dispatch fenced, or Domain byte acceptance.
         Do not use it by itself as a RevokeACK or GC release certificate.
         """
-        return self._inspect_original_tool_sources(include_settled=True)
+        native_read = getattr(self.store, "load_native_issued_tool_sources", None)
+        cut = native_read(self.harness_run_id) if native_read is not None else None
+        if cut is None:
+            return self._inspect_original_tool_sources(include_settled=True)
+        if (cut["contractDigest"] != self.contract.digest
+            or cut["toolGrantDigest"] != self.contract.tool_grant_digest):
+            raise ValueError("native issued Tool source differs from original contract")
+        if self.store.load_run(self.harness_run_id).revision != cut["runRevision"]:
+            raise HarnessRevisionConflict("Run changed during source verification")
+        sources = cut["issuedIntents"]
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.harness-issued-tool-sources",
+            "harnessRunId": self.harness_run_id,
+            "contractDigest": self.contract.digest,
+            "toolGrantDigest": self.contract.tool_grant_digest,
+            "runRevision": cut["runRevision"],
+            "sourceStanding": "source-identities-only",
+            "issuedIntents": sources,
+            "runtimeOwnerProofStanding": "unknown",
+            "safeToDispatch": False,
+            "runtimeClaimReleaseStanding": "unknown",
+            "originalRunIssuedCount": len(sources),
+            "noFutureSpawnAckStanding": "unknown",
+            "safeToAcknowledgeNoFutureSpawn": False,
+        }
 
     def inspect_finalization_source(self) -> dict[str, JsonValue]:
         """Project source-owned closure, never an authorized Runtime Claim release.
@@ -2672,7 +2734,11 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
                 allow_tool_content=self.contract.privacy.allow_tool_content,
                 provider_record_reader=self._load_provider_from_event,
             )
-            if self.store.load_run(self.harness_run_id).revision != projection.revision:
+            issued = self.inspect_issued_tool_sources()
+            if (
+                issued["runRevision"] != projection.revision
+                or self.store.load_run(self.harness_run_id).revision != projection.revision
+            ):
                 raise HarnessRevisionConflict(
                     "nonterminal finalization source Run changed during verification"
                 )
@@ -2690,6 +2756,7 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
                 "runRevision": projection.revision,
                 "terminalEventId": None,
                 "runReceiptDigest": None,
+                "issuedToolSources": issued,
                 "sourceStanding": "blocked",
                 "blockers": blockers,
                 "unsettledProviderCallIds": list(provider_ids),
@@ -2714,6 +2781,17 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
             allow_tool_content=self.contract.privacy.allow_tool_content,
             provider_record_reader=self._load_provider_from_event,
         )
+        # Keep the complete issued source set bound to the same terminal
+        # revision. Settled Tool receipts must not disappear from a future
+        # native drain consumer's read set.
+        issued = self.inspect_issued_tool_sources()
+        if (
+            issued["runRevision"] != projection.revision
+            or self.store.load_run(self.harness_run_id).revision != projection.revision
+        ):
+            raise HarnessRevisionConflict(
+                "terminal finalization source Run changed during issued source verification"
+            )
         blockers: list[str] = []
         if terminal.receipt.stop_reason == "unknown":
             blockers.append("unknown_run_stop")
@@ -2730,6 +2808,7 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
             "runRevision": projection.revision,
             "terminalEventId": projection.terminal_event_id,
             "runReceiptDigest": terminal.receipt.digest,
+            "issuedToolSources": issued,
             "sourceStanding": "blocked" if blockers else "source-settled",
             "blockers": blockers,
             "unsettledProviderCallIds": list(provider_ids),
@@ -2968,10 +3047,14 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
         tool = cached[1].tool if cached is not None else None
         snapshot = cached[1].snapshot if cached is not None else None
         working_set = cached[1].working_set if cached is not None else None
-        events = self.store.list_run_events(
-            self.harness_run_id,
-            after_sequence=self._heads_cache_last_sequence if cached is not None else 0,
-        )
+        cold_reader = getattr(self.store, "list_cold_run_events", None)
+        if cached is None and cold_reader is not None:
+            events = cold_reader(self.harness_run_id)
+        else:
+            events = self.store.list_run_events(
+                self.harness_run_id,
+                after_sequence=self._heads_cache_last_sequence if cached is not None else 0,
+            )
         for event in events:
             if event.event_kind in _PROVIDER_CLEAR_EVENT_KINDS:
                 provider = None

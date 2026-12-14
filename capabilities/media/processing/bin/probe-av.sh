@@ -6,32 +6,10 @@ if [[ $# -ne 3 ]]; then
   exit 64
 fi
 
-artifact=$(realpath "$1")
-profile=$(realpath "$2")
-out=$3
-
-# Reserve exactly one execution destination without overwriting prior evidence.
-mkdir -p -- "$(dirname -- "$out")"
-if ! mkdir -- "$out"; then
-  echo "evidence directory must be new: $out" >&2
-  exit 3
-fi
-out=$(realpath -- "$out")
 root=$(cd "$(dirname "$0")/../.." && pwd)
-
-[[ -f "$artifact" ]] || { echo "artifact not found: $artifact" >&2; exit 66; }
-[[ -f "$profile" ]] || { echo "profile not found: $profile" >&2; exit 66; }
-command -v ffprobe >/dev/null
-command -v jq >/dev/null
-command -v sha256sum >/dev/null
-command -v python3 >/dev/null
-
-# Retain the single admitted profile byte stream. Native validation,
-# execution policy and receipt digest all consume this attempt-owned copy.
-profile_source=$profile
-profile="$out/profile.json"
-python3 -I "$root/src/ordivon_studio/strict_json.py" "$profile_source" "$profile"
-
+# shellcheck source=processing/bin/native-input.sh
+source "$root/processing/bin/native-input.sh"
+prepare_probe_input "$root" artifact "$@"
 
 # Validate the declared policy before native observation; invalid is not optional.
 jq -es '
@@ -51,8 +29,6 @@ jq -es '
     (.audio.presence | . == "forbidden" or . == "required" or . == "optional"))
 ' "$profile" >/dev/null || { echo "invalid av profile" >&2; exit 65; }
 
-# shellcheck source=processing/bin/native-input.sh
-source "$root/processing/bin/native-input.sh"
 input_custody_start "$artifact" "$out"
 
 mkdir -p "$out/raw"

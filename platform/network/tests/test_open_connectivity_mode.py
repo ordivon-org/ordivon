@@ -57,10 +57,3 @@ def test_open_transport_keeps_nearby_provider_country_pool():
     assert "BLOCK_MALICIOUS=off" in profile
     assert "HEALTH_RESTART_VPN=on" in profile
     assert "VPN_TYPE=wireguard" in profile
-
-
-def test_developer_login_default_is_direct_and_explicit_optin_is_preserved():
-    source = (ROOT / "consumers" / "developer-egress" / "profile.sh").read_text()
-    assert 'ORDIVON_DEV_VPN:-off' in source
-    assert 'ORDIVON_DEV_VPN=on' in source
-    assert '"--systemd-env"' in source

@@ -1,22 +1,65 @@
 [tasks.verify]
+sources = [
+  "../../studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/pilot.py",
+  "../../studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/deliver_research.py",
+  "../../studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/task_outcome_pilot.py",
+  "../../studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/task-outcomes-20261109.json",
+  "../../catalogs/data-products/experimental-episode-corpus-r1/odps.json",
+  "../../studies/experimental-episodes/evidence/analysis/experimental-system-analysis-r1.json",
+  "../../studies/experimental-episodes/evidence/corpus-r1/manifest.json",
+  "../../studies/experimental-episodes/evidence/data-products/experimental-episode-analysis-r1/receipt.json",
+  "../../services/harness/evals/harness-repository-repair-001/task.json",
+  "../../services/harness/evals/harness-repository-repair-001/verifier/test_outcome.py",
+  "../../services/harness/evals/harness-repository-repair-001/oracle/allocation.py",
+  "../../services/harness/evals/harness-repository-repair-001/known-invalid/visible-suite-overfit.py",
+  "../../services/harness/fixtures/harness-replacement-repository-repair-v1/SPEC.md",
+  "../../services/harness/fixtures/harness-replacement-repository-repair-v1/allocation.py",
+  "../../services/harness/fixtures/harness-replacement-repository-repair-v1/test_allocation.py",
+  "../../services/harness/fixtures/harness-replacement-repository-repair-v1/artifacts/.gitkeep",
+  "../../studies/data-lifecycle/tests/**/conftest.py",
+  "../../studies/data-lifecycle/tests/**/__init__.py",
+  "../../studies/data-lifecycle/tests/**/*_test.py",
+  "../../studies/data-lifecycle/tests/**/test_*.py",
+  "../../studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/**/test_*.py",
+  "../../studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/*/**/__init__.py",
+]
+outputs = []
+cache = { enabled = false }
 run = """
 set -euo pipefail
-python3 -m unittest discover -s tests -p 'test_*.py' -v
-# Developer test tools float to compatible releases; verbose output records pytest version.
-uv run --no-project --with pytest --with hypothesis python -m pytest -v --hypothesis-show-statistics ../../studies/data-lifecycle/tests tests/properties
-python3 scripts/inspect_federation.py --verify-local >/dev/null
+uv lock --check
+uv sync --locked --no-install-project
+# All consumers use the same explicitly built distribution and locked test environment.
+distribution_dir=$(mktemp -d)
+trap 'rm -rf -- "$distribution_dir"' EXIT
+uv build --wheel --out-dir "$distribution_dir"
+set -- "$distribution_dir"/*.whl
+test "$#" -eq 1
+test -f "$1"
+project_python="$(uv run --locked --no-sync python -I -B -c 'import sys; print(sys.executable)')"
+uv pip install --python "$project_python" --no-deps --reinstall "$1"
+uv run --locked --no-sync python -I -B formal/digest_source_refinement.py
+uv run --locked --no-sync python -I -B -m unittest discover -s tests -p 'test_*.py' -v
+uv run --locked --no-sync python -I -B -m pytest -v --hypothesis-show-statistics ../../studies/data-lifecycle/tests tests/properties
+uv run --locked --no-sync python -I -B -m ordivon_data.inspect_federation --repo-root ../.. --verify-local >/dev/null
 # Real Research consumer acceptance, including source corruption counterexamples.
-python3 -m unittest discover -s ../../studies/experimental-episodes/experiments/evidence-consumer-pilot-r1 -p 'test_*.py' -v
+uv run --locked --no-sync python -I -B -m unittest discover -s ../../studies/experimental-episodes/experiments/evidence-consumer-pilot-r1 -p 'test_*.py' -v
 """
 
+[tasks."verify:digest"]
+alias = ["readback-no-args:digest-source-refinement"]
+description = "Read the five keyed source/Lean digest obligations as one Composition sample"
+run = "cd ../../tools/formal && mise exec -- python3 -I -B ../../packages/data/formal/digest_source_refinement.py --check-model"
+
 [tasks."verify:formal"]
+depends = ["verify:digest"]
 run = """
 set -euo pipefail
-# Use the pinned shared Ordivon formal toolchain; no second Lean installation.
-(cd ../../tools/formal && mise exec -- lean ../../packages/data/formal/DataProduct.lean)
 (cd ../../tools/formal && mise exec -- lean ../../packages/data/formal/DataPublication.lean)
 (cd ../../tools/formal && mise exec -- lean ../../packages/data/formal/DataMultiVersion.lean)
-# Symbolic Python implementation check; bounded search is not a kernel proof.
-# Float the auxiliary verifier; the shared Lean kernel remains pinned.
-uvx --from crosshair-tool crosshair check src/ordivon_data/verification.py --analysis_kind PEP316 --per_condition_timeout 12 --per_path_timeout 3
+(cd ../../tools/formal && mise exec -- lean ../../packages/data/formal/DataTransportProjection.lean)
 """
+
+[tasks."build:distribution"]
+description = "Build native sdist and wheel; pass --out-dir to select the artifact destination"
+run = "uv build"

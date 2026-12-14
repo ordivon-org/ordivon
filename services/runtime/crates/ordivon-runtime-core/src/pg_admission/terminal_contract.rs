@@ -32,6 +32,29 @@ pub struct PgArtifactRegistration {
     pub truncated: bool,
     pub created_at_ms: i64,
 }
+/// The deterministic receipt of an accepted Attempt stopped before dispatch.
+pub(crate) fn pre_dispatch_cancel_evidence(
+    job: &str,
+    attempt: &str,
+    cancelled_at: i64,
+) -> Result<(Vec<u8>, PgArtifactRegistration), serde_json::Error> {
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "schemaVersion":1,"jobId":job,"attemptId":attempt,"dispatchIssued":false,
+        "terminalState":"cancelled","finishedAtMs":cancelled_at
+    }))?;
+    let artifact = PgArtifactRegistration {
+        artifact_id: format!("artifact-{attempt}-admission-cancel"),
+        kind: "admission_cancel_evidence".into(),
+        relative_path: "admission-cancel-evidence.json".into(),
+        digest: format!("sha256:{}", hex::encode(Sha256::digest(&bytes))),
+        media_type: "application/json".into(),
+        byte_length: bytes.len() as i64,
+        truncated: false,
+        created_at_ms: cancelled_at,
+    };
+    Ok((bytes, artifact))
+}
+
 pub(crate) fn pg_artifact_manifest_digest(artifacts: &[PgArtifactRegistration]) -> String {
     // Sort borrowed registrations; stable ordering and manifest bytes stay identical.
     let mut ordered: Vec<_> = artifacts.iter().collect();

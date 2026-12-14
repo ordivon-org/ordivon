@@ -100,7 +100,11 @@ pub struct RuntimeWorkspaceListResult {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuntimeJobListCursor {
+    #[schemars(extend("maximum" = i64::MAX))]
     pub created_at_ms: u64,
+    // Some validators let a final newline match the end anchor.
+    #[schemars(length(min = super::LOGICAL_ID_MIN_LENGTH, max = super::LOGICAL_ID_MAX_LENGTH), extend("pattern" = super::LOGICAL_ID_PATTERN))]
+    #[schemars(extend("not" = {"type":"string","pattern":r"\n"}))]
     pub job_id: String,
 }
 
@@ -114,10 +118,12 @@ pub struct RuntimeJobListRequest {
     pub cursor: Option<RuntimeJobListCursor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = CLIENT_REQUEST_ID_MIN_LENGTH, max = CLIENT_REQUEST_ID_MAX_LENGTH), extend("pattern" = CLIENT_REQUEST_ID_PATTERN))]
+    #[schemars(extend("not" = {"type":"string","pattern":r"\n"}))]
     pub client_request_id: Option<String>,
     /// Exact Runtime Workspace identity used to bound Job reattachment.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = WORKSPACE_ID_MIN_LENGTH, max = WORKSPACE_ID_MAX_LENGTH), regex(pattern = WORKSPACE_ID_PATTERN))]
+    #[schemars(extend("not" = {"type":"string","pattern":r"\n"}))]
     pub workspace_id: Option<String>,
 }
 

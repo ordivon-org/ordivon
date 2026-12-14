@@ -26,7 +26,6 @@ LOGIC_FILES = {
     "readiness_inquiry.py",
     "readiness_confirmation.py",
     "runtime_status.py",
-    "research_routes.py",
     "routing.py",
 }
 

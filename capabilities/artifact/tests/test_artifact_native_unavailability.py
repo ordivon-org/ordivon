@@ -34,7 +34,7 @@ def test_explicit_unknown_does_not_publish_binary_vsa(tmp_path, status):
     result = stage.execute_verify_stage(profile, subject, evidence, hooks=hooks)
     receipt = result["receipts"]["structural"]
     assert result["status"] == "FAIL"
-    assert result["standingCoverage"]["verificationStatus"] == "UNKNOWN"
+    assert result["standingCoverage"]["verificationStatus"] == "EVIDENCE_REJECTED"
     assert receipt["verificationResult"] == "NOT_EVALUATED"
     assert "vsa" not in receipt
     assert not (evidence / "structural.vsa.json").exists()

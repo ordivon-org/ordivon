@@ -26,7 +26,7 @@ def graph_cases(draw):
     return parents, states, permutation
 
 
-def reference_impact(parents, states, i):
+def reference_ancestors(parents, i):
     # Independent transitive closure, deliberately no topological evaluator
     # or production standing function.
     ancestors = {i}
@@ -35,6 +35,11 @@ def reference_impact(parents, states, i):
         if expanded == ancestors:
             break
         ancestors = expanded
+    return ancestors
+
+
+def reference_impact(parents, states, i):
+    ancestors = reference_ancestors(parents, i)
     if any(states[node] == "drift" for node in ancestors):
         return "REVALIDATE_REQUIRED"
     if any(states[node] == "missing" for node in ancestors):
@@ -92,13 +97,19 @@ class OperationImpactProperties(unittest.TestCase):
                 self.assertEqual(observed, expected)
                 self.assertEqual(set(result["revalidateStepIds"]),
                                  {k for k, v in expected.items() if v == "REVALIDATE_REQUIRED"})
+                expected_roots = {
+                    f"step-{i}": {f"step-{j}" for j in reference_ancestors(parents, i) if states[j] == "missing"}
+                    for i in range(n)
+                }
                 self.assertEqual(set(result["unresolvedStepIds"]),
-                                 {k for k, v in expected.items() if v == "UNKNOWN_UPSTREAM"})
+                                 {k for k, roots in expected_roots.items() if roots})
+                for key, row in rows.items():
+                    self.assertEqual(set(row["unresolvedByteEvidenceStepIds"]), expected_roots[key])
                 self.assertFalse(result["cacheReuseAuthorized"])
                 self.assertFalse(result["executionOrPublicationAuthorized"])
                 for row in rows.values():
                     self.assertFalse(row["cacheReuseAuthorized"])
                     self.assertIsNone(row["actionKey"])
-                    self.assertEqual(row["toolAndEnvironmentQualification"], "UNKNOWN")
+                    self.assertEqual(bool(row["unresolvedByteEvidence"]), row["stepId"] in expected_roots[row["stepId"]])
                 projections.append(observed)
             self.assertEqual(projections[0], projections[1])

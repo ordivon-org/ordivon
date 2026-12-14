@@ -1,13 +1,7 @@
+import { escape, renderToString, ssrElement } from "@solidjs/web";
+
 import type { AgentGrantSnapshot, Principal } from "./model.ts";
-
-type GrantAvailability = "revoked" | "expired" | "exhausted" | "candidate";
-
-function availability(grant: AgentGrantSnapshot, observedAt: number): GrantAvailability {
-  if (!grant.active) return "revoked";
-  if (grant.expiresAtEpochSeconds <= observedAt) return "expired";
-  if (grant.remainingEffects <= 0) return "exhausted";
-  return "candidate";
-}
+import { grantAvailability, type GrantAvailability } from "./grant-observation.ts";
 
 const labels: Record<GrantAvailability, string> = {
   revoked: "Revoked",
@@ -16,50 +10,59 @@ const labels: Record<GrantAvailability, string> = {
   candidate: "Candidate (not an admission decision)",
 };
 
-function html(value: string | number): string {
-  return String(value).replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[character]!);
-}
-
-function time(value: number): string {
+function time(value: number) {
   const iso = new Date(value * 1000).toISOString();
-  return '<time datetime="' + html(iso) + '">' + html(iso) + '</time>';
+  return ssrElement("time", { datetime: iso }, escape(iso), false);
 }
 
 // Same-owner, synchronous read-only projection. Grant availability is not an
 // authorization decision: actual admission still checks request, scope, risk,
 // approval and current mutable authority at the point of execution.
+// Solid SSR's low-level element primitive takes raw children; escape every
+// dynamic text leaf before passing it in. No client hydration or scripts.
 export function renderOperatorGrants(
   principal: Principal,
   grants: readonly AgentGrantSnapshot[],
   observedAt: number,
 ): string {
-  const rows = grants.map((grant) => {
-    const status = availability(grant, observedAt);
-    return '<tr><th scope="row">' + html(grant.grantId) +
-      '</th><td>' + html(grant.agentId) +
-      '</td><td data-availability="' + status + '">' + labels[status] +
-      '</td><td>' + html(grant.remainingEffects) +
-      '</td><td>' + html(grant.revision) +
-      '</td><td>' + time(grant.expiresAtEpochSeconds) +
-      '</td><td>' + html(grant.allowedActions.join(", ")) +
-      '</td><td>' + html(grant.resourcePrefixes.join(", ")) + '</td></tr>';
-  }).join("");
-  return '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
-    '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-    '<title>Agent grants | Ordivon</title></head><body><main>' +
-    '<h1>Agent grants</h1><p>Signed in as <strong>' + html(principal.displayName) +
-    '</strong></p><p>Owner observation: ' + time(observedAt) + '</p>' +
-    '<p>Read-only snapshot. A candidate grant is not permission to execute an action. ' +
-    'The current request must still pass Security admission and the Owner commit fence.</p>' +
-    '<p><a href="/operator/grants">Refresh owner observation</a></p>' +
-    '<table><caption>Grants belonging to the current principal</caption>' +
-    '<thead><tr><th scope="col">Grant</th><th scope="col">Agent</th>' +
-    '<th scope="col">Availability</th><th scope="col">Remaining effects</th>' +
-    '<th scope="col">Revision</th><th scope="col">Expires (UTC)</th>' +
-    '<th scope="col">Actions</th><th scope="col">Resource scopes</th></tr></thead>' +
-    '<tbody>' + rows + '</tbody></table>' +
-    (grants.length === 0 ? '<p>No grants for this principal.</p>' : '') +
-    '</main></body></html>';
+  return "<!doctype html>" + renderToString(() => {
+    const rows = grants.map((grant) => {
+      const status = grantAvailability(grant, observedAt);
+      return ssrElement("tr", {}, [
+        ssrElement("th", { scope: "row" }, escape(grant.grantId), false),
+        ssrElement("td", {}, escape(grant.agentId), false),
+        ssrElement("td", { "data-availability": status }, escape(labels[status]), false),
+        ssrElement("td", {}, grant.remainingEffects, false),
+        ssrElement("td", {}, grant.revision, false),
+        ssrElement("td", {}, time(grant.expiresAtEpochSeconds), false),
+        ssrElement("td", {}, escape(grant.allowedActions.join(", ")), false),
+        ssrElement("td", {}, escape(grant.resourcePrefixes.join(", ")), false),
+      ], false);
+    });
+    return ssrElement("html", { lang: "en" }, [
+      ssrElement("head", {}, [
+        ssrElement("meta", { charset: "utf-8" }, undefined, false),
+        ssrElement("meta", { name: "viewport", content: "width=device-width, initial-scale=1" }, undefined, false),
+        ssrElement("title", {}, "Agent grants | Ordivon", false),
+      ], false),
+      ssrElement("body", {}, ssrElement("main", {}, [
+        ssrElement("h1", {}, "Agent grants", false),
+        ssrElement("p", {}, [
+          "Signed in as ",
+          ssrElement("strong", {}, escape(principal.displayName), false),
+        ], false),
+        ssrElement("p", {}, ["Owner observation: ", time(observedAt)], false),
+        ssrElement("p", {}, "Read-only snapshot. A candidate grant is not permission to execute an action. The current request must still pass Security admission and the Owner commit fence.", false),
+        ssrElement("p", {}, ssrElement("a", { href: "/operator/grants" }, "Refresh owner observation", false), false),
+        ssrElement("table", {}, [
+          ssrElement("caption", {}, "Grants belonging to the current principal", false),
+          ssrElement("thead", {}, ssrElement("tr", {}, [
+            "Grant", "Agent", "Availability", "Remaining effects", "Revision", "Expires (UTC)", "Actions", "Resource scopes",
+          ].map(label => ssrElement("th", { scope: "col" }, label, false)), false), false),
+          ssrElement("tbody", {}, rows, false),
+        ], false),
+        grants.length === 0 ? ssrElement("p", {}, "No grants for this principal.", false) : undefined,
+      ], false), false),
+    ], false);
+  }, { noScripts: true });
 }

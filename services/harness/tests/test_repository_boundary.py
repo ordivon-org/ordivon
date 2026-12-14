@@ -14,35 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class RepositoryBoundaryTests(unittest.TestCase):
     def test_harness_has_no_host_dependency_or_compatibility_package(self) -> None:
-        project = tomllib.loads((ROOT / "pyproject.toml").read_text())
-        requirements = project["project"]["dependencies"]
-        self.assertEqual(len(requirements), 4)
-        self.assertIn("httpx==0.28.1", requirements)
-        self.assertIn("psycopg[binary]>=3.3", requirements)
-        self.assertIn("jsonschema>=4.26,<5", requirements)
-        self.assertIn("referencing>=0.37,<1", requirements)
-        self.assertFalse(any("ordivon-protocol" in requirement for requirement in requirements))
-        self.assertEqual(project["project"].get("optional-dependencies"), {"mcp": ["mcp==2.3.0"]})
-        self.assertEqual(
-            project.get("dependency-groups"),
-            {
-                "build": project["build-system"]["requires"],
-                "dev": ["ruff==0.17.2"],
-                "formal": ["crosshair-tool==0.0.112"],
-                "test": [
-                    "mcp==2.3.0",
-                    "uvicorn==0.52.1",
-                    "playwright==1.63.0",
-                    "rfc8785==0.1.4",
-                    "pytest==9.1.1",
-                ],
-            },
-        )
-        self.assertEqual(
-            (project.get("tool") or {}).get("uv", {}).get("default-groups"),
-            ["dev", "test"],
-        )
-        self.assertNotIn("ordivon-host", str(project.get("dependency-groups", {})))
+        # The executable owner gate checks dependency boundaries against the
+        # declared manifest; do not maintain a second list of dependency pins.
+        from scripts import check_dependencies
+
+        self.assertEqual(check_dependencies.main(), 0)
         package = ROOT / "src" / "ordivon_harness"
         self.assertFalse((package / "_host_compat").exists())
         self.assertFalse((package / "host.py").exists())
@@ -67,7 +43,7 @@ class RepositoryBoundaryTests(unittest.TestCase):
         self.assertEqual(set(slices["HS2"]["nodeIds"]), {"H03", "H04"})
         self.assertFalse(any("alternate-harness adapter" in gap for gap in plan["gaps"]))
 
-    def test_active_owner_tasks_and_release_source_use_locked_audit_closure(self) -> None:
+    def test_active_owner_tasks_use_locked_audit_closure(self) -> None:
         """Native merge/verify tasks replace historical, undiscovered nested CI."""
         audit_export = (
             "uv export --locked --no-default-groups --no-emit-project "
@@ -81,9 +57,6 @@ class RepositoryBoundaryTests(unittest.TestCase):
         sources = {
             "queue": native_tasks["queue"]["run"],
             "verify": native_tasks["verify"]["run"],
-            "release-acceptance.yml": (
-                ROOT / ".github/workflows/release-acceptance.yml"
-            ).read_text(),
         }
         self.assertFalse((ROOT / ".github/workflows/ci.yml").exists())
         for name, source in sources.items():
@@ -128,8 +101,6 @@ class RepositoryBoundaryTests(unittest.TestCase):
         source_root = ROOT / "src" / "ordivon_harness"
         violations: list[str] = []
         for path in source_root.rglob("*.py"):
-            if path.name == "sqlite_store.py":
-                continue
             tree = ast.parse(path.read_text(), filename=str(path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom):

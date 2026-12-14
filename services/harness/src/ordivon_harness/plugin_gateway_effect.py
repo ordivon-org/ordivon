@@ -9,6 +9,7 @@ from .agent_plugin import AgentPluginMcpComponent
 from .agent_tool_observation import HarnessToolObservation
 from .core_contracts import HarnessRunContract
 from .execution_binding import HarnessExecutionBinding
+from .gateway_observation import gateway_field, validate_job_outcome
 from .ordivon.model import AgentToolCall, AgentToolDefinition
 from .ordivon.run_store_port import HarnessRunContinuityStore
 from .ordivon.runtime_bridge import HarnessRuntimeBridge
@@ -150,30 +151,11 @@ def _required_text(value: object, label: str) -> str:
 
 
 def _gateway_field(payload: dict[str, JsonValue], snake: str, camel: str) -> JsonValue | None:
-    # A single source observation must not express two contradictory facts
-    # merely by including both valid wire spellings. All four Gateway
-    # execution endpoints share this one decoder; no extra state/authority.
-    if snake in payload and camel in payload:
-        primary, secondary = payload[snake], payload[camel]
-        # JSON boolean and integer tokens never mean the same thing:
-        # Python's False == 0 / True == 1 cannot stand in as wire identity.
-        if type(primary) is not type(secondary) or primary != secondary:
-            raise HarnessRuntimeClientError(
-                f"Gateway {snake}/{camel} has conflicting source aliases"
-            )
-    if snake in payload:
-        return payload[snake]
-    return payload.get(camel)
+    return gateway_field(payload, snake, camel, error=HarnessRuntimeClientError)
 
 
 _GATEWAY_DELIVERY_DISPOSITIONS = frozenset(
     {"committed", "reconciliation_required", "unknown", "in_progress"}
-)
-# Only these physical Runtime outcomes can support a committed result. Lost or
-# orphaned are distinct UNKNOWN states; the Gateway cannot turn them into a
-# successful Tool observation by asserting artifact_projection_complete.
-_GATEWAY_CONCLUSIVE_EXECUTION_RESOLUTIONS = frozenset(
-    {"succeeded", "failed", "timed_out", "cancelled"}
 )
 
 
@@ -675,32 +657,12 @@ class GatewayMcpRuntimeAdapter:
         if terminal and not binding_confirmed:
             delivery = "reconciliation_required"
         disposition = _gateway_field(observed, "execution_disposition", "executionDisposition")
-        if disposition is not None and not isinstance(disposition, str):
-            raise HarnessRuntimeClientError("Gateway executionDisposition is invalid")
-        # Native Runtime projects terminal status and executionDisposition
-        # from one committed JobResolution. A mixed-version/stale Gateway
-        # observation cannot certify the physical result merely by claiming
-        # artifact inventory completeness; reject it before artifact.read.
         owner_state = _required_text(observed.get("state"), "state")
-        if terminal and disposition is not None and owner_state != disposition:
-            raise HarnessRuntimeClientError(
-                "Gateway terminal state conflicts with executionDisposition"
-            )
-        if terminal and delivery == "committed" and disposition == "succeeded":
-            success_exit = _gateway_field(observed, "exit_code", "exitCode")
-            if type(success_exit) is not int or success_exit != 0:
-                raise HarnessRuntimeClientError(
-                    "Gateway succeeded execution lacks verified zero exitCode"
-                )
-        if terminal and delivery == "committed" and (
-            disposition not in _GATEWAY_CONCLUSIVE_EXECUTION_RESOLUTIONS
-        ):
-            # The Owner's terminal status, committed delivery, and listed
-            # Artifact IDs cannot certify an absent or uncertain Runner result.
-            # UNKNOWN must not become resultAvailable or trigger artifact.read.
-            raise HarnessRuntimeClientError(
-                "Gateway committed executionDisposition lacks conclusive Runner evidence"
-            )
+        exit_code = _gateway_field(observed, "exit_code", "exitCode")
+        validate_job_outcome(
+            owner_state, disposition, exit_code,
+            terminal=terminal, committed=delivery == "committed", error=HarnessRuntimeClientError,
+        )
         recovery = _gateway_field(observed, "recovery_required", "recoveryRequired")
         if terminal and recovery is None:
             raise HarnessRuntimeClientError("Gateway terminal observation omitted recoveryRequired")
@@ -711,10 +673,11 @@ class GatewayMcpRuntimeAdapter:
         if terminal and not binding_confirmed:
             recovery = True
         artifact_ids = _gateway_field(observed, "artifact_ids", "artifactIds")
+        inventory_present = artifact_ids is not None
         if artifact_ids is None:
             artifact_ids = []
         if not isinstance(artifact_ids, list) or any(
-            not isinstance(item, str) or not item for item in artifact_ids
+            not isinstance(item, str) or not item.strip() for item in artifact_ids
         ):
             raise HarnessRuntimeClientError("Gateway artifactIds are invalid")
         if len(artifact_ids) != len(set(artifact_ids)):
@@ -744,7 +707,11 @@ class GatewayMcpRuntimeAdapter:
                 # until the exact consumer-visible artifact set is projected.
                 delivery = "reconciliation_required"
                 recovery = True
-            elif artifact_count is not None and artifact_count != len(artifact_ids):
+            elif not inventory_present:
+                raise HarnessRuntimeClientError(
+                    "Gateway complete artifactIds must be an explicit list"
+                )
+            elif artifact_count != len(artifact_ids):
                 raise HarnessRuntimeClientError(
                     "Gateway artifact count differs from exact artifact identities"
                 )
@@ -768,7 +735,7 @@ class GatewayMcpRuntimeAdapter:
             "recoveryRequired": recovery,
             "resultAvailable": result_available,
             "semanticCompletionEvaluated": False,
-            "exitCode": _gateway_field(observed, "exit_code", "exitCode"),
+            "exitCode": exit_code,
             "artifactsAvailable": bool(artifact_ids),
             "artifacts": [{"artifactId": item} for item in artifact_ids],
             # The installed Gateway certifies exact IDs, not each Owner
@@ -1023,8 +990,12 @@ class PluginGatewayExecutionBridge(HarnessRuntimeBridge):
                 kind=ToolBridgeErrorKind.PROTOCOL_INVALID,
             ) from exc
 
+        issuer_bound = self.gateway_grant.capability == "execution.harness"
+        # The issuer guards the exact journaled request. Keep the existing
+        # ordinary Gateway idempotency namespace for already published Runs.
+        request_prefix = "request:harness:" if issuer_bound else "request:harness-gateway:"
         request_id = (
-            "request:harness-gateway:"
+            request_prefix
             + canonical_digest(
                 {
                     "harnessRunId": self.contract.harness_run_id,
@@ -1043,8 +1014,10 @@ class PluginGatewayExecutionBridge(HarnessRuntimeBridge):
             "stderrLimitBytes": DEFAULT_RUNTIME_EXEC_OUTPUT_LIMIT_BYTES,
             "foreignReferences": [dict(item) for item in self.execution_binding.runtime_references],
         }
-        if env is not None:
-            execution["env"] = dict(env)
+        if env is not None or issuer_bound:
+            # Native Runtime's issuer checks a canonical plan with an env
+            # object even when the Tool did not supply any variables.
+            execution["env"] = dict(env) if env is not None else {}
         # Runtime's omitted-timeout default is owned by Runtime and may be
         # wider than this Harness caller's grant. Preserve the explicit
         # capability bound even when the model leaves timeoutMs unspecified.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -38,6 +39,42 @@ class HarnessMcpClient(Protocol):
     ) -> tuple[bool, dict[str, JsonValue]]: ...
 
 
+def _require_exact_loopback_path(url: str, *, path: str) -> None:
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname != "127.0.0.1"
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+        or parsed.path != path
+        or parsed.query
+        or parsed.port is None
+    ):
+        raise ValueError(
+            f"internal MCP endpoint must be exact loopback HTTP http://127.0.0.1:<port>{path}"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class LoopbackClaimFinalizerEndpoint:
+    """Original Run's authenticated native Claim owner; not a Tool executor.
+
+    Deliberately accepts neither normal /mcp nor remote HTTPS. Credential
+    authority remains the operator-owned independent bearer file; the
+    endpoint's URL alone is never authorization or Domain completion.
+    """
+
+    url: str
+    name: str = "ordivon-runtime-claim-finalizer"
+
+    def to_dict(self) -> dict[str, str]:
+        return {"name": self.name, "type": "streamable-http", "url": self.url}
+
+    def __post_init__(self) -> None:
+        _require_exact_loopback_path(self.url, path="/harness/mcp")
+
+
 @dataclass(frozen=True, slots=True)
 class LoopbackMcpEndpoint:
     url: str
@@ -47,20 +84,7 @@ class LoopbackMcpEndpoint:
         return {"name": self.name, "type": "streamable-http", "url": self.url}
 
     def __post_init__(self) -> None:
-        parsed = urlsplit(self.url)
-        if (
-            parsed.scheme != "http"
-            or parsed.hostname != "127.0.0.1"
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.fragment
-            or parsed.path != "/mcp"
-            or parsed.query
-            or parsed.port is None
-        ):
-            raise ValueError(
-                "internal MCP endpoint must be exact loopback HTTP http://127.0.0.1:<port>/mcp"
-            )
+        _require_exact_loopback_path(self.url, path="/mcp")
 
 
 @dataclass(slots=True)
@@ -159,6 +183,10 @@ class OfficialMcpClient:
                 read_timeout_seconds=self.timeout_seconds,
             ) as client:
                 tools = await self._collect_tool_pages(client)
+        return self._tool_values(tools)
+
+    @staticmethod
+    def _tool_values(tools: tuple[Any, ...]) -> tuple[dict[str, JsonValue], ...]:
         values: list[dict[str, JsonValue]] = []
         for tool in tools:
             value = tool.model_dump(mode="json", by_alias=True, exclude_none=True)
@@ -170,7 +198,8 @@ class OfficialMcpClient:
         return self._run(self._list_tools())
 
     async def _call_tool(
-        self, name: str, arguments: dict[str, JsonValue]
+        self, name: str, arguments: dict[str, JsonValue],
+        validate_catalog: Callable[[tuple[dict[str, JsonValue], ...]], None] | None = None,
     ) -> tuple[bool, dict[str, JsonValue]]:
         Client, create_mcp_http_client, streamable_http_client = self._sdk()
         async with create_mcp_http_client(headers=self._request_headers(), auth=self.auth) as http_client:
@@ -188,8 +217,17 @@ class OfficialMcpClient:
                 # never retry an effect after a post-call schema failure.
                 visible_tools = await self._collect_tool_pages(client)
                 listed = any(tool.name == name for tool in visible_tools)
-                if listed:
+                rejected = None
+                if validate_catalog is not None:
+                    try:
+                        validate_catalog(self._tool_values(visible_tools))
+                    except ToolBridgeError as exc:
+                        # Propagate the original decision after SDK task-group cleanup.
+                        rejected = exc
+                if listed and rejected is None:
                     result = await client.call_tool(name, arguments)
+        if rejected is not None:
+            raise rejected
         if not listed:
             # Raise after SDK session cleanup: an exception thrown inside
             # the task-group context is wrapped in a noisy ExceptionGroup.
@@ -214,15 +252,17 @@ class OfficialMcpClient:
         return bool(result.is_error), dict(content)
 
     def call_tool(
-        self, name: str, arguments: dict[str, JsonValue]
+        self, name: str, arguments: dict[str, JsonValue], *,
+        validate_catalog: Callable[[tuple[dict[str, JsonValue], ...]], None] | None = None,
     ) -> tuple[bool, dict[str, JsonValue]]:
         validate_json_value(arguments)
-        return self._run(self._call_tool(name, arguments))
+        return self._run(self._call_tool(name, arguments, validate_catalog))
 
 
 __all__ = [
     "HarnessMcpClient",
     "LoopbackMcpEndpoint",
+    "LoopbackClaimFinalizerEndpoint",
     "McpHttpEndpoint",
     "OfficialMcpClient",
 ]

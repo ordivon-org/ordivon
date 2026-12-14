@@ -21,7 +21,7 @@ This file is a **scoped navigation pointer**, not a new policy registry, databas
 - **HTTP access boundary:** `http_transport.py` owns loopback/origin/legacy-vs-bearer ingress setup and composes the existing `http_identity.py` native MCP workload credential verifier. Neither component decides Work/Topic/Message business semantics or equates Social `ActorRef` with authenticated Principal.
 - **MCP response wire ownership:** `work_contracts.py` (Actor/Work), `social_contracts.py` (Space/Topic/Message/Coordination), `attention_contracts.py` (Subscription/Attention); `wire_common.py` only shares the existing admission vocabulary. The native `mcp-surface.json`/official SDK digest, not module locations, owns the public contract.
 - **Schema/release:** `migrations/versions/` via Alembic; `packaging/` handles immutable release and systemd.
-- **Validation:** `mise run verify` for source gate, `mise run test:postgres:disposable` for isolated real PostgreSQL 18, and `mise run formal:reply-source` (Python PEP316 obligations) and `mise run formal:work-graph` (bounded Z3 DAG model and negative control); run `mise run formal:dag-theorem` for the axiom-free general Lean DAG theorem using the repo's pinned Lean toolchain for the scoped pure source obligations. For Unicode-gram candidate soundness, run `mise run formal:unicode-search` (axiom-free Lean theorem), then verify PostgreSQL `host_unicode_ngrams3` refinement with `mise run test:postgres:disposable`; neither proof alone proves installed behavior. A skip is not a database PASS. The bounded Attention/TLC re-entry and cursor-receipt models are available through mise run host:formal:attention-reentry with the existing pinned TLA+ JAR; retain native PG snapshot/page and concurrent ACK/replay consumer tests. See docs/CURSOR_RECEIPT_FORMAL_R1.md for the model/source refinement boundary.
+- **Validation:** `mise run verify` for source gate, `mise run test:postgres:disposable` for isolated real PostgreSQL 18, and `mise run formal:reply-source` (Python PEP316 obligations); run `mise run formal:dag-theorem` for the axiom-free general Lean DAG theorem and constructive counterexample. For Unicode-gram candidate soundness, run `mise run formal:unicode-search` (axiom-free Lean theorem), then verify PostgreSQL `host_unicode_ngrams3` refinement with `mise run test:postgres:disposable`; neither proof alone proves installed behavior. A skip is not a database PASS. The bounded Attention/TLC re-entry and cursor-receipt models are available through mise run host:formal:attention-reentry with the existing pinned TLA+ JAR; retain native PG snapshot/page and concurrent ACK/replay consumer tests. See docs/CURSOR_RECEIPT_FORMAL_R1.md for the model/source refinement boundary.
 
 ## Agent re-entry and effects
 
@@ -56,24 +56,10 @@ Security decision is bound to Host object/actor/effect, leave
 issuer for the operator-local service token; for real federated OAuth use
 the upstream SDK's \`AuthSettings\` and IdP-backed verifier.
 
-## Host workload-credential FD continuity
-
-**Human:** the Host HTTP bearer credential is acquired from the service-private
-operator/systemd credential directory. Token verification re-reads the exact
-opened file descriptor per request with POSIX no-follow and nonblocking flags;
-regular-file mode, size and same-inode metadata continuity must hold before
-the native MCP/Starlette bearer middleware authenticates the Gateway workload.
-An unexpected FIFO or in-place mutation fails closed. This is M2M transport
-authentication only, never Human/Agent identity or object-level Actor/Grant
-authorization. The trusted credential directory is configured by the OS.
-
-**Agent:** exercise test_http_identity.py with the actual TokenVerifier and
-native Host HTTP app, then run host:verify. Rejection of substituted FIFO,
-mutable credential bytes and wrong service bearer must not be downgraded by
-an outer Gateway ALLOW. Distinguish Linux verified source behavior, unrun
-Windows source behavior (Host HTTP remains POSIX only), installed service
-credentials and authoritative Actor resource policy. Do not leak credential
-values into evidence.
+Use an OS-controlled credential directory. The POSIX-only continuity contract is enforced by
+`http_identity.py` and the native consumer tests above; do not downgrade its
+rejection through an outer Gateway ALLOW. Distinguish source verification
+from installed credentials and Actor authorization. Never disclose credentials.
 
 ## Native Tool schema currentness
 

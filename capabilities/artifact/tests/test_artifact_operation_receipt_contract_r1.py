@@ -64,8 +64,6 @@ def test_replayed_receipt_cannot_rebind_role_outside_committed_outputs(
     assert calls == 1, "replay must not silently produce a second effect"
 
 
-
-
 @pytest.mark.parametrize(
     "attack",
     ["direct_symlink", "nested_symlink", "empty_role", "integer_role", "boolean_role", "null_role"],
@@ -97,9 +95,7 @@ def test_initial_commit_rejects_external_or_unbound_output_before_receipt(
     with pytest.raises(RuntimeError, match="role|output|path"):
         fence.run("build", "initial/escape", {"source": "trusted"}, producer)
 
-    opdir = tmp_path / "state" / "operations" / "build" / operation_key(
-        "build", "initial/escape"
-    )
+    opdir = tmp_path / "state" / "operations" / "build" / operation_key("build", "initial/escape")
     assert not (opdir / "activity-receipt.json").exists()
     assert not opdir.exists(), "rejected production must not leave replay state"
     assert outside.read_bytes() == b"external-consumer-private-bytes"
@@ -120,3 +116,42 @@ def test_valid_exact_receipt_replays_without_producer(tmp_path: Path) -> None:
     assert first["roles"]["artifact"]["sha256"] == replayed["roles"]["artifact"]["sha256"]
     assert replayed["replayed"] is True
     assert calls == 1
+
+
+def test_consumer_reuses_one_observed_file_commitment_per_operation(tmp_path, monkeypatch):
+    import artifact_operations.receipt as receipt_module
+
+    original = receipt_module.operation_file_fact
+    observations = []
+
+    def observe(path):
+        fact = original(path)
+        observations.append((path, fact["size"]))
+        return fact
+
+    monkeypatch.setattr(receipt_module, "operation_file_fact", observe)
+    fence = ReceiptFence(tmp_path / "state")
+    calls = 0
+
+    def producer(directory):
+        nonlocal calls
+        calls += 1
+        (directory / "payload.bin").write_bytes(b"verified payload")
+        (directory / "proof.json").write_bytes(b"independent proof")
+        return {"artifact": "payload.bin", "alias": "./payload.bin", "evidence": "proof.json"}, {}
+
+    first = fence.run("build", "qualified", {"source": "fixed"}, producer)
+    assert len(observations) == 2
+    assert first["roles"]["artifact"] == first["roles"]["alias"]
+    assert first["roles"]["artifact"] is not first["roles"]["alias"]
+    observations.clear()
+    second = fence.run("build", "qualified", {"source": "fixed"}, producer)
+    assert len(observations) == 2
+    assert second["replayed"] and second["roles"] == first["roles"]
+    assert calls == 1
+    observations.clear()
+    Path(second["roles"]["artifact"]["path"]).write_bytes(b"changed! payload")
+    with pytest.raises(RuntimeError, match="output drift"):
+        fence.run("build", "qualified", {"source": "fixed"}, producer)
+    assert calls == 1
+    assert observations

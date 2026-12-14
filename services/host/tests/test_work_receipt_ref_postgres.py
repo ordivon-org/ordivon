@@ -606,7 +606,7 @@ class WorkReceiptTest(unittest.TestCase):
 
             # Controlled corruption in a private transaction; the old oracle
             # follows only the JSON envelope, so cannot observe a wrong pin.
-            for label, sql, params in [
+            for label, assignment_sql, params in [
                 ("wrong pin", "receipt_work_revision=2", ()),
                 ("absent pin", "receipt_work_ref=NULL,receipt_work_revision=NULL", ()),
                 ("foreign operation", "operation='message.post'", ()),
@@ -625,7 +625,7 @@ class WorkReceiptTest(unittest.TestCase):
                         "ALTER TABLE command_receipts DROP CONSTRAINT command_receipt_work_root_fk"
                     )
                     conn.execute(
-                        "UPDATE command_receipts SET " + sql + " WHERE client_request_id=%s",
+                        "UPDATE command_receipts SET " + assignment_sql + " WHERE client_request_id=%s",
                         (*params, self.key("create")),
                     )
                     self.assertEqual(count_invalid_work_receipt_roots(conn), baseline + 1)
@@ -712,7 +712,7 @@ class WorkReceiptTest(unittest.TestCase):
         self.tag("create", first)
         with psycopg.connect(DSN, row_factory=dict_row) as conn:
             conn.execute("SELECT 1")
-            for label, sql, params in [
+            for label, assignment_sql, params in [
                 ("wrong revision", "receipt_work_revision=2", ()),
                 ("absent pin", "receipt_work_ref=NULL,receipt_work_revision=NULL", ()),
                 ("foreign operation", "operation='message.post'", ()),
@@ -724,7 +724,7 @@ class WorkReceiptTest(unittest.TestCase):
                         "ALTER TABLE command_receipts DROP CONSTRAINT command_receipt_work_root_shape"
                     )
                     conn.execute(
-                        "UPDATE command_receipts SET " + sql + " WHERE client_request_id=%s",
+                        "UPDATE command_receipts SET " + assignment_sql + " WHERE client_request_id=%s",
                         (*params, self.key("create")),
                     )
 

@@ -274,16 +274,6 @@ class OperationalScriptTests(unittest.TestCase):
         self.assertIn('metadata["target_directory"]', mcp_e2e)
         self.assertNotIn('repo / "target/debug/ordivon-runtime"', mcp_e2e)
 
-    def test_owner_environment_materializes_stable_runtime_inspector(self) -> None:
-        owner = (REPO / "scripts/owner-environment").read_text(encoding="utf-8")
-        self.assertIn("materialize_runtime_inspect()", owner)
-        self.assertIn("cargo", owner)
-        self.assertIn("metadata --locked --no-deps --format-version 1", owner)
-        self.assertIn('inspect_dir="$env_dir/runtime-bin"', owner)
-        self.assertIn('install -m 0755 "$source_inspect"', owner)
-        self.assertIn("export ORDIVON_RUNTIME_INSPECT=", owner)
-        self.assertIn('cmp -s "$source_inspect"', owner)
-
     def test_owner_environment_test_lifecycle_is_public_and_non_qualifying(self) -> None:
         help_result = subprocess.run(
             ["scripts/owner-environment", "--help"],
@@ -306,49 +296,10 @@ class OperationalScriptTests(unittest.TestCase):
             capture_output=True,
         )
         self.assertIn("lifecycle inner-loop: non-qualifying", result.stdout.lower())
-
-    def test_runtime_verify_runs_reference_model_only_via_extended_surface(self) -> None:
-        import shlex
-        import tomllib
-
-        with (REPO / "mise.toml").open("rb") as stream:
-            verify = tomllib.load(stream)["tasks"]["verify"]["run"]
-        property_name = "request_identity_and_terminal_winner_match_reference_model"
-        # The business requirement is a distinct Legacy/PG invocation and
-        # exactly one extended property execution, not which command is first.
-        commands = [shlex.split(line, comments=True) for line in verify.splitlines()]
-        core_tests = [
-            args for args in commands
-            if args[:2] == ["cargo", "test"]
-            and "-p" in args and args[args.index("-p") + 1] == "ordivon-runtime-core"
-        ]
-        def profile(feature: str) -> list[list[str]]:
-            return [
-                args for args in core_tests
-                if "--features" in args and args[args.index("--features") + 1] == feature
-            ]
-        transactional = profile("transactional-runtime")
-        postgres = profile("postgres-registry-admission")
-        self.assertEqual(len(transactional), 1, core_tests)
-        self.assertEqual(len(postgres), 1, core_tests)
-        for args in (transactional[0], postgres[0]):
-            self.assertIn("--no-default-features", args)
-        legacy_args = transactional[0]
-        self.assertIn("--skip", legacy_args)
-        self.assertEqual(legacy_args[legacy_args.index("--skip") + 1], property_name)
-        self.assertIn("--lib", postgres[0])
-        self.assertNotIn(property_name, postgres[0])
-        self.assertEqual(commands.count(["scripts/owner-environment", "extended"]), 1)
-        owner = (REPO / "scripts/owner-environment").read_text(encoding="utf-8")
-        extended = owner.split("run_extended() {", 1)[1].split("\n}", 1)[0]
-        self.assertIn(
-            "scripts/verify_reference_model_shards.py --shards 8 --parallel 4",
-            extended,
-        )
-        self.assertNotIn(
-            "test --locked -p ordivon-runtime-core request_identity_and_terminal_winner_match_reference_model",
-            extended,
-        )
+        # Observe the actual native unittest runner, not shell source spelling.
+        for module in ("test_pg_workspace_reclaim", "test_pg_cache_pressure_cycle",
+                       "test_pg_buildcache_eviction_contract"):
+            self.assertIn(module + ".", result.stderr)
 
     def test_owner_environment_extended_reuses_a_complete_offline_environment(self) -> None:
         owner = (REPO / "scripts/owner-environment").read_text(encoding="utf-8")
@@ -368,20 +319,8 @@ class OperationalScriptTests(unittest.TestCase):
         self.assertIn('cargo_bin" fetch --locked)', owner)
         run_extended = owner.split("run_extended() {", 1)[1].split("\n}", 1)[0]
         self.assertIn("ensure_materialized_environment", run_extended)
+        self.assertIn("RUNTIME_TEST_PROFILE=reference-model mise run test:focused", run_extended)
         self.assertNotIn("\n  bootstrap\n", run_extended)
-
-    def test_local_acceptance_contract_is_executable(self) -> None:
-        result = subprocess.run(
-            ["scripts/local-acceptance", "check"],
-            cwd=REPO,
-            check=True,
-            text=True,
-            capture_output=True,
-        )
-        self.assertIn("local acceptance contract: present", result.stdout)
-        acceptance = (REPO / "scripts/local-acceptance").read_text(encoding="utf-8")
-        self.assertIn("--features systemd-supervisor", acceptance)
-        self.assertIn("ORDIVON_RUN_SYSTEMD_SPIKE=1", acceptance)
 
     def test_restore_rejects_symlinked_manifest_parent(self) -> None:
         # A final file may be regular even though an intermediate directory

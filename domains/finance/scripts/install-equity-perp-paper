@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+symbol="${1:?usage: install-equity-perp-paper SYMBOL}"
+capital="$(cd "$(dirname "$0")/.." && pwd)"
+repo="$(git -C "$capital" rev-parse --show-toplevel)"
+commit="$(git -C "$repo" rev-parse HEAD)"
+[[ "$symbol" =~ ^[A-Z0-9]+USDT$ ]]
+git -C "$repo" cat-file -e "$commit:domains/finance/config/equity_perp_paper/$symbol.json"
+prefix=/opt/ordivon/capital-equity-perp-paper
+release="$prefix/releases/$commit"
+unit=ordivon-capital-equity-perp-paper@.service
+install -d -m 0755 "$prefix/releases"
+stage="$(mktemp -d "$prefix/.deploy.XXXXXX")"
+trap 'rmdir "$stage" 2>/dev/null || true' EXIT
+if [[ ! -d "$release" ]]; then
+    install -d -m 0755 "$stage/release"
+    git -C "$repo" archive "$commit" -- \
+        domains/finance/src/ordivon_capital \
+        domains/finance/config/equity_perp_paper \
+        domains/finance/tools/nautilus_rc9/equity_perp_native_fill.py \
+        domains/finance/tools/nautilus_rc9/equity_perp_paper_service.py \
+        "domains/finance/infra/systemd/$unit" |
+        tar -x -C "$stage/release"
+    # Keep the on-disk release layout used by installed units and archived revisions.
+    mv -T "$stage/release/domains/finance" "$stage/release/domains/capital"
+    runtime="$(readlink -f /opt/ordivon/capital-paper/current)/domains/capital/.venv"
+    git -C "$repo" show "$commit:domains/finance/uv.lock" | "$runtime/bin/python" -I -c '
+import sys
+import tomllib
+from importlib.metadata import version
+
+records = [
+    row for row in tomllib.loads(sys.stdin.read())["package"]
+    if row["name"] == "nautilus-trader"
+]
+if len(records) != 1 or version("nautilus-trader") != records[0]["version"]:
+    raise SystemExit("Paper carrier Nautilus version differs from the exact source lock")
+'
+    ln -s "$runtime" "$stage/release/.venv"
+    mv -T "$stage/release" "$release"
+fi
+ln -s "$release" "$stage/current"
+mv -Tf "$stage/current" "$prefix/current"
+install -m 0644 "$release/domains/capital/infra/systemd/$unit" "/etc/systemd/system/$unit"
+systemd-analyze verify "ordivon-capital-equity-perp-paper@$symbol.service"
+systemctl daemon-reload
+systemctl enable --now "ordivon-capital-equity-perp-paper@$symbol.service"

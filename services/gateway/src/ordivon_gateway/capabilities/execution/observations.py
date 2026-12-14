@@ -2,11 +2,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import ValidationError
+
 from ...contracts import (
     ArtifactChunk,
     CapabilityRoute,
+    ExecutionInspection,
     ExecutionObservation,
     ExecutionResolution,
+    InspectedAttempt,
 )
 from ...logic.execution_refs import (
     GatewayError,
@@ -16,6 +20,7 @@ from ...logic.execution_refs import (
 )
 from ...logic.execution_refs import format_execution_ref as _execution_ref
 from ...logic.owner_protocol import (
+    OwnerCallError,
     OwnerToolCaller,
     _owner_optional_disposition,
     _owner_receipt_state,
@@ -87,6 +92,88 @@ class ExecutionObservationMethods:
             workspace_id=workspace_id,
         )
 
+    async def execution_inspect(
+        self,
+        operation_ref: str,
+        *,
+        capability: str | None = None,
+        request_id: str | None = None,
+        workspace_id: str | None = None,
+    ) -> ExecutionInspection:
+        owner_id, native_id = parse_execution_ref(operation_ref)
+        if capability is not None:
+            route = self._routes.get(capability)
+            if not (
+                route
+                and route.owner_id == owner_id
+                and route.category == "execution"
+                and route.owner_tool == "workspace.exec"
+            ):
+                raise GatewayError("inspection capability does not match execution owner")
+
+        # Never substitute job.observe, including on incomplete snapshots or errors.
+        data = await self._caller.call_tool(
+            owner_id, "job.get", {"schemaVersion": 1, "jobId": native_id, "eventLimit": 1}
+        )
+
+        def rejected(code: str) -> OwnerCallError:
+            return OwnerCallError(
+                code,
+                owner_id=owner_id,
+                tool_name="job.get",
+                error={"origin": "gateway_adapter", "code": code},
+            )
+
+        # Read the v2 inspection returned by Runtime's v1 request contract.
+        job = data.get("job")
+        if type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 2:
+            raise rejected("UNSUPPORTED_INSPECTION_SCHEMA")
+        if not isinstance(job, dict) or (
+            job.get("jobId") != native_id
+            or (request_id is not None and job.get("clientRequestId") != request_id)
+            or (workspace_id is not None and job.get("workspaceId") != workspace_id)
+        ):
+            raise rejected("INSPECTION_IDENTITY_MISMATCH")
+        rows = data.get("attempts")
+        summary = data.get("artifacts")
+        if (
+            job.get("semanticCompletionEvaluated") is not False
+            or not isinstance(rows, list)
+            or not all(isinstance(row, dict) for row in rows)
+            or not isinstance(summary, dict)
+        ):
+            raise rejected("INVALID_INSPECTION_EVIDENCE")
+        try:
+            workspace = _required_str(job, "workspaceId")
+            attempts = [
+                InspectedAttempt(
+                    attempt_id=row.get("attemptId"),
+                    state=row.get("state"),
+                    result_available=row.get("resultAvailable"),
+                    reservation_state=row.get("reservationState"),
+                    exit_code=row.get("exitCode"),
+                )
+                for row in rows
+            ]
+            if len({row.attempt_id for row in attempts}) != len(attempts):
+                raise rejected("DUPLICATE_INSPECTION_ATTEMPT")
+            return ExecutionInspection(
+                operation_ref=operation_ref,
+                owner_id=owner_id,
+                native_id=native_id,
+                workspace_id=workspace,
+                generated_at_ms=data.get("generatedAtMs"),
+                desired_state=job.get("desiredState"),
+                resolution=job.get("resolution"),
+                mechanically_converged=job.get("mechanicallyConverged"),
+                semantic_completion_evaluated=job.get("semanticCompletionEvaluated"),
+                attempts=attempts,
+                attempts_truncated=data.get("attemptsTruncated"),
+                artifact_count=summary.get("count"),
+            )
+        except ValidationError, GatewayError:
+            raise rejected("INVALID_INSPECTION_EVIDENCE") from None
+
     async def execution_get(
         self, operation_ref: str, *, event_limit: int = 10, wait_ms: int = 0
     ) -> ExecutionObservation:
@@ -96,21 +183,23 @@ class ExecutionObservationMethods:
         # project the job.get event timeline, so forwarding eventLimit would add no truth.
         _ = event_limit
         validate_observation_wait(wait_ms)
-        result = await self._caller.call_tool(
-            owner_id,
-            "job.observe",
-            {
-                "schemaVersion": 1,
-                "jobId": native_id,
-                "waitMs": wait_ms,
-                "waitUntil": "change_or_terminal",
-                "stdoutTailBytes": 0,
-                "stderrTailBytes": 0,
-            },
-        )
-        observed_native_id = _required_str(result, "jobId")
-        if observed_native_id != native_id:
-            raise GatewayError("Runtime job.observe returned mismatched job identity")
+
+        async def observe(wait: int) -> dict[str, Any]:
+            payload = await self._caller.call_tool(
+                owner_id,
+                "job.observe",
+                {
+                    "schemaVersion": 1,
+                    "jobId": native_id,
+                    "waitMs": wait,
+                    "waitUntil": "change_or_terminal",
+                    "stdoutTailBytes": 0,
+                    "stderrTailBytes": 0,
+                },
+            )
+            if _required_str(payload, "jobId") != native_id:
+                raise GatewayError("Runtime job.observe returned mismatched job identity")
+            return payload
 
         def artifact_ids(payload: dict[str, Any]) -> tuple[list[str], bool]:
             # A filtered invalid Owner row is not proof that zero Artifacts
@@ -139,16 +228,14 @@ class ExecutionObservationMethods:
                 and len(set(ids)) == expected_count
             )
 
+        result = await observe(wait_ms)
         artifacts, inventory_qualified = artifact_ids(result)
-        artifacts_available = (
-            bool(result["artifactsAvailable"])
-            if isinstance(result.get("artifactsAvailable"), bool)
-            else None
-        )
-        artifact_count = len(artifacts)
-        artifact_projection_complete: bool | None = None
-
-        if _required_bool(result, "executionTerminal") or artifacts_available:
+        summary_count = None
+        if "artifactInventoryCount" not in result and (
+            _required_bool(result, "executionTerminal") or result.get("artifactsAvailable") is True
+        ):
+            # Only legacy providers need an independent Job count. It may
+            # require one nonblocking refresh, never an unbounded retry.
             inspection = await self._caller.call_tool(
                 owner_id,
                 "job.get",
@@ -167,41 +254,62 @@ class ExecutionObservationMethods:
             # count, and absent/invalid counts cannot establish "complete".
             raw_count = summary.get("count") if isinstance(summary, dict) else None
             summary_count = raw_count if type(raw_count) is int and raw_count >= 0 else None
-            if summary_count is not None:
-                artifact_count = summary_count
-                if not identities_complete(artifacts, summary_count, inventory_qualified):
-                    refreshed = await self._caller.call_tool(
-                        owner_id,
-                        "job.observe",
-                        {
-                            "schemaVersion": 1,
-                            "jobId": native_id,
-                            "waitMs": 0,
-                            "waitUntil": "change_or_terminal",
-                            "stdoutTailBytes": 0,
-                            "stderrTailBytes": 0,
-                        },
-                    )
-                    if _required_str(refreshed, "jobId") != native_id:
-                        raise GatewayError(
-                            "Runtime job.observe refresh returned mismatched job identity"
-                        )
-                    artifacts, inventory_qualified = artifact_ids(refreshed)
-                    artifacts_available = (
-                        bool(refreshed["artifactsAvailable"])
-                        if isinstance(refreshed.get("artifactsAvailable"), bool)
-                        else artifacts_available
-                    )
-                artifact_projection_complete = identities_complete(
-                    artifacts, summary_count, inventory_qualified
-                )
-            # Without the Owner's qualified total, any completeness claim is
-            # UNKNOWN even if the projected list contains some Artifact IDs.
+            if summary_count is not None and not identities_complete(
+                artifacts, summary_count, inventory_qualified
+            ):
+                prior_attempt = _owner_optional_disposition(result, "attemptId")
+                # Consume the entire new observation. Swapping just the IDs
+                # would mix an old running state with a terminal inventory.
+                result = await observe(0)
+                artifacts, inventory_qualified = artifact_ids(result)
+                if prior_attempt != _owner_optional_disposition(result, "attemptId"):
+                    summary_count = None
+
+        available = result.get("artifactsAvailable")
+        artifacts_available = available if type(available) is bool else None
+        artifact_count = len(artifacts)
+        artifact_projection_complete: bool | None = None
+        # A refreshed native inventory takes precedence even when malformed.
+        # The legacy count witnesses only cardinality, not snapshot identity.
+        count = result.get("artifactInventoryCount", summary_count)
+        if type(count) is int and count >= 0:
+            artifact_count = count
+            if "artifactInventoryCount" in result and count == 0:
+                # Rust's native wire omits empty vectors and false booleans.
+                if "artifacts" not in result:
+                    inventory_qualified = True
+                if "artifactsAvailable" not in result:
+                    artifacts_available = False
+            artifact_projection_complete = identities_complete(
+                artifacts, count, inventory_qualified
+            )
+            if "artifactInventoryCount" in result and artifacts_available is not (count > 0):
+                artifact_projection_complete = False
 
         raw_exit_code = result.get("exitCode")
         if raw_exit_code is not None and type(raw_exit_code) is not int:
             raise GatewayError("Runtime job.observe returned non-integer exitCode")
 
+        # Carry the Owner's native scheduling witness without duplicating its
+        # resource taxonomy. Its subject must be this exact Attempt; otherwise
+        # no consumer can safely use it to decide whether to retry or wait.
+        attempt_id = _owner_optional_disposition(result, "attemptId")
+        scheduling = result.get("scheduling")
+        if scheduling is not None:
+            if not isinstance(scheduling, dict):
+                raise GatewayError("Runtime owner response requires object scheduling")
+            for field in (
+                "allocationObservation",
+                "schedulerIssueObservation",
+                "placementObservation",
+            ):
+                witness = scheduling.get(field)
+                if witness is not None and (
+                    not isinstance(witness, dict)
+                    or attempt_id is None
+                    or witness.get("attemptId") != attempt_id
+                ):
+                    raise GatewayError(f"Runtime owner response {field} mismatched Attempt")
         return ExecutionObservation(
             operation_ref=operation_ref,
             capability=(
@@ -211,11 +319,16 @@ class ExecutionObservationMethods:
                 }.get(owner_id, "execution.linux")
             ),
             owner_id=owner_id,
-            native_id=observed_native_id,
+            native_id=native_id,
             state=_owner_receipt_state(result),
             terminal=_required_bool(result, "executionTerminal"),
             delivery_disposition=_owner_optional_disposition(result, "deliveryDisposition"),
             execution_disposition=_owner_optional_disposition(result, "executionDisposition"),
+            attempt_id=attempt_id,
+            attempt_state=_owner_optional_disposition(result, "attemptState"),
+            termination_intent=_owner_optional_disposition(result, "terminationIntent"),
+            execution_reason_code=_owner_optional_disposition(result, "executionReasonCode"),
+            scheduling=scheduling,
             exit_code=raw_exit_code,
             recovery_required=(
                 bool(result["recoveryRequired"])

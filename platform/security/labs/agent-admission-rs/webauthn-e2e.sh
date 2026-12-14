@@ -97,12 +97,6 @@ if ! grep -q '"webAuthnStepUpEnabled":true' "$server_log"; then
 fi
 
 printf '%s\n' 'stage=webauthn-e2e'
-chromium_executable="$(find /root/.cache/ms-playwright -path '*/chrome-linux64/chrome' -type f -perm -0100 2>/dev/null | sort -V | tail -1)"
-if [[ -z "$chromium_executable" ]]; then
-  echo "No installed Playwright Chromium executable found" >&2
-  exit 1
-fi
-AGENT_ADMISSION_CHROMIUM_EXECUTABLE="$chromium_executable" \
 AGENT_ADMISSION_AUDIENCE="http://127.0.0.1:8788" \
 AGENT_ADMISSION_ISSUER="$issuer" \
 AGENT_ADMISSION_WEBAUTHN_ORIGIN="http://localhost:8788" \

@@ -56,6 +56,21 @@ Verification:
    role SQLSTATE 42501, and Python Store/Rust Reader cross-language readback.
    Events marked UNKNOWN are persisted as UNKNOWN, not reduced to false.
 
+### Rust migration test passes
+
+- Fast checks: `cargo test --locked --workspace --all-targets` in Harness.
+  Real PG tests are reported as ignored until their fixture is provided; they
+  never silently return success without opening a database.
+- Native matrix: from repository root run
+  `bash services/harness/crates/harness-pg/tests/run_isolated_pg18.sh --migration`.
+  The existing socket-only PG fixture runs reader/lease/atomic writer, contract
+  and Provider/Tool recovery checks, plus the original independent CLI consumer.
+  In the CLI layer only Gateway replies are simulated; actual physical Runtime
+  execution remains a separate owner integration.
+- The same matrix exercises both CLI profiles after a lost response. The
+  dedicated profile uses an explicitly selected authenticated loopback Gateway
+  and rejects switching a durable Run's route on resume.
+
 The new journal_write.append_events is a single native PostgreSQL transaction:
 prepare immutable Canonical CAS, validate references, SELECT runs FOR UPDATE,
 check exact old Event batch identities or fail partial replay, check the

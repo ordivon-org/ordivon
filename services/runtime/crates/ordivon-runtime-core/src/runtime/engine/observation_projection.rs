@@ -195,6 +195,7 @@ impl Runtime {
             stdout_truncated,
             stderr_truncated,
             artifacts_available: projection.artifacts_available,
+            artifact_inventory_count: None,
             artifacts,
             poll_after_ms: projection.poll_after_ms,
             elapsed_ms: attempt.as_ref().map(|attempt| {

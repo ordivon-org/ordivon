@@ -10,6 +10,7 @@ import hashlib
 from collections.abc import Mapping
 from typing import Any
 
+from ..processing_plan_identity import is_digest
 from .grounded_contracts import canonical_digest, strict_text
 
 OUTCOME_ROLES = ("primary", "guardrail", "secondary", "exploratory")
@@ -67,7 +68,7 @@ def validate_registration(value: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(holdout, dict) or holdout.get("status") != "sealed":
         raise ValueError("holdout must begin sealed")
     commitment = holdout.get("seedCommitment")
-    if not isinstance(commitment, str) or not commitment.startswith("sha256:") or len(commitment) != 71:
+    if not is_digest(commitment):
         raise ValueError("holdout seed commitment must be a SHA-256 identity")
     if "seed" in holdout or "holdoutSeed" in holdout:
         raise ValueError("registration must not contain the holdout seed")

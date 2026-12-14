@@ -41,6 +41,73 @@ mod windows_service;
 
 #[cfg(any(target_os = "linux", windows))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    {
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        if args.len() == 2 && args[0] == "--inspect-incremental-cache" {
+            let path =
+                ordivon_runtime_core::inspect_incremental_cache(std::path::Path::new(&args[1]))?;
+            println!("{}", serde_json::to_string(&path)?);
+            return Ok(());
+        }
+    }
+    // The existing local PG cache operator can apply/recover one exact
+    // incremental generation. No caller-supplied path or MCP method.
+    #[cfg(target_os = "linux")]
+    {
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        if args
+            .first()
+            .is_some_and(|arg| arg == "--retire-incremental-cache")
+        {
+            let run = || -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+                if !matches!(args.len(), 5 | 7) {
+                    return Err("expected Workspace, head, source digest, operation UUID and optional crate/budget pair".into());
+                }
+                let text = |i: usize| args[i].to_str().ok_or("invalid UTF-8 operator argument");
+                let workspace = text(1)?;
+                let head = text(2)?;
+                let digest = text(3)?;
+                let operation = text(4)?.parse()?;
+                let startup = config::load_pg_startup()?;
+                let runtime = ordivon_runtime_core::PgRuntime::new(startup.config)?;
+                if args.len() == 7 {
+                    Ok(runtime.retire_incremental_crate(
+                        workspace,
+                        head,
+                        digest,
+                        operation,
+                        text(5)?,
+                        text(6)?.parse()?,
+                    )?)
+                } else {
+                    Ok(runtime.retire_incremental_cache(workspace, head, digest, operation)?)
+                }
+            };
+            // Never print an arbitrary PG/environment error: it may include
+            // private connection details. Preserve the operation for recovery.
+            match run() {
+                Ok(report) => println!("{}", serde_json::to_string(&report)?),
+                Err(_) => {
+                    return Err("native incremental retirement requires reconciliation".into())
+                }
+            }
+            return Ok(());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::args().skip(1).eq(["--storage-pressure-plan"]) {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::io::stdin().take(1_048_577).read_to_end(&mut bytes)?;
+        if bytes.len() > 1_048_576 {
+            return Err("storage pressure request exceeds 1 MiB".into());
+        }
+        let request = serde_json::from_slice(&bytes)?;
+        let observation = ordivon_runtime_core::observe_storage_pressure(&request)?;
+        println!("{}", serde_json::to_string(&observation)?);
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         // Load the private env before any Tokio worker or SCM thread exists.

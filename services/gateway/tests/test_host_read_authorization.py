@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import base64
+import hashlib
+import importlib
 import json
 import secrets
 import subprocess
+import sys
 import time
 import tomllib
 from pathlib import Path
@@ -150,8 +153,17 @@ def test_invalid_object_selector_is_rejected_before_security_pdp(invalid) -> Non
         resolve_authorization_target("work.get", invalid)
 
 
-def test_real_authzen_positive_and_negative_object_read_consumer() -> None:
+@pytest.mark.parametrize("scoped", [False, True])
+def test_real_authzen_positive_and_negative_object_read_consumer(scoped: bool) -> None:
     request = READ_REQUESTS["topic.resume"]
+    if scoped:
+        request = {
+            **request,
+            "afterSequence": {
+                "topicRef": request["topicRef"],
+                "afterSequence": request["afterSequence"],
+            },
+        }
     target = resolve_authorization_target("topic.resume", request)
     assert target is not None
     resource = target.authzen_resource()
@@ -181,10 +193,28 @@ def test_real_authzen_positive_and_negative_object_read_consumer() -> None:
     assert entered == []
 
     changed = {**request, "afterSequence": 6}
-    mismatch, entered, _ = asyncio.run(run(_decision(resource, "ALLOW"), arguments=changed))
-    assert mismatch.is_error is True
-    assert mismatch.structured_content["error"]["code"] == ("CAPABILITY_AUTHZ_BINDING_MISMATCH")
-    assert entered == []
+    variants = [changed]
+    if scoped:
+        variants.extend(
+            (
+                {**request, "afterSequence": {**request["afterSequence"], "afterSequence": 6}},
+                {
+                    **request,
+                    "afterSequence": {**request["afterSequence"], "topicRef": "topic:other"},
+                },
+            )
+        )
+    for variant in variants:
+        changed_target = resolve_authorization_target("topic.resume", variant)
+        assert changed_target is not None
+        assert changed_target.resource_id != target.resource_id
+        assert changed_target.authzen_resource()["properties"]["requestedSelectors"] == {
+            "topicRef": request["topicRef"]
+        }
+        mismatch, entered, _ = asyncio.run(run(_decision(resource, "ALLOW"), arguments=variant))
+        assert mismatch.is_error is True
+        assert mismatch.structured_content["error"]["code"] == "CAPABILITY_AUTHZ_BINDING_MISMATCH"
+        assert entered == []
 
 
 def test_exact_message_digest_is_part_of_host_read_pdp_target() -> None:
@@ -215,6 +245,7 @@ def test_exact_message_read_rejects_invalid_selector_before_pdp(invalid) -> None
 
 def test_real_opa_gateway_pep_consumer_rejects_cross_principal_and_revocation(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Refine the current Host PEP contract against the existing Security OPA implementation.
 
@@ -244,12 +275,9 @@ def test_real_opa_gateway_pep_consumer_rejects_cross_principal_and_revocation(
     server_file = policy_root / "src/ordivon_security_gateway_authzen/server.py"
     policy = policy_root / "policies/gateway_artifact.rego"
     assert server_file.is_file() and policy.is_file()
-    spec = importlib.util.spec_from_file_location(
-        "ordivon_security_gateway_authzen_test_adapter", server_file
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    monkeypatch.syspath_prepend(str(policy_root / "src"))
+    module = importlib.import_module("ordivon_security_gateway_authzen.server")
+    assert Path(module.__file__).resolve() == server_file.resolve()
 
     token = secrets.token_hex(32)
     token_path = tmp_path / "pdp-token"
@@ -298,6 +326,27 @@ def test_real_opa_gateway_pep_consumer_rejects_cross_principal_and_revocation(
         # Only HTTP status/error codes; never log ephemeral bearer tokens.
         pdp_outcomes: list[tuple[int, str | None]] = []
 
+        captured_pair = []
+
+        def sha(raw):
+            return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+        # Expectations belong to the fixture owner, independently of the response/capture.
+        def expected_read(ref):
+            target = resolve_authorization_target("work.get", {"workRef": ref})
+            request = {
+                "subject": {
+                    "type": "user",
+                    "id": VERIFIED["ordivon_access_principal"],
+                    "properties": {"issuer": VERIFIED["ordivon_access_issuer"]},
+                },
+                "resource": target.authzen_resource(),
+                "action": {"name": target.capability, "properties": {"gatewayTool": "work.get"}},
+            }
+            return sha(json.dumps(request, separators=(",", ":")).encode())
+
+        inputs = [expected_read("work:project:one"), expected_read("work:other:outside")]
+
         class TestOwnedPdpSession:
             def post(
                 self,
@@ -307,10 +356,24 @@ def test_real_opa_gateway_pep_consumer_rejects_cross_principal_and_revocation(
                 headers: dict[str, str],
                 timeout: float,
                 allow_redirects: bool,
+                stream: bool,
             ) -> Any:
                 assert url == "https://127.0.0.1:18787/access/v1/evaluation"
-                assert timeout > 0 and allow_redirects is False
-                response = pdp.post("/access/v1/evaluation", json=json, headers=headers)
+                assert timeout > 0 and allow_redirects is False and stream is True
+                # Observe the first two already-planned requests; no new PDP call or credential.
+                observe = len(captured_pair) < 2
+                extra = {"X-Ordivon-Policy-Standing": "v1"} if observe else {}
+                response = pdp.post("/access/v1/evaluation", json=json, headers=headers | extra)
+                if observe:
+                    captured_pair.append(
+                        {
+                            "requestId": headers["X-Request-ID"],
+                            "requestBodyB64": base64.b64encode(response.request.content).decode(),
+                            "responseStatus": response.status_code,
+                            "responseRequestId": response.headers.get("X-Request-ID"),
+                            "responseBody": response.json(),
+                        }
+                    )
                 error_code = response.json().get("error") if response.status_code != 200 else None
                 pdp_outcomes.append((response.status_code, error_code))
                 assert response.status_code == 200, (
@@ -319,7 +382,16 @@ def test_real_opa_gateway_pep_consumer_rejects_cross_principal_and_revocation(
                 assert response.headers.get("X-Request-ID") == headers["X-Request-ID"], (
                     "test-owned PDP did not echo the exact authenticated request ID"
                 )
-                return response
+                # Preserve actual Security response bytes/headers in the
+                # requests transport response consumed by the real PEP.
+                import requests
+
+                wire = requests.Response()
+                wire.status_code = response.status_code
+                wire.headers.update(response.headers)
+                wire._content = response.content
+                wire._content_consumed = True
+                return wire
 
         middleware = GatewayCapabilityAuthorizationMiddleware(
             AuthZenPrincipalAuthorizer(
@@ -380,3 +452,20 @@ def test_real_opa_gateway_pep_consumer_rejects_cross_principal_and_revocation(
             await call("work:project:one", principal, issuer, permitted=False)
 
         asyncio.run(scenarios())
+        verified = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(root / "services/gateway/packaging/check_running_release.py"),
+                "--check-policy-pair",
+                sha(policy.read_bytes()),
+                *inputs,
+                "60",
+            ],
+            input=json.dumps(captured_pair),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        assert json.loads(verified.stdout)["status"] == "SUPPLIED_OBSERVATIONS_CONSISTENT"
+        assert len(pdp_outcomes) == 5

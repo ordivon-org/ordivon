@@ -2,8 +2,8 @@
 //! No historical MAX(attempt) guessing and no new native launch authority.
 
 use super::{
-    error, io, pg_read_error, AttemptRecord, AttemptState, PgAdmissionStore, PgJobSnapshot,
-    PgRuntime, RuntimeError, RuntimeErrorCode, RuntimeExecutionPlan, RuntimeResult,
+    error, io, pg, pg_read_error, AttemptRecord, PgAdmissionStore, PgJobSnapshot, PgRuntime,
+    RuntimeError, RuntimeErrorCode, RuntimeExecutionPlan, RuntimeResult,
 };
 use serde_json::json;
 use std::path::Path;
@@ -41,24 +41,6 @@ pub(super) fn require_recovery_current_attempt(
     })
 }
 
-/// Negative evidence may be committed only after a *final* filesystem check.
-/// Runner publishes result.json after completing its command; systemctl/cgroup
-/// probes between an earlier file check and LOST commit can otherwise miss a
-/// result that was durably written during the probes.
-/// Match the PG Job-list recovery projection: a nonterminal issued Attempt
-/// requiring a native startup, stop, or recovery witness must never be
-/// advertised as recovery-free. A healthy running Job remains ordinary work.
-pub(super) fn needs_recovery_observation(state: AttemptState, terminal: bool) -> bool {
-    !terminal
-        && matches!(
-            state,
-            AttemptState::Starting | AttemptState::Stopping | AttemptState::Recovering
-        )
-}
-
-// Only active stdout/stderr are live previews. A terminal output must be
-// projected from the *registered* Artifact path (old live-path registrations
-
 impl PgRuntime {
     // One existing PG read, shared by regular reconciliation and cancellation.
     // An accepted STOP_REQUESTED Attempt needs qualified native identity but
@@ -85,18 +67,45 @@ impl PgRuntime {
         self.decode_attempt_record(&r, job)
     }
 
+    pub(in crate::runtime::pg_runtime) fn qualified_snapshot(
+        &self,
+        tx: &mut postgres::Transaction<'_>,
+        job: &str,
+    ) -> RuntimeResult<Box<PgJobSnapshot>> {
+        self.qualified_job(tx, job).map(|(snapshot, _)| snapshot)
+    }
+
+    pub(in crate::runtime::pg_runtime) fn qualified_job(
+        &self,
+        tx: &mut postgres::Transaction<'_>,
+        job: &str,
+    ) -> RuntimeResult<crate::pg_readback::QualifiedJob> {
+        match PgAdmissionStore::observe_job_and_manifest(tx, job, &self.config.source_sha256)
+            .map_err(pg)?
+        {
+            Some(qualified) => Ok(qualified),
+            None => Err(RuntimeError::new(
+                RuntimeErrorCode::ReconciliationRequired,
+                "committed PG Job lacks coherent exact lifecycle evidence",
+                Some("jobId"),
+                false,
+            )
+            .with_operation_id(job)),
+        }
+    }
+
     /// Read-only identity may be historical only after the existing PG
     /// repeatable-read lifecycle, reservation and terminal-event verifier
     /// supplied its exact Attempt identifier. Re-bind the row to its owner,
     /// job/attempt versions, resolution, and current-or-terminal identity in
-    /// one new read snapshot; a concurrent transition must be inconclusive.
+    /// the caller's same read-only transaction. Preserve all identity/version
+    /// checks without treating normal concurrent progression as corruption.
     pub(in crate::runtime::pg_runtime) fn readback_attempt(
         &self,
-        db: &mut PgAdmissionStore,
+        tx: &mut postgres::Transaction<'_>,
         snapshot: &PgJobSnapshot,
     ) -> RuntimeResult<(AttemptRecord, RuntimeExecutionPlan, String, Option<i32>)> {
-        let row = db
-            .client
+        let row = tx
             .query_opt(
                 READBACK_VERIFIED_ATTEMPT_SQL,
                 &[
@@ -128,14 +137,12 @@ impl PgRuntime {
         &self,
         db: &mut PgAdmissionStore,
         job: &str,
-    ) -> RuntimeResult<AttemptRecord> {
-        let row = require_recovery_current_attempt(
-            db.client
-                .query_opt(RECOVERY_CURRENT_ATTEMPT_SQL, &[&job])
-                .map_err(pg_read_error)?,
-            job,
-        )?;
-        self.decode_attempt_identity(&row, job)
+    ) -> RuntimeResult<Option<AttemptRecord>> {
+        db.client
+            .query_opt(RECOVERY_CURRENT_ATTEMPT_SQL, &[&job])
+            .map_err(pg_read_error)?
+            .map(|row| self.decode_attempt_identity(&row, job))
+            .transpose()
     }
 
     pub(super) fn decode_attempt_identity(

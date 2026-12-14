@@ -25,6 +25,16 @@ class ArtifactCoreRegistryTests(unittest.TestCase):
         self.assertFalse((ROOT / "artifact_core/operations.py").exists())
         self.assertTrue((ROOT / "scripts/artifact_verify.py").is_file())
 
+    def test_bootstrap_tool_resolution_does_not_import_profile_dependencies(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-S", "-B", "-c",
+             "import sys; from artifact_core import ProfileRegistry; "
+             "from artifact_core.external_toolchain import selected_owner_tool; "
+             "assert callable(selected_owner_tool); assert 'jsonschema' not in sys.modules"],
+            cwd=ROOT, capture_output=True, text=True, timeout=30, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_file_commitment_binds_exact_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             subject = Path(d) / "subject.bin"

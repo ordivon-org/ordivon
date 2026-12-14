@@ -28,6 +28,23 @@ This SourceCut was reimported from the deployed consumer on 2026-11-05.
 Source and installed unit need a separately witnessed reconciliation. A
 readiness PASS does not prove that an iPad or iPhone has selected the node.
 
+## Resolver and snapshot prerequisites
+
+The Mobile/DNS operator provisions the root-owned, nonempty regular file
+`/etc/network-v2/mobile-tailnet-exit/resolv.conf` separately. This repository does
+not establish its resolver payload or a replacement upstream policy. A missing,
+unreadable or unsafe source blocks SourceCut rather than being auto-generated,
+copied from the host default, or treated as repairable drift by this task.
+
+For server READY, the daemon's actual `/etc/resolv.conf` must resolve to the same
+file identity as the configured bind source. Equal bytes at a stale bind target
+do not suffice. READY fences the status/prefs/health observations with the same
+systemd and daemon process instances, control socket ownership, provider
+container ID/process instance and network namespace. The check does not prove
+an unchanged upstream carrier inside the same process/namespace, atomic
+Tailscale preferences, a DNS policy, or any device's route. Neither a transient
+SNAPSHOT_STALE nor RESOLVER_UNVERIFIED authorizes a restart.
+
 ## Client-origin iPad / iPhone acceptance (N8)
 
 The Linux exit node **cannot read another device's active exit-node choice**.
@@ -95,3 +112,16 @@ Measure separately: Tailscale peer direct/relay status, selected
 provider namespace, Gluetun public VPN IP, client-side iOS IPinfo/DNS,
 and no unexpected public direct route. Gluetun's successful health
 check is not sufficient to claim iOS DNS or application non-bypass.
+
+
+The readiness report has independent transportQuality and clientPathSLO
+fields. The service's runtime directory may contain transport-quality.json
+or client-path-slo.json from a trusted local observer. Each file carries
+scope (the filename stem), exitNodeId, peerId, providerNamespace,
+daemonGeneration, observedAt (Unix seconds), and compliant (Boolean).
+The daemon generation is the current boot ID, tailscaled PID and process
+start ticks separated by colons. Files must be regular, owned by the directory
+owner and written atomically in that directory. Group- or world-writable files
+and directories, symlinks, a mismatched daemon or peer, and samples older than
+90 seconds yield UNKNOWN. Server readiness and active iOS paths are reported
+independently of these receipts.

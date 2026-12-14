@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from ..contracts import CapabilityRoute as CapabilityRoute
-from .research_routes import research_capabilities
 
 
 def default_routes() -> dict[str, CapabilityRoute]:
@@ -92,23 +91,7 @@ def default_routes() -> dict[str, CapabilityRoute]:
             tags=("artifact", "evidence", "read", "runtime"),
         ),
     ]
-    research = research_capabilities()
-    existing = {route.capability for route in routes}
-    overlap = existing.intersection(spec.capability for spec in research.values())
-    if overlap:
-        names = ", ".join(sorted(overlap))
-        raise ValueError(f"duplicate default capability route: {names}")
-    for spec in research.values():
-        routes.append(
-            CapabilityRoute(
-                capability=spec.capability,
-                owner_id="research.composition",
-                category="research",
-                owner_tool=None,
-                context_mode="none",
-                truth_boundary=spec.truth_boundary,
-                description=spec.description,
-                tags=spec.tags,
-            )
-        )
-    return {route.capability: route for route in routes}
+    indexed = {route.capability: route for route in routes}
+    if len(indexed) != len(routes):
+        raise ValueError("duplicate default capability route")
+    return indexed

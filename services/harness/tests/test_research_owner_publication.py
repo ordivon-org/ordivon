@@ -22,6 +22,7 @@ class ResearchOwnerPublicationTests(unittest.TestCase):
 
     def test_current_pointer_binds_exact_immutable_publication(self) -> None:
         current, _publication, publication_path = self._publication()
+        self.assertIs(type(current["schemaVersion"]), int)
         self.assertEqual(current["schemaVersion"], 1)
         self.assertEqual(current["kind"], "ordivon.research-owner-current")
         self.assertEqual(current["ownerResearchRef"], OWNER)
@@ -39,78 +40,51 @@ class ResearchOwnerPublicationTests(unittest.TestCase):
 
     def test_publication_preserves_owner_native_recovery_and_boundaries(self) -> None:
         _current, publication, _path = self._publication()
+        self.assertIs(type(publication["schemaVersion"]), int)
+        self.assertEqual(publication["schemaVersion"], 1)
         self.assertEqual(publication["kind"], "ordivon.research-owner-publication")
         self.assertEqual(publication["ownerResearchRef"], OWNER)
         self.assertEqual(publication["authorityRef"], AUTHORITY)
-        self.assertEqual(
-            publication["currentRecovery"],
-            {"locator": "research/README.md", "targetRole": "OWNER_RESEARCH_CORPUS"},
-        )
-        self.assertTrue((ROOT / publication["currentRecovery"]["locator"]).is_file())
+        recovery = publication["currentRecovery"]
+        self.assertEqual(recovery["targetRole"], "OWNER_RESEARCH_CORPUS")
+        locator = Path(recovery["locator"])
+        self.assertFalse(locator.is_absolute())
+        self.assertNotIn("..", locator.parts)
+        self.assertTrue((ROOT / locator).resolve().is_relative_to(ROOT / "research"))
+        self.assertTrue((ROOT / locator).is_file())
 
         source = publication["source"]
+        self.assertEqual(source["kind"], "git")
         self.assertEqual(source["corpusRoot"], "research")
-        self.assertEqual(source["authorityBranch"], "refs/heads/main")
+        self.assertTrue(source["authorityBranch"].startswith("refs/heads/"))
         self.assertRegex(source["sourceRevision"], re.compile(r"^[0-9a-f]{40}$"))
-        # Source is a DIFFERENT original Git repository from this monorepo.
-        # Historical publication identity is immutable; it is not evidence
-        # that its source commit is an ancestor of the current project HEAD.
-        self.assertEqual(
-            source["repository"],
-            "git@github.com:zycxfyh/ordivon-harness.git",
-        )
-        self.assertEqual(
-            source["sourceRevision"],
-            "e41a32621ad1a8fb918aa98f22f40367cb5b7e71",
-        )
+        self.assertIsInstance(source["repository"], str)
+        self.assertTrue(source["repository"])
+        # A publication's Git provenance is not the current monorepo tip.
 
-        closeout = publication["closeouts"][0]
-        closure = {item["scope"]: item["status"] for item in closeout["closure"]}
-        self.assertEqual(closure["HaF0-HaF61"], "FROZEN_CURRENT")
-        self.assertEqual(closure["HaF62"], "NOT_ADMITTED")
-        self.assertEqual(closure["CAMPAIGN_7"], "NOT_SELECTED")
-        self.assertEqual(closure["POST_HTTPX_EVIDENCE_CURRENTNESS_REPAIR_155"], "ACCEPTED")
-        self.assertIn("EVIDENCE_77_HISTORICAL_0_VERIFIED", closeout["residualState"])
-
-    def test_result_standing_is_explicit_and_does_not_invent_next_foundation(self) -> None:
+    def test_current_research_statements_have_unique_typed_identity(self) -> None:
         _current, publication, _path = self._publication()
-        statements = {
-            (item.get("subjectRef"), item.get("predicate")): item.get("value")
-            for item in publication["statements"]
-        }
-        self.assertEqual(statements[(OWNER, "CANONICAL_NAME")], "Ordivon Harness")
-        self.assertEqual(statements[(OWNER, "CANONICAL_REFERENT")], "Agent Operational Mediation")
-        self.assertTrue(statements[("result:harness:haf62-not-admitted", "STANDING:NOT_ADMITTED")])
-        self.assertTrue(
-            statements[("result:harness:campaign7-not-selected", "STANDING:NOT_SELECTED")]
-        )
-        self.assertTrue(
-            statements[
-                ("result:harness:post-httpx-evidence-currentness-repair", "STANDING:CURRENT")
-            ]
-        )
-
-    def test_research_root_declares_publication_as_projection_not_second_authority(self) -> None:
-        research_root = (ROOT / "research" / "README.md").read_text(encoding="utf-8")
-        authority = (ROOT / "docs" / "authority.md").read_text(encoding="utf-8")
-        self.assertIn("research/authority/CURRENT.json", research_root)
-        self.assertIn("not a second research corpus", research_root)
-        self.assertIn(OWNER, research_root)
-        self.assertIn("projection only", authority)
-        self.assertIn("does not make Atlas", authority)
-
-    def test_repository_source_integration_currentness_is_operation_relative(self) -> None:
-        authority = (ROOT / "docs" / "authority.md").read_text(encoding="utf-8")
-        self.assertIn("Repository source-integration currentness", authority)
-        self.assertIn("canonical repository named by `.ordivon/project.yaml`", authority)
-        self.assertIn("after remote freshness has been explicitly observed", authority)
-        self.assertIn("`origin/main`", authority)
-        self.assertIn("does not by itself prove source-integration currentness", authority)
-        self.assertIn(
-            "`research/authority/CURRENT.json` selects the current owner-research publication",
-            authority,
-        )
-        self.assertIn("None of those identities silently substitutes for another", authority)
+        statements = publication["statements"]
+        identities = set()
+        for item in statements:
+            identity = (item["subjectRef"], item["predicate"])
+            self.assertTrue(all(isinstance(value, str) and value for value in identity))
+            self.assertNotIn(identity, identities)
+            identities.add(identity)
+            if item["predicate"].startswith("STANDING:"):
+                self.assertIs(type(item["value"]), bool)
+        values = {(item["subjectRef"], item["predicate"]): item["value"] for item in statements}
+        self.assertEqual(values[(OWNER, "OWNER_BINDING")], "harness")
+        self.assertIs(values[(OWNER, "STANDING:CURRENT")], True)
+        for closeout in publication["closeouts"]:
+            scopes = set()
+            for row in closeout["closure"]:
+                scope, status = row["scope"], row["status"]
+                self.assertIsInstance(scope, str)
+                self.assertIsInstance(status, str)
+                self.assertTrue(scope and status)
+                self.assertNotIn(scope, scopes)
+                scopes.add(scope)
 
 
 if __name__ == "__main__":

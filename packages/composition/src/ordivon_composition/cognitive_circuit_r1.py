@@ -18,6 +18,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from .json_evidence import JSON_INPUT_HELP, json_operand, parse_json_args
 from .json_evidence import (
     CircuitContractError as CircuitContractError,
 )
@@ -208,13 +209,29 @@ def validate_gate_result(
     result: dict[str, Any],
 ) -> None:
     _validate_schema(result, GATE_SCHEMA, "composition gate result")
-    if result["circuitId"] != manifest["circuitId"]:
+    actual_manifest_digest = canonical_digest(manifest)
+    compiled_manifest_digest = compiled.get("manifestDigest")
+    if compiled_manifest_digest != actual_manifest_digest:
+        raise CircuitContractError(
+            f"gate {result['gateId']} compiled manifest digest does not match current manifest"
+        )
+    gates = {gate["id"]: gate for gate in manifest["gateRequirements"]}
+    _validate_gate_binding(manifest["circuitId"], actual_manifest_digest, gates, result)
+
+
+def _validate_gate_binding(
+    circuit_id: str,
+    manifest_digest: str,
+    gates: dict[str, dict[str, Any]],
+    result: dict[str, Any],
+) -> None:
+    """Match one schema-validated result to the current synchronous Manifest cut."""
+    if result["circuitId"] != circuit_id:
         raise CircuitContractError(f"gate {result['gateId']} binds a different circuitId")
-    if result["manifestDigest"] != compiled["manifestDigest"]:
+    if result["manifestDigest"] != manifest_digest:
         raise CircuitContractError(
             f"gate {result['gateId']} binds a stale/different manifest digest"
         )
-    gates = {gate["id"]: gate for gate in manifest["gateRequirements"]}
     gate = gates.get(result["gateId"])
     if gate is None:
         raise CircuitContractError(f"unknown composition gate result: {result['gateId']}")
@@ -229,15 +246,19 @@ def evaluate_gate_results(
     results: list[dict[str, Any]],
 ) -> dict[str, Any]:
     compiled = compile_manifest(manifest)
+    # The current synchronous call already validated and hashed the Manifest.
+    # Reuse its exact cut and index, never a caller-supplied compiled projection.
+    gates = {gate["id"]: gate for gate in manifest["gateRequirements"]}
     by_gate: dict[str, dict[str, Any]] = {}
     for result in results:
-        validate_gate_result(manifest, compiled, result)
+        _validate_schema(result, GATE_SCHEMA, "composition gate result")
+        _validate_gate_binding(manifest["circuitId"], compiled["manifestDigest"], gates, result)
         gate_id = result["gateId"]
         if gate_id in by_gate:
             raise CircuitContractError(f"duplicate composition gate result: {gate_id}")
         by_gate[gate_id] = result
 
-    required = {gate["id"]: gate for gate in manifest["gateRequirements"] if gate["required"]}
+    required = {gate_id: gate for gate_id, gate in gates.items() if gate["required"]}
     missing = sorted(set(required) - set(by_gate))
     unsatisfied = sorted(
         gate_id
@@ -294,29 +315,68 @@ def evaluate_gate_results(
     return projection
 
 
+def explain_workflow(manifest: dict[str, Any], results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Join native workflow declarations to original, bound reports; never fetch evidence."""
+    projection = evaluate_gate_results(manifest, results)
+    reported = {result["gateId"]: result for result in results}
+    return {
+        "schemaVersion": 1,
+        "kind": "ordivon.cognitive-circuit-explanation",
+        "truthRole": "declared-workflow-and-reported-references-not-execution-evidence",
+        "circuitId": manifest["circuitId"],
+        "objectiveRef": manifest["objectiveRef"],
+        "manifestDigest": projection["manifestDigest"],
+        "stages": manifest["stages"],
+        "edges": manifest["edges"],
+        "obligations": [
+            {"requirement": gate, "reportedResult": reported.get(gate["id"])}
+            for gate in manifest["gateRequirements"]
+        ],
+        "gateProjection": projection,
+    }
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(epilog=JSON_INPUT_HELP)
     sub = parser.add_subparsers(dest="command", required=True)
 
     compile_parser = sub.add_parser("compile")
-    compile_parser.add_argument("manifest", type=Path)
+    compile_parser.add_argument("manifest", type=json_operand)
 
-    verify_parser = sub.add_parser("verify-gates")
-    verify_parser.add_argument("manifest", type=Path)
-    verify_parser.add_argument("results", nargs="*", type=Path)
+    for command in ("verify-gates", "explain"):
+        result_parser = sub.add_parser(command)
+        result_parser.add_argument("manifest", type=json_operand)
+        result_parser.add_argument("results", nargs="*", type=json_operand)
 
+    sub.add_parser("claim-schema")
+    sub.add_parser("explain-claim").add_argument("request", type=json_operand)
     return parser
 
 
 def main() -> int:
-    args = _parser().parse_args()
+    args = parse_json_args(_parser())
+    if args.command in ("claim-schema", "explain-claim"):
+        from .claim_explanation import claim_schema, explain_claim
+
+        try:
+            output = (
+                claim_schema()
+                if args.command == "claim-schema"
+                else explain_claim(_load_json(args.request))
+            )
+        except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
+            print(json.dumps({"error": "INVALID_CLAIM", "detail": str(exc)}))
+            return 2
+        print(json.dumps(output, sort_keys=True))
+        return 0
     try:
         manifest = _load_json(args.manifest)
         if args.command == "compile":
             output = compile_manifest(manifest)
         else:
             results = [_load_json(path) for path in args.results]
-            output = evaluate_gate_results(manifest, results)
+            evaluator = explain_workflow if args.command == "explain" else evaluate_gate_results
+            output = evaluator(manifest, results)
     except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
         raise SystemExit(f"cognitive circuit R1 failed: {exc}") from exc
     print(json.dumps(output, indent=2, sort_keys=True))

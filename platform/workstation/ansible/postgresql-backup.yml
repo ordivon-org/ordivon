@@ -151,3 +151,108 @@
     - name: Reload systemd
       ansible.builtin.systemd_service:
         daemon_reload: true
+
+# Explicit existing schema-owner maintenance operation, not routine backup
+# convergence. The caller must satisfy the Runtime operations.md qualified
+# writer, backup and admission-fence obligations before requesting apply.
+- name: Runtime PostgreSQL activity generation maintenance
+  hosts: operations_local
+  become: true
+  become_user: postgres
+  gather_facts: false
+  tags: [never, runtime_activity_generation]
+  tasks:
+    - name: Bind the exact existing Runtime database schema and writer
+      ansible.builtin.assert:
+        that:
+          - runtime_activity_database is defined
+          - runtime_activity_schema is defined
+          - runtime_activity_writer is defined
+          - runtime_activity_database is match('^[a-z_][a-z0-9_]*$')
+          - runtime_activity_schema is match('^[a-z_][a-z0-9_]*$')
+          - runtime_activity_schema not in ['public', 'information_schema']
+          - not runtime_activity_schema.startswith('pg_')
+          - runtime_activity_writer is match('^[a-z_][a-z0-9_]*$')
+    - name: Observe existing migration and writer before any schema change
+      community.postgresql.postgresql_query:
+        login_user: postgres
+        login_db: "{{ runtime_activity_database }}"
+        login_port: "{{ operations_postgres_port }}"
+        login_unix_socket: "{{ operations_postgres_socket }}"
+        query: >-
+          SELECT to_regclass(format('%%I.jobs', %(schema)s)) IS NOT NULL AS jobs_exist,
+                 to_regclass(format('%%I.workspace_job_activity', %(schema)s)) IS NOT NULL AS installed,
+                 EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %(writer)s) AS writer_exists
+        named_args:
+          schema: "{{ runtime_activity_schema }}"
+          writer: "{{ runtime_activity_writer }}"
+      register: runtime_activity_observation
+      check_mode: false
+      changed_when: false
+    - name: Require existing Runtime schema and writer
+      ansible.builtin.assert:
+        that:
+          - runtime_activity_observation.query_result[0].jobs_exist
+          - runtime_activity_observation.query_result[0].writer_exists
+    - name: Apply the exact existing one-shot Runtime migration via native psql
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/psql
+          - -X
+          - -w
+          - -v
+          - ON_ERROR_STOP=1
+          - --host={{ operations_postgres_socket }}
+          - --port={{ operations_postgres_port }}
+          - --dbname={{ runtime_activity_database }}
+          - -f
+          - '-'
+        stdin: "{{ lookup('ansible.builtin.file', playbook_dir + '/../../../services/runtime/crates/ordivon-runtime-core/sql/pg_workspace_activity_generation_r1.sql') }}"
+      environment:
+        PGOPTIONS: >-
+          -c search_path={{ runtime_activity_schema }}
+          -c ordivon.activity_writer_role={{ runtime_activity_writer }}
+          -c lock_timeout=10s -c statement_timeout=120s
+      when:
+        - not ansible_check_mode
+        - not runtime_activity_observation.query_result[0].installed
+    - name: Read existing activity projection contract without replaying migration
+      community.postgresql.postgresql_query:
+        login_user: postgres
+        login_db: "{{ runtime_activity_database }}"
+        login_port: "{{ operations_postgres_port }}"
+        login_unix_socket: "{{ operations_postgres_socket }}"
+        search_path: ["{{ runtime_activity_schema }}"]
+        query: >-
+          SELECT to_regclass('idx_workspace_job_activity_expiry') IS NOT NULL AS index_exists,
+                 (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal
+                    AND tgenabled IN ('O','A') AND
+                    ((tgrelid = 'jobs'::regclass AND tgname IN
+                      ('runtime_workspace_job_activity_insert','runtime_job_birth_immutable'))
+                     OR (tgrelid = 'workspace_job_activity'::regclass AND tgname IN
+                      ('runtime_workspace_activity_monotone','runtime_workspace_activity_no_truncate')))) AS triggers,
+                 has_table_privilege(%(writer)s,'workspace_job_activity','SELECT') AND
+                 has_table_privilege(%(writer)s,'workspace_job_activity','INSERT') AND
+                 has_table_privilege(%(writer)s,'workspace_job_activity','UPDATE') AND
+                 NOT has_table_privilege(%(writer)s,'workspace_job_activity','DELETE') AND
+                 NOT has_table_privilege(%(writer)s,'workspace_job_activity','TRUNCATE') AS writer_ok,
+                 (SELECT count(*) FROM
+                   (SELECT workspace_id, count(*) AS n, max(created_at_ms) AS latest
+                    FROM jobs GROUP BY workspace_id) AS retained
+                   LEFT JOIN workspace_job_activity AS activity USING(workspace_id)
+                   WHERE activity.generation IS NULL OR activity.generation < retained.n
+                      OR activity.last_created_at_ms < retained.latest) AS discrepancies
+        named_args:
+          writer: "{{ runtime_activity_writer }}"
+      register: runtime_activity_contract
+      check_mode: false
+      changed_when: false
+      when: runtime_activity_observation.query_result[0].installed or not ansible_check_mode
+    - name: Verify the existing projection before reporting migration complete
+      ansible.builtin.assert:
+        that:
+          - runtime_activity_contract.query_result[0].index_exists
+          - runtime_activity_contract.query_result[0].triggers == 4
+          - runtime_activity_contract.query_result[0].writer_ok
+          - runtime_activity_contract.query_result[0].discrepancies == 0
+      when: runtime_activity_observation.query_result[0].installed or not ansible_check_mode

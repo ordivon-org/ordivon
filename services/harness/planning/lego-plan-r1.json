@@ -12,7 +12,13 @@
       "scripts/agent_automation_mcp_deploy.py",
       "tests/test_agent_automation_mcp_deploy.py",
       "systemd/ordivon-agent-automation-mcp.service",
-      "config/agent-automation.toml"
+      "config/agent-automation.toml",
+      "src/ordivon_harness/ordivon/run_contract.py",
+      "src/ordivon_harness/ordivon/turn_projection.py",
+      "formal/ProviderClaimR1.tla",
+      "formal/ConversationBindingCutoverR1.tla",
+      "src/ordivon_harness/ordivon/runtime_lowering.py",
+      "src/ordivon_harness/ordivon/cognition_admission.py"
     ]
   },
   "nodes": [
@@ -23,6 +29,12 @@
       "responsibility": "Bind one exact Harness Run contract, provider/tool affordances, budgets, and caller context.",
       "authority": "Harness",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_harness/ordivon/run_contract.py"
+      },
       "sharedRefs": [
         "L01"
       ],
@@ -49,10 +61,17 @@
       "responsibility": "Compile current model cognition from durable working set, current ingress, and attempt context rather than replaying complete history.",
       "authority": "Harness",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_harness/ordivon/turn_projection.py"
+      },
       "sharedRefs": [
         "L02"
       ],
       "evidence": [
+        "src/ordivon_harness/ordivon/turn_projection.py",
         "README.md",
         "ARCHITECTURE.md"
       ],
@@ -71,6 +90,12 @@
       "responsibility": "Turn model/tool proposals into exact admitted actions without treating intent as authority.",
       "authority": "Harness",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "formal/ProviderClaimR1.tla"
+      },
       "sharedRefs": [
         "L03"
       ],
@@ -97,6 +122,12 @@
       "responsibility": "Bind admitted tool intents to physical evidence while preserving ambiguous-effect semantics.",
       "authority": "Harness with Runtime foreign evidence",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "formal/ConversationBindingCutoverR1.tla"
+      },
       "sharedRefs": [
         "L09"
       ],
@@ -172,6 +203,12 @@
       "responsibility": "Translate an admitted model-facing Runtime tool call into an exact native Runtime operation and JSON request while preserving fixed execution binding, Tool Grant path/execution constraints and replay-safe external request identity; multiple existing bridges consume this shared lowering.",
       "authority": "Harness tool-call translation only; does not grant Runtime execution, access, credentials or physical effects",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_harness/ordivon/runtime_lowering.py"
+      },
       "sharedRefs": [],
       "evidence": [
         "src/ordivon_harness/ordivon/runtime_lowering.py",
@@ -179,7 +216,13 @@
         "src/ordivon_harness/ordivon/adaptive_edit_bridge.py",
         "tests/test_p0_execution_binding.py",
         "src/ordivon_harness/plugin_gateway_effect.py",
-        "tests/test_plugin_gateway_effect.py"
+        "tests/plugin_gateway_fixtures.py",
+        "tests/test_plugin_gateway_admission.py",
+        "tests/test_plugin_gateway_artifacts.py",
+        "tests/test_plugin_gateway_claim.py",
+        "tests/test_plugin_gateway_effect.py",
+        "tests/test_plugin_gateway_factory.py",
+        "tests/test_plugin_gateway_receipt.py"
       ],
       "dependencies": [
         "H01",
@@ -218,6 +261,12 @@
       "responsibility": "Admit exact proposed WorkingSet mutation or caller-ingress promotion only against current selected cognition and an explicitly installed handler, independently of projecting the model's next context.",
       "authority": "Harness cognition mutation admission only; durable WorkingSet persistence belongs to supplied handlers and continuity verification",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_harness/ordivon/cognition_admission.py"
+      },
       "sharedRefs": [],
       "evidence": [
         "src/ordivon_harness/ordivon/cognition_admission.py",

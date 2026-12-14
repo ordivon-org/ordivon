@@ -11,6 +11,11 @@ use ordivon_harness_core::{CanonicalDocument, CanonicalRef};
 
 use super::{corrupted, ReadError};
 
+mod effect_refs;
+mod unknown_receipt;
+pub(crate) use effect_refs::invalid_typed_effect_reference;
+pub(crate) use unknown_receipt::{unknown_stop_code, validate_unknown_stop_receipt};
+
 const CONTRACT_FIELDS: &[&str] = &[
     "schemaVersion",
     "kind",

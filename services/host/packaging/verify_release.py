@@ -9,6 +9,8 @@ No database connection, credential, new registry or external effect is needed.
 import asyncio
 import hashlib
 import json
+import stat
+import sys
 from importlib.metadata import version
 from pathlib import Path
 
@@ -44,7 +46,15 @@ def native_tool_contract_digest(tools: list) -> str:
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
+def verify_service_entrypoint(venv: Path) -> None:
+    """Check the installer's a+rX contract for the native DynamicUser launcher."""
+    mode = (venv / "bin/ordivon-host-v2-mcp").stat().st_mode
+    if not stat.S_ISREG(mode) or mode & 0o555 != 0o555:
+        raise ValueError("Host service launcher is not a readable executable")
+
+
 async def main() -> None:
+    verify_service_entrypoint(Path(sys.prefix))
     # tools/list is protocol discovery; it does not require any Host DB query.
     async with Client(build_server("postgresql://unused.invalid/unused"), raise_exceptions=True) as client:
         listed = await client.list_tools()

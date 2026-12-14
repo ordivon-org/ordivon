@@ -924,6 +924,67 @@ theorem impact_monotone_in_declared_edges {α : Type}
   | successor a b _ hab ih =>
       exact ImpactReach.successor a b ih (hedge a b hab)
 
+-- A newly selected project with no downstream seams contributes only
+-- itself. More generally the added roots may already be forward closed.
+theorem impact_add_closed_roots {α : Type}
+    (edge : α → α → Prop) (roots added : α → Prop)
+    (closed : ∀ x y, added x → edge x y → added y) (x : α) :
+    ImpactReach edge (fun y => roots y ∨ added y) x ↔
+      ImpactReach edge roots x ∨ added x := by
+  constructor
+  · apply impact_least_forward_closed edge _ (fun y => ImpactReach edge roots y ∨ added y)
+    · intro y hy
+      exact hy.imp_left (ImpactReach.origin y)
+    · intro y z hy h
+      exact hy.imp (fun r => ImpactReach.successor y z r h) (fun a => closed y z a h)
+  · intro hx
+    cases hx with
+    | inl r =>
+      exact impact_least_forward_closed edge roots _
+        (fun y h => ImpactReach.origin y (.inl h))
+        (fun y z h e => ImpactReach.successor y z h e) x r
+    | inr a => exact ImpactReach.origin x (.inr a)
+
+-- Moving from a legacy task label to a native project path must transport
+-- the selected roots, all dependency edges and the separately added tests.
+-- Only production edges participate in the closure.
+theorem impact_relabel {α β : Type} (f : α → β)
+    (covers : ∀ y, ∃ x, f x = y)
+    (edge : α → α → Prop) (edge' : β → β → Prop)
+    (roots tests : α → Prop) (roots' tests' : β → Prop)
+    (hr : ∀ x, roots x ↔ roots' (f x))
+    (he : ∀ x y, edge x y ↔ edge' (f x) (f y))
+    (ht : ∀ x, tests x ↔ tests' (f x)) (x : α) :
+    (ImpactReach edge roots x ∨ tests x) ↔
+      (ImpactReach edge' roots' (f x) ∨ tests' (f x)) := by
+  have forward := impact_least_forward_closed edge roots
+    (fun a => ImpactReach edge' roots' (f a))
+    (fun a h => ImpactReach.origin _ ((hr a).mp h))
+    (fun a b h e => ImpactReach.successor _ _ h ((he a b).mp e))
+  have back : ∀ y, ImpactReach edge' roots' y → ∀ a, f a = y → ImpactReach edge roots a := by
+    apply impact_least_forward_closed
+    · intro y h a eq
+      exact ImpactReach.origin _ ((hr a).mpr (eq.symm ▸ h))
+    · intro y z ih e b eq
+      obtain ⟨a, ha⟩ := covers y
+      exact ImpactReach.successor a b (ih a ha) ((he a b).mpr (by rw [ha, eq]; exact e))
+  exact or_congr ⟨forward x, fun h => back (f x) h x rfl⟩ (ht x)
+
+-- A newly observed test read adds only its consumer. Even after changing
+-- project names, there is no closure step from the added tests to products.
+theorem impact_relabel_test_delta {α β : Type} (f : α → β)
+    (covers : ∀ y, ∃ x, f x = y)
+    (edge : α → α → Prop) (edge' : β → β → Prop)
+    (roots tests : α → Prop) (roots' tests' added : β → Prop)
+    (hr : ∀ x, roots x ↔ roots' (f x))
+    (he : ∀ x y, edge x y ↔ edge' (f x) (f y))
+    (ht : ∀ x, tests' (f x) ↔ tests x ∨ added (f x)) (x : α) :
+    (ImpactReach edge' roots' (f x) ∨ tests' (f x)) ↔
+      (ImpactReach edge roots x ∨ tests x) ∨ added (f x) := by
+  have transport := impact_relabel f covers edge edge' roots
+    (fun a => tests a ∨ added (f a)) roots' tests' hr he (fun a => (ht a).symm) x
+  exact transport.symm.trans or_assoc.symm
+
 -- The three-valued result distinguishes RECHECK, UNKNOWN and mere reuse
 -- CANDIDATE. The logical status is not a verifier PASS or proof-admission.
 inductive ImpactStanding where
@@ -1011,6 +1072,9 @@ end OrdivonR21
 
 #print axioms OrdivonR21.impact_least_forward_closed
 #print axioms OrdivonR21.impact_monotone_in_declared_edges
+#print axioms OrdivonR21.impact_add_closed_roots
+#print axioms OrdivonR21.impact_relabel
+#print axioms OrdivonR21.impact_relabel_test_delta
 #print axioms OrdivonR21.recheck_dominates_unknown
 #print axioms OrdivonR21.unrelated_lego_not_impacted
 
@@ -1914,12 +1978,88 @@ theorem new_live_consumer_invalidates_old_negative_observation :
     exact hLive
   · exact ⟨.b, OrdivonR21.real_consumer_must_be_rechecked, rfl⟩
 
+-- Consumer-rooted replacement is stronger than a zero-reference search.
+-- Review covers obligations, not just consumer names. A Cut denotes the
+-- exact Spec/source/input/environment/readset subject (qualification is
+-- external); Observation includes the contract-relevant effect and error.
+-- This predicate does not authorize physical deletion, or prove that the
+-- independently supplied demand frontier is complete.
+def DemandEquivalent {Cut Consumer Scenario Observation : Type}
+    (cut : Cut) (required : Consumer → Scenario → Prop)
+    (before after : Cut → Consumer → Scenario → Observation) : Prop :=
+  ∀ consumer scenario, required consumer scenario →
+    before cut consumer scenario = after cut consumer scenario
+
+-- Cooperative review is a qualified cover of consumer × scenario cells.
+-- There is no required number of reviewers and no voting rule: scope and
+-- qualification, not repeated agreement, justify the inference.
+theorem equivalent_of_qualified_review_cover
+    {Reviewer Cut Consumer Scenario Observation : Type}
+    (cut : Cut) (required : Consumer → Scenario → Prop)
+    (before after : Cut → Consumer → Scenario → Observation)
+    (qualified : Reviewer → Cut → Prop)
+    (covered : Reviewer → Cut → Consumer → Scenario → Prop)
+    (hCover : ∀ c s, required c s →
+      ∃ r, qualified r cut ∧ covered r cut c s)
+    (hEvidence : ∀ r c s, qualified r cut → covered r cut c s →
+      before cut c s = after cut c s) :
+    DemandEquivalent cut required before after := by
+  intro c s need
+  obtain ⟨r, hQualified, hCovered⟩ := hCover c s need
+  exact hEvidence r c s hQualified hCovered
+
+-- One real incompatible demanded observation refutes a redundancy claim,
+-- independently of the number of positive reviews or passed other cells.
+theorem one_required_counterexample_refutes_equivalence
+    {Cut Consumer Scenario Observation : Type}
+    (cut : Cut) (required : Consumer → Scenario → Prop)
+    (before after : Cut → Consumer → Scenario → Observation)
+    (c : Consumer) (s : Scenario) (need : required c s)
+    (different : before cut c s ≠ after cut c s) :
+    ¬ DemandEquivalent cut required before after := by
+  intro equivalent
+  exact different (equivalent c s need)
+
+-- Every named consumer was reviewed for a normal scenario; the recovery
+-- scenario was not. Consumer-name coverage alone cannot qualify removal.
+theorem named_consumer_coverage_without_scenarios_insufficient :
+    (∀ c : Unit, ∃ s : Bool,
+      (fun (_ : Unit) (_ : Unit) (_ : Bool) => false) () c s =
+      (fun (_ : Unit) (_ : Unit) (s : Bool) => s) () c s) ∧
+    ¬ DemandEquivalent () (fun (_ : Unit) (_ : Bool) => True)
+      (fun _ _ _ => false) (fun _ _ s => s) := by
+  constructor
+  · intro c
+    exact ⟨false, rfl⟩
+  · intro h
+    have wrong : false = true := h () true trivial
+    contradiction
+
+-- A fully reviewed old cut cannot certify the same named obligation at a
+-- new cut when a relevant observation changes. Valid transport would need
+-- a separate refinement/readset theorem rather than a Host ACK.
+theorem stale_exact_subject_review_insufficient :
+    DemandEquivalent false (fun (_ : Unit) (_ : Unit) => True)
+      (fun _ _ _ => false) (fun cut _ _ => cut) ∧
+    ¬ DemandEquivalent true (fun (_ : Unit) (_ : Unit) => True)
+      (fun _ _ _ => false) (fun cut _ _ => cut) := by
+  constructor
+  · intro _ _ _
+    rfl
+  · intro h
+    have wrong : false = true := h () () trivial
+    contradiction
+
 end OrdivonR21.RetirementClosure
 
 #print axioms OrdivonR21.RetirementClosure.no_live_consumer_if_closed_and_current
 #print axioms OrdivonR21.RetirementClosure.no_match_without_coverage_is_not_safe
 #print axioms OrdivonR21.RetirementClosure.new_edge_invalidates_old_negative_observation
 #print axioms OrdivonR21.RetirementClosure.new_live_consumer_invalidates_old_negative_observation
+#print axioms OrdivonR21.RetirementClosure.equivalent_of_qualified_review_cover
+#print axioms OrdivonR21.RetirementClosure.one_required_counterexample_refutes_equivalence
+#print axioms OrdivonR21.RetirementClosure.named_consumer_coverage_without_scenarios_insufficient
+#print axioms OrdivonR21.RetirementClosure.stale_exact_subject_review_insufficient
 
 -- Stateful/effectful relation for this particular model.
 -- I,O,S,pre,post,visible eff are instantiated here. Invariants, cost,
@@ -2052,3 +2192,212 @@ theorem empty_relation_fails_real_initial_coverage :
 #print axioms empty_relation_fails_real_initial_coverage
 
 end OrdivonR21
+
+-- Scope: extensional set membership, with a separate presence bit for empty keys.
+-- Does not model allocator failure, Rust implementation or physical effects.
+namespace EvidenceUnion
+def Cell (α : Type) := Option (α → Prop)
+def member {α : Type} (c : Cell α) (x : α) : Prop :=
+  match c with
+  | none => False
+  | some s => s x
+def present {α : Type} (c : Cell α) : Bool := c.isSome
+def old {α : Type} (c : Cell α) (m : α → Prop) : Cell α :=
+  some (fun x => member c x ∨ m x)
+def new {α : Type} (c : Cell α) (m : α → Prop) : Cell α :=
+  match c with
+  | none => some m
+  | some s => some (fun x => s x ∨ m x)
+def equiv {α : Type} (a b : Cell α) : Prop :=
+  present a = present b ∧ ∀ x, member a x ↔ member b x
+theorem step_equiv {α : Type} (c : Cell α) (m : α → Prop) :
+    equiv (old c m) (new c m) := by
+  cases c with
+  | none =>
+    constructor
+    · rfl
+    · intro x
+      change (False ∨ m x) ↔ m x
+      exact ⟨fun h => h.elim False.elim id, Or.inr⟩
+  | some s =>
+    exact ⟨rfl, fun _ => Iff.rfl⟩
+theorem new_congr {α : Type} (a b : Cell α) (m : α → Prop)
+    (h : equiv a b) : equiv (new a m) (new b m) := by
+  cases a with
+  | none =>
+    cases b with
+    | none => exact ⟨rfl, fun _ => Iff.rfl⟩
+    | some b => have h' := h.1; contradiction
+  | some a =>
+    cases b with
+    | none => have h' := h.1; contradiction
+    | some b =>
+      refine ⟨rfl, ?_⟩
+      intro x
+      change (a x ∨ m x) ↔ (b x ∨ m x)
+      exact or_congr (h.2 x) Iff.rfl
+theorem equiv_trans {α : Type} {a b c : Cell α}
+    (h : equiv a b) (k : equiv b c) : equiv a c :=
+  ⟨h.1.trans k.1, fun x => (h.2 x).trans (k.2 x)⟩
+theorem trace_refinement {α : Type} (ms : List (α → Prop))
+    (a b : Cell α) (h : equiv a b) :
+    equiv (ms.foldl old a) (ms.foldl new b) := by
+  induction ms generalizing a b with
+  | nil => exact h
+  | cons m rest ih =>
+    exact ih (old a m) (new b m) (equiv_trans (step_equiv a m) (new_congr a b m h))
+theorem empty_key_observable {α : Type} :
+    ¬ equiv (none : Cell α) (some (fun _ => False)) := by
+  intro h
+  have h' := h.1
+  contradiction
+#print axioms step_equiv
+#print axioms trace_refinement
+#print axioms empty_key_observable
+end EvidenceUnion
+
+-- The caller supplies the real Git delta (both sides of a rename), head
+-- source_partition matches and the existing execution-path check. The model
+-- makes no claim about Git decoding, speculative paths or task execution.
+namespace OrdivonR21.GitPathAdmission
+
+inductive Change where
+  | present (labels : List String)
+  | deleted
+
+structure Input where
+  change : Change
+  projectOK : Bool
+
+def uniqueNow : Change → Bool
+  | .present [_] | .deleted => true
+  | .present _ => false
+
+def covered : Change → Prop
+  | .present labels => ∃ label, labels = [label]
+  | .deleted => True
+
+theorem uniqueNow_iff (c : Change) : uniqueNow c ↔ covered c := by
+  cases c with
+  | deleted => simp [uniqueNow, covered]
+  | present xs =>
+    cases xs with
+    | nil => simp [uniqueNow, covered]
+    | cons x rest => cases rest <;> simp [uniqueNow, covered]
+
+variable {Plan : Type} (observe : String → Input) (previous : List String → Option Plan)
+
+def ready (paths : List String) : Bool :=
+  paths.all fun p => (observe p).projectOK && uniqueNow (observe p).change
+
+def project (paths : List String) : Option Plan :=
+  if ready observe paths then previous paths else none
+
+theorem ready_iff (paths : List String) :
+    ready observe paths ↔ ∀ p ∈ paths, (observe p).projectOK ∧ covered (observe p).change := by
+  simp [ready, List.all_eq_true, uniqueNow_iff]
+
+-- Rejection is an observable result. Do not discard invalid inputs by
+-- narrowing the contract's assumption or filtering paths before selection.
+def contract : IOContract (List String) (Option Plan) where
+  assume _ := True
+  guarantee paths output := ∀ plan, output = some plan ↔ previous paths = some plan ∧
+    ∀ p ∈ paths, (observe p).projectOK ∧ covered (observe p).change
+
+theorem exact : Implements (contract observe previous)
+    (fun paths output => output = project observe previous paths) := by
+  constructor
+  · intro paths output _ same plan
+    rw [same, ← ready_iff]
+    by_cases h : ready observe paths <;> simp [project, h]
+  · exact fun paths _ => ⟨_, rfl⟩
+
+theorem batch (xs ys : List String) :
+    ready observe (xs ++ ys) = (ready observe xs && ready observe ys) := by
+  simp [ready]
+
+theorem same_members {xs ys : List String} (members : ∀ p, p ∈ xs ↔ p ∈ ys) :
+    ready observe xs = ready observe ys := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [ready_iff, members]
+
+theorem one_bad_path {paths : List String} {p : String} (member : p ∈ paths)
+    (bad : (observe p).projectOK = false ∨ ¬ covered (observe p).change) :
+    project observe previous paths = none := by
+  have denied : ¬ ready observe paths := by
+    intro ok
+    obtain ⟨registered, unique⟩ := (ready_iff observe paths).mp ok p member
+    exact bad.elim (fun reject => Bool.noConfusion (registered.symm.trans reject)) (· unique)
+  simp [project, denied]
+
+theorem previous_rejection (paths : List String) (rejected : previous paths = none) :
+    project observe previous paths = none := by
+  simp [project, rejected]
+
+theorem keep_deletion (p : String) (paths : List String)
+    (gone : (observe p).change = .deleted) :
+    project observe previous (p :: paths) =
+      if (observe p).projectOK && ready observe paths then previous (p :: paths) else none := by
+  simp [project, ready, gone, uniqueNow]
+
+private def fixture : String → Input
+  | "old" => ⟨.deleted, true⟩
+  | "blocked" => ⟨.deleted, false⟩
+  | "region" => ⟨.present ["REGION:ordinary"], true⟩
+  | "restricted" => ⟨.present ["REGION:ordinary"], false⟩
+  | "gap" => ⟨.present [], true⟩
+  | "overlap" => ⟨.present ["a", "b"], true⟩
+  | _ => ⟨.present ["ROOT:current"], true⟩
+
+example : project fixture some ["old", "new"] = some ["old", "new"] := by decide
+example : project fixture some ["old", "gap", "new"] = none := by decide
+example : project fixture some ["new", "overlap"] = none := by decide
+example : project fixture some ["region"] = some ["region"] := by decide
+example : project fixture some ["restricted"] = none := by decide
+example : project fixture some ["blocked"] = none := by decide
+
+#print axioms exact
+#print axioms one_bad_path
+#print axioms keep_deletion
+end OrdivonR21.GitPathAdmission
+
+namespace OrdivonR21.MiseInputs
+
+-- Inputs denote path predicates on the subject commit. The finite Git/Mise
+-- differential checks interpretation of declarations separately.
+variable {Project Path : Type} (shared : Path → Bool)
+  (localOrMoved inputs : Project → Path → Bool)
+
+def impacted (p : Project) (delta : List Path) : Bool :=
+  delta.any fun x => shared x || localOrMoved p x || inputs p x
+
+theorem batch (p : Project) (xs ys : List Path) :
+    impacted shared localOrMoved inputs p (xs ++ ys) =
+      (impacted shared localOrMoved inputs p xs || impacted shared localOrMoved inputs p ys) := by
+  simp [impacted]
+
+theorem congruent (before : Project → Path → Bool) (p : Project) (delta : List Path)
+    (same : ∀ x ∈ delta, inputs p x = before p x) :
+    impacted shared localOrMoved inputs p delta = impacted shared localOrMoved before p delta := by
+  induction delta with
+  | nil => rfl
+  | cons x xs ih =>
+    have rest := ih (fun y hy => same y (List.mem_cons_of_mem x hy))
+    simp only [impacted, List.any_cons] at rest ⊢
+    rw [rest, same x (by simp)]
+
+theorem direct (p : Project) (delta : List Path) (x : Path) (changed : x ∈ delta)
+    (read : inputs p x = true) :
+    impacted shared localOrMoved inputs p delta = true := by
+  exact List.any_eq_true.mpr ⟨x, changed, by simp [read]⟩
+
+theorem preserve (p : Project) (delta : List Path) (x : Path) (changed : x ∈ delta)
+    (existing : shared x || localOrMoved p x) :
+    impacted shared localOrMoved inputs p delta = true := by
+  exact List.any_eq_true.mpr ⟨x, changed, by simp [existing]⟩
+
+#print axioms batch
+#print axioms congruent
+#print axioms direct
+#print axioms preserve
+end OrdivonR21.MiseInputs

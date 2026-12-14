@@ -65,8 +65,8 @@ kill -0 "$PIDA"
 kill -0 "$PIDB"
 [ -S "/var/run/wireguard/$WA.sock" ]
 [ -S "/var/run/wireguard/$WB.sock" ]
-ip netns exec "$A" ip -d link show "$WA" | grep -q 'tun type tun'
-ip netns exec "$B" ip -d link show "$WB" | grep -q 'tun type tun'
+ip netns exec "$A" ip -d link show "$WA" | grep 'tun type tun' >/dev/null
+ip netns exec "$B" ip -d link show "$WB" | grep 'tun type tun' >/dev/null
 echo userspace-wireguard-implementation=PASS
 
 ip -n "$A" addr add 10.213.0.1/30 dev "$WA"

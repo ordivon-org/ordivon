@@ -5,8 +5,10 @@ from typing import Any
 
 from ordivon_gateway.contracts import CapabilityDescriptor, CapabilityProjection
 from ordivon_gateway.logic.capability_projection import (
+    SearchTerms,
     project_capability_search,
     project_execution_capability,
+    rank_capabilities,
 )
 from ordivon_gateway.logic.routing import default_routes
 from ordivon_gateway.service import GatewayService
@@ -412,8 +414,12 @@ def test_pure_search_projection_preserves_ranked_contract_and_unknown_truth() ->
     result = project_capability_search(
         projection,
         query="linux",
-        category="execution",
-        owner_id="runtime.linux",
+        ranking=rank_capabilities(
+            map(SearchTerms.from_route, projection.capabilities),
+            query="linux",
+            category="execution",
+            owner_id="runtime.linux",
+        ),
         limit=4,
         include_unavailable=False,
     )
@@ -433,8 +439,12 @@ def test_pure_search_projection_preserves_ranked_contract_and_unknown_truth() ->
         project_capability_search(
             projection,
             query="linux",
-            category="execution",
-            owner_id=None,
+            ranking=rank_capabilities(
+                map(SearchTerms.from_route, projection.capabilities),
+                query="linux",
+                category="execution",
+                owner_id=None,
+            ),
             limit=10,
             include_unavailable=True,
         ).total_matches
@@ -461,8 +471,12 @@ def test_pure_search_projection_does_not_confer_execution_authority() -> None:
     result = project_capability_search(
         projection,
         query="execution.linux",
-        category=None,
-        owner_id=None,
+        ranking=rank_capabilities(
+            map(SearchTerms.from_route, projection.capabilities),
+            query="execution.linux",
+            category=None,
+            owner_id=None,
+        ),
         limit=10,
         include_unavailable=False,
     )

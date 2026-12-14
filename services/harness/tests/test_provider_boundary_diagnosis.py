@@ -87,6 +87,32 @@ class ProviderBoundaryDiagnosisTests(unittest.TestCase):
         self.assertEqual(value["providerAdmission"], "UNRESOLVED")
         self.assertFalse(value["humanVerificationEligible"])
 
+    def test_substrate_evidence_gap_is_explicit_without_changing_provider_action(self) -> None:
+        scenarios = [
+            ({}, "UNKNOWN", "SUBSTRATE_HEALTH_MISSING"),
+            ({"substrateHealth": None}, "UNKNOWN", "SUBSTRATE_HEALTH_NULL"),
+            ({"substrateHealth": []}, "UNKNOWN", "SUBSTRATE_HEALTH_INVALID"),
+            ({"substrateHealth": {}}, "UNKNOWN", "HEALTH_FIELD_MISSING"),
+            ({"substrateHealth": {"healthy": None}}, "UNKNOWN", "HEALTH_NOT_OBSERVED"),
+            ({"substrateHealth": {"healthy": 1}}, "UNKNOWN", "HEALTH_FIELD_INVALID"),
+            ({"substrateHealth": {"healthy": True, "token": "not-for-projection"}}, "HEALTHY", "HEALTH_OBSERVED"),
+            ({"substrateHealth": {"healthy": False}}, "UNHEALTHY", "HEALTH_OBSERVED"),
+        ]
+        for row, expected, reason in scenarios:
+            with self.subTest(row=row):
+                value = diagnose_provider_preflight({"standing": "CHALLENGE_GATED", **row})
+                self.assertEqual(value["substrateStanding"], expected)
+                self.assertEqual(value["substrateObservation"]["reason"], reason)
+                self.assertEqual(value["substrateObservation"]["nextAction"],
+                                 "REOBSERVE_SUBSTRATE_HEALTH" if expected == "UNKNOWN" else "NONE")
+                self.assertNotIn("not-for-projection", repr(value["substrateObservation"]))
+                self.assertEqual(value["providerAction"], "PRE_EFFECT_HOLD")
+                self.assertFalse(value["automaticInfrastructureMutationAllowed"])
+        resolved = diagnose_provider_preflight({"standing": "CHALLENGE_GATED",
+                                                "substrateHealth": {"healthy": True}})
+        self.assertEqual(resolved["substrateStanding"], "HEALTHY")
+        self.assertEqual(resolved["providerAction"], "PRE_EFFECT_HOLD")
+
     def test_policy_projects_single_action_table_and_r9_reference(self) -> None:
         value = provider_boundary_policy()
         self.assertEqual(value["policyVersion"], "provider-boundary-r2")

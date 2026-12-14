@@ -6,26 +6,43 @@
     "id": "ordivon-composition-r1",
     "purpose": "Bind the source-implemented task-local LEGO contracts and verifier/consumer seams to the existing Git-backed graph without turning Composition into another execution, proof or domain authority.",
     "sourceEvidence": [
+      "src/ordivon_composition/operation_contract_r1.py",
+      "tests/test_finance_registration_consumer.py",
+      "tests/test_operation_contract_r1.py",
       "README.md",
       "src/ordivon_composition/__init__.py",
       "src/ordivon_composition/cognitive_circuit_r1.py",
+      "src/ordivon_composition/schemas/cognitive-circuit-manifest-v1.schema.json",
       "src/ordivon_composition/interface_contract_r2.py",
+      "src/ordivon_composition/schemas/interface-compatibility-result-v1.schema.json",
       "src/ordivon_composition/verification_obligation_r1.py",
+      "src/ordivon_composition/verification_impact.py",
+      "src/ordivon_composition/schemas/verification-obligation-set-v1.schema.json",
       "src/ordivon_composition/successor_contract_r1.py",
+      "src/ordivon_composition/schemas/successor-contract-v1.schema.json",
       "tests/test_cognitive_circuit_r1.py",
       "tests/test_interface_contract_core.py",
       "tests/test_verification_obligation_r1.py",
+      "tests/test_verification_source_readset_r1.py",
+      "tests/test_verification_obligation_contract_r1.py",
+      "tests/test_verification_proof_impact_r1.py",
+      "tests/test_verification_environment_impact_r1.py",
+      "tests/test_verification_manifest_impact_r1.py",
+      "tests/test_verification_recursive_impact_r1.py",
+      "tests/test_verification_git_sourcecut_r1.py",
       "tests/test_successor_contract_r1.py",
       "src/ordivon_composition/effect_reconciliation_r1.py",
       "tests/test_effect_reconciliation_r1.py",
+      "tests/test_effect_reads.py",
       "formal/EffectReplayFence.tla",
       "formal/EffectReplayFence.cfg",
       "scripts/verify_effect_replay_formal.sh",
       "tests/test_identity_token_grammar.py",
       "docs/IDENTITY_TOKEN_GRAMMAR_20261031.md",
-      "packages/composition/src/ordivon_composition/cross_domain_binding_r3.py",
-      "packages/composition/src/ordivon_composition/web_security_gate_r3.py",
-      "packages/composition/src/ordivon_composition/research_artifact_gate_r3.py",
+      "src/ordivon_composition/cross_domain_binding_r3.py",
+      "src/ordivon_composition/schemas/cross-domain-verification-r3-binding.schema.json",
+      "src/ordivon_composition/web_security_gate_r3.py",
+      "src/ordivon_composition/research_artifact_gate_r3.py",
       "tests/test_cross_domain_verification_r3.py"
     ]
   },
@@ -37,6 +54,12 @@
       "responsibility": "Validate and deterministically compile a bounded typed DAG manifest; qualify exact verifier-owned gate evidence without claiming domain completion.",
       "authority": "Composition source contract only, verifier/domain semantic authority remains outside",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_composition/schemas/cognitive-circuit-manifest-v1.schema.json"
+      },
       "inputs": [
         "typed circuit manifest, node/gate edges and declared assumptions",
         "gate-result report and immutable manifest digest"
@@ -52,6 +75,7 @@
       ],
       "evidence": [
         "src/ordivon_composition/cognitive_circuit_r1.py",
+        "src/ordivon_composition/schemas/cognitive-circuit-manifest-v1.schema.json",
         "tests/test_cognitive_circuit_r1.py",
         "tests/test_identity_token_grammar.py"
       ],
@@ -80,6 +104,12 @@
       "responsibility": "Evaluate explicitly declared interface compatibility, provenance and evidence currentness independently of provider execution.",
       "authority": "Composition source contract only, verifier/domain semantic authority remains outside",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_composition/schemas/interface-compatibility-result-v1.schema.json"
+      },
       "inputs": [
         "typed provider/consumer interface declaration and mapping",
         "effect/authority scopes and qualified evidence observation"
@@ -94,6 +124,7 @@
       ],
       "evidence": [
         "src/ordivon_composition/interface_contract_r2.py",
+        "src/ordivon_composition/schemas/interface-compatibility-result-v1.schema.json",
         "tests/test_interface_contract_core.py",
         "tests/test_identity_token_grammar.py"
       ],
@@ -125,6 +156,12 @@
       "responsibility": "Project declared Composition gates and accepted exact verifier bindings into deterministic task-local proof obligations without discovering or executing verifiers.",
       "authority": "Composition source contract only, verifier/domain semantic authority remains outside",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_composition/schemas/verification-obligation-set-v1.schema.json"
+      },
       "inputs": [
         "validated compiled manifest, gate requirements and verifier binding declarations"
       ],
@@ -139,7 +176,8 @@
       ],
       "evidence": [
         "src/ordivon_composition/verification_obligation_r1.py",
-        "tests/test_verification_obligation_r1.py",
+        "src/ordivon_composition/schemas/verification-obligation-set-v1.schema.json",
+        "tests/test_verification_obligation_contract_r1.py",
         "tests/test_identity_token_grammar.py"
       ],
       "dependencies": [
@@ -169,6 +207,12 @@
       "responsibility": "Compare exact bounded SourceCut/contract/proof/assumption changes and propagate typed proof impact while preserving UNKNOWN and conditional reuse standing.",
       "authority": "Composition source contract only, verifier/domain semantic authority remains outside",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_composition/verification_impact.py"
+      },
       "inputs": [
         "prior/current scoped graph, proof dependencies, source deltas and external assumption inputs"
       ],
@@ -181,8 +225,18 @@
         "Existing graph/impact tests check unindexed source, dynamic edges, relation membership, cycles and independent impact oracle."
       ],
       "evidence": [
+        "src/ordivon_composition/operation_contract_r1.py",
+        "tests/test_finance_registration_consumer.py",
+        "tests/test_operation_contract_r1.py",
         "src/ordivon_composition/verification_obligation_r1.py",
-        "tests/test_verification_obligation_r1.py"
+        "src/ordivon_composition/verification_impact.py",
+        "tests/test_verification_obligation_r1.py",
+        "tests/test_verification_source_readset_r1.py",
+        "tests/test_verification_proof_impact_r1.py",
+        "tests/test_verification_environment_impact_r1.py",
+        "tests/test_verification_manifest_impact_r1.py",
+        "tests/test_verification_recursive_impact_r1.py",
+        "tests/test_verification_git_sourcecut_r1.py"
       ],
       "dependencies": [
         "C01",
@@ -196,12 +250,17 @@
       ],
       "consumerBindings": [
         {
-          "path": "packages/composition/src/ordivon_composition/effect_reconciliation_r1.py",
-          "operation": "qualify_execution_effect_frontier invokes select_impacted_obligations to propagate exact effect uncertainty into task-local dependent proofs",
-          "standing": "SOURCE_AST_DIRECT_IMPORT_AND_CALL; NATIVE_TEST_CONSUMER_CONFIRMED; INSTALLED_AND_DOMAIN_EFFECT_UNKNOWN"
+          "path": "packages/composition/src/ordivon_composition/operation_contract_r1.py",
+          "operation": "project_operation",
+          "standing": "TASK_LOCAL_EFFECT_WITNESS_COMPARISON_ONLY"
         },
         {
-          "path": "packages/composition/tests/test_verification_obligation_r1.py",
+          "path": "packages/composition/src/ordivon_composition/effect_reconciliation_r1.py",
+          "operation": "qualify_execution_effect_frontier invokes select_impacted_obligations to propagate exact effect uncertainty into task-local dependent proofs",
+          "standing": "TASK_LOCAL_SELECTION_BEHAVIOR_MATCHED; NATIVE_TEST_CONSUMER_CONFIRMED; INSTALLED_AND_DOMAIN_EFFECT_UNKNOWN"
+        },
+        {
+          "path": "packages/composition/tests/test_verification_proof_impact_r1.py",
           "operation": "select_impacted_obligations local test and CLI",
           "standing": "SOURCE_TEST_AND_CLI_CONSUMER_EXTERNAL_UNKNOWN"
         }
@@ -218,6 +277,12 @@
       "responsibility": "Bind exact predecessor/candidate transitions to verifier-owned required gates without claiming global optimality or authorization to promote.",
       "authority": "Composition source contract only, verifier/domain semantic authority remains outside",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_composition/schemas/successor-contract-v1.schema.json"
+      },
       "inputs": [
         "predecessor identity and candidate identity",
         "declared change targets, required verifier gates and exact observations"
@@ -233,6 +298,7 @@
       ],
       "evidence": [
         "src/ordivon_composition/successor_contract_r1.py",
+        "src/ordivon_composition/schemas/successor-contract-v1.schema.json",
         "tests/test_successor_contract_r1.py",
         "tests/test_identity_token_grammar.py"
       ],
@@ -264,11 +330,19 @@
       "responsibility": "Constrain a task-local external execution outcome to owner-native observation/reconciliation/domain-effect readbacks and conservatively invalidate only declared dependent proof obligations.",
       "authority": "NO_VALIDATION_OWNER: correctness claims require scoped mathematical properties and qualified formal verification. Gateway/Runtime/Provider identifiers are observable input origins only, never correctness signoffs; formal model to implementation/environment bridge remains UNKNOWN.",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "formal/EffectReplayFence.tla"
+      },
       "inputs": [
         "Gateway ExecutionObservation-shaped record with exact operationRef/nativeId/ownerId",
-        "expected exact operationRef and current task-local proof dependency graph"
+        "expected exact operationRef and current task-local proof dependency graph for impact",
+        "original request coordinates and optional Gateway evidence for snapshot reattachment"
       ],
       "outputs": [
+        "read-only execution.resolve or execution.inspect arguments, or an explicit stop",
         "OBSERVE_ORIGINAL_OPERATION, RECONCILE_ORIGINAL_OPERATION or VERIFY_DOMAIN_EFFECT_WITH_OWNER readback recommendation",
         "scoped unknown effect reference with existing C04 proof impact projection; malformed inputs produce CircuitContractError"
       ],
@@ -280,6 +354,7 @@
       "evidence": [
         "src/ordivon_composition/effect_reconciliation_r1.py",
         "tests/test_effect_reconciliation_r1.py",
+        "tests/test_effect_reads.py",
         "formal/EffectReplayFence.tla",
         "formal/EffectReplayFence.cfg",
         "formal/EffectReplayFence.ReconciliationDeliveryIsUnreachable.cfg",
@@ -315,6 +390,12 @@
       "responsibility": "Qualify per-task Web/Security and Research/Artifact cross-domain verification bindings and source-file references while keeping all external providers' semantic authority outside Composition.",
       "authority": "Composition task-local cross-domain binding profile; underlying files/Git retain source truth",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_composition/schemas/cross-domain-verification-r3-binding.schema.json"
+      },
       "inputs": [
         "cross-domain R3 JSON binding envelope",
         "repository root and referenced source relative paths"
@@ -329,7 +410,7 @@
       ],
       "evidence": [
         "src/ordivon_composition/cross_domain_binding_r3.py",
-        "packages/composition/src/ordivon_composition/schemas/cross-domain-verification-r3-binding.schema.json",
+        "src/ordivon_composition/schemas/cross-domain-verification-r3-binding.schema.json",
         "tests/test_cross_domain_verification_r3.py"
       ],
       "dependencies": [],
@@ -381,6 +462,12 @@
       "responsibility": "Qualify a task-local Web delegated-Agent security seam from Web/Security dependency contracts, request/admission/store source and bounded browser E2E receipts without promoting result to production Human presence.",
       "authority": "Composition verifier composition; Web/Security owners retain code, identity and effect acceptance authority",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_composition/web_security_gate_r3.py"
+      },
       "inputs": [
         "typed cognitive circuit manifest",
         "external binding profile Web/Security binding",
@@ -452,6 +539,12 @@
       "responsibility": "Qualify a task-local Research publication carrier agreement with Artifact mechanics while preserving scientific, human-perceptual, venue and submission authority outside this gate.",
       "authority": "Composition verifier composition; Research and Artifact own their respective domain verdicts",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_composition/research_artifact_gate_r3.py"
+      },
       "inputs": [
         "typed cognitive circuit manifest",
         "external binding profile Research/Artifact binding",

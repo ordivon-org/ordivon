@@ -3,9 +3,10 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import jsonschema
+if TYPE_CHECKING:
+    import jsonschema
 
 from .contracts import sha256_file
 from .json_validation import load_json, load_json_with_digest
@@ -51,6 +52,8 @@ class ProfileRegistry:
 
     @staticmethod
     def _validator(schema_path: Path) -> jsonschema.Draft202012Validator:
+        import jsonschema
+
         schema = load_json(schema_path)
         jsonschema.Draft202012Validator.check_schema(schema)
         return jsonschema.Draft202012Validator(

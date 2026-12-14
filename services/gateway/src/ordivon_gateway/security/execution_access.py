@@ -8,15 +8,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import TYPE_CHECKING
 
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..logic.execution_refs import GatewayError
+from ..logic.execution_refs import GatewayError, parse_execution_ref
 from .ingress_identity import identity_from_state, tool_context_state
 
 if TYPE_CHECKING:
+    from ..contracts import ExecutionResolution
     from ..service import GatewayService
 
 
@@ -39,6 +41,16 @@ def verified_execution_request_id(
     if verified is None:
         return public_request_id
     issuer, principal = verified
+    # The native Harness signs the exact request it has already journaled.
+    # Only the verified local Harness ingress owns that disjoint key space;
+    # cloud callers and the ordinary Runtime still get principal-scoped keys.
+    # Runtime still checks the issuer, exact plan and current dispatch fence.
+    if (
+        capability == "execution.harness"
+        and verified == ("ordivon-local-service", "principal:local-service:harness")
+        and re.fullmatch(r"request:harness:[0-9a-f]{32}", public_request_id)
+    ):
+        return public_request_id
     canonical = json.dumps(
         [
             "ordivon.gateway-principal-scoped-execution-request.v1",
@@ -59,10 +71,17 @@ async def qualify_gateway_operation_ref(
     capability: str | None,
     public_request_id: str | None,
     context: Context | None,
-) -> None:
+) -> ExecutionResolution | None:
     """Match observe/cancel/read against the submitting Principal's exact request."""
+    if capability is not None:
+        try:
+            owner, _ = parse_execution_ref(operation_ref)
+            if gateway.execution_owner(capability) != owner:
+                raise GatewayError("execution route mismatch")
+        except GatewayError as exc:
+            raise ToolError("operationRef cannot be qualified for this principal") from exc
     if verified_execution_scope(context) is None:
-        return  # Legacy stdio remains unchanged.
+        return
     if not isinstance(public_request_id, str) or not public_request_id:
         raise ToolError("verified operation requires original requestId")
     if not isinstance(capability, str) or not capability:
@@ -76,3 +95,4 @@ async def qualify_gateway_operation_ref(
         raise ToolError("operationRef cannot be qualified for this principal") from exc
     if recovered.resolution != "found" or recovered.operation_ref != operation_ref:
         raise ToolError("operationRef cannot be qualified for this principal")
+    return recovered

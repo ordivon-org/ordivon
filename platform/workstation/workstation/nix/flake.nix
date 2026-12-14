@@ -18,7 +18,10 @@
     in {
       homeConfigurations.root = home-manager.lib.homeManagerConfiguration {
         inherit pkgs;
-        modules = [ ./nix/home.nix ];
+        modules = [
+          { home.username = "root"; home.homeDirectory = "/root"; }
+          ./nix/home.nix
+        ];
       };
     };
 }
