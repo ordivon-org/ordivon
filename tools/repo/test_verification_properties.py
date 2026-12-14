@@ -59,6 +59,7 @@ PATH_CASES = tuple(sorted({
     fragment + ("verification-probe.py" if fragment.endswith("/") else "")
     for fragment in map(provider_fragment, EXACT_SEAMS)
 } | {root + "verification-probe.py" for root in ROOTS.values()}
+  | {"tools/repo/agent_plugin/test_materialize.py", "packages/composition/uv.lock"}
   | {seam["contract_ref"] for seam in SEAMS
      if seam["kind"] == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"}))
 
