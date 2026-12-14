@@ -2870,7 +2870,11 @@ class ConvergencePlanTests(unittest.TestCase):
         consumers = set()
         for directory, role in (("services/harness", "queue"), ("packages/composition", "verify")):
             tasks = tomllib.loads((repo / directory / "mise.toml").read_text())["tasks"]
-            self.assertIn("mise run formal:verify", tasks[role]["run"])
+            run = tasks[role]["run"]
+            if directory == "services/harness":
+                self.assertEqual(run, f"bash scripts/verify-harness {role}")
+                run = (repo / directory / "scripts/verify-harness").read_text()
+            self.assertIn("mise run formal:verify", run)
             self.assertIn('scripts/tla-formal" ensure', tasks["formal:verify"]["run"])
             consumers.add("//" + directory)
         for paths in ([inputs[0]], [inputs[1]], inputs, list(reversed(inputs))):

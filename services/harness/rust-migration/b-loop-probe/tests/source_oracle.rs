@@ -2,11 +2,12 @@
 use ordivon_harness_loop_b_probe::{
     observation_gate, select_tool_indices, Gate, GateLimits, ProgressCounters, ToolSelectionError,
 };
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
 #[test]
-fn python_source_oracle_400_cases() {
+fn python_source_oracle_covers_consumer_semantics() {
     let harness = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let src = harness.join("src");
     let oracle = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/python_oracle.py");
@@ -28,6 +29,7 @@ fn python_source_oracle_400_cases() {
     );
     let data = String::from_utf8(output.stdout).expect("Python oracle output must be UTF-8");
     let mut checked = 0usize;
+    let mut coverage = BTreeSet::new();
     for line in data.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
         match fields.as_slice() {
@@ -54,6 +56,23 @@ fn python_source_oracle_400_cases() {
                     }
                 };
                 assert_eq!(result, *expected, "Tool selection parity: {line}");
+                match selected.as_deref() {
+                    None => {
+                        coverage.insert("all-tools");
+                    }
+                    Some([]) => {
+                        coverage.insert("no-tools");
+                    }
+                    Some(_) if result.starts_with("ok:") => {
+                        coverage.insert("selected-tools");
+                    }
+                    _ => {}
+                }
+                if result == "error:duplicate" {
+                    coverage.insert("duplicate-tool");
+                } else if result.starts_with("error:missing:") {
+                    coverage.insert("outside-surface");
+                }
             }
             ["G", count_n, count_o, max_n, max_o, expected] => {
                 let count_n: u64 = count_n.parse().unwrap();
@@ -72,12 +91,54 @@ fn python_source_oracle_400_cases() {
                 );
                 let reason = gate.map(Gate::reason).unwrap_or_else(|| "none".into());
                 assert_eq!(reason, *expected, "Budget gate parity: {line}");
+                match gate {
+                    None => {
+                        coverage.insert("open");
+                    }
+                    Some(Gate::NoProgress { .. }) => {
+                        coverage.insert("no-progress");
+                    }
+                    Some(Gate::ObservationOnly { .. }) => {
+                        coverage.insert("observation-only");
+                    }
+                }
+                if max_n == 0 && max_o == 0 {
+                    coverage.insert("disabled");
+                }
+                if max_n > 0 && count_n == max_n {
+                    coverage.insert("no-progress-boundary");
+                }
+                if max_o > 0 && count_o == max_o && (max_n == 0 || count_n < max_n) {
+                    coverage.insert("observation-boundary");
+                }
+                if max_n > 0 && count_n >= max_n && max_o > 0 && count_o >= max_o {
+                    coverage.insert("precedence");
+                }
             }
             _ => panic!("unexpected Python oracle vector: {line}"),
         }
         checked += 1;
     }
-    assert_eq!(checked, 400);
+    for required in [
+        "all-tools",
+        "no-tools",
+        "selected-tools",
+        "duplicate-tool",
+        "outside-surface",
+        "open",
+        "no-progress",
+        "observation-only",
+        "disabled",
+        "no-progress-boundary",
+        "observation-boundary",
+        "precedence",
+    ] {
+        assert!(
+            coverage.contains(required),
+            "missing consumer coverage: {required}"
+        );
+    }
+    println!("PYTHON_SOURCE_ORACLE cases={checked} coverage={coverage:?}");
 }
 
 fn csv(raw: &str) -> Vec<&str> {

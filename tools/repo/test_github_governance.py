@@ -1947,7 +1947,8 @@ exit 0
         self.assert_native_project("services/harness", "verify", "queue")
         harness = ROOT / "services/harness"
         native = tomllib.loads((harness / "mise.toml").read_text())
-        queue = native["tasks"]["queue"]["run"]
+        self.assertEqual(native["tasks"]["queue"]["run"], "bash scripts/verify-harness queue")
+        queue = (harness / "scripts/verify-harness").read_text()
         self.assertIn("HARNESS_PG_TEST_DSN", queue)
         self.assertIn("bash crates/harness-pg/tests/run_isolated_pg18.sh --pg-consumers",
                       [line.strip() for line in queue.splitlines()])

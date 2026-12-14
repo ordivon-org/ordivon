@@ -310,10 +310,11 @@ def validate_public_contracts() -> list[str]:
     native = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))["tasks"]
     if (ROOT / ".github/workflows/ci.yml").exists():
         errors.append("retired, undiscovered owner CI workflow reappeared")
-    for label, source in (
-        ("native queue", native["queue"]["run"]),
-        ("native verify", native["verify"]["run"]),
-    ):
+    shared_verification = (ROOT / "scripts/verify-harness").read_text(encoding="utf-8")
+    for mode in ("queue", "verify"):
+        if native[mode]["run"] != f"bash scripts/verify-harness {mode}":
+            errors.append(f"native {mode} does not select the shared verification entrypoint")
+    for label, source in (("native verification", shared_verification),):
         if "scripts/check_wheel.py" not in source:
             errors.append(f"{label} does not verify the built wheel")
         if "requirements-audit.txt" in source:

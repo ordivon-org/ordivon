@@ -54,10 +54,11 @@ class RepositoryBoundaryTests(unittest.TestCase):
             '-r "$tmp/runtime-requirements.txt" --strict --progress-spinner off'
         )
         native_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
-        sources = {
-            "queue": native_tasks["queue"]["run"],
-            "verify": native_tasks["verify"]["run"],
-        }
+        shared = (ROOT / "scripts/verify-harness").read_text()
+        sources = {}
+        for mode in ("queue", "verify"):
+            self.assertEqual(native_tasks[mode]["run"], f"bash scripts/verify-harness {mode}")
+            sources[mode] = shared
         self.assertFalse((ROOT / ".github/workflows/ci.yml").exists())
         for name, source in sources.items():
             with self.subTest(consumer=name):
