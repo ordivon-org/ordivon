@@ -6,10 +6,85 @@ rev="$(git -C "$capital" rev-parse HEAD)"
 prefix=/opt/ordivon/capital-agent
 unit=ordivon-capital-usdm-observe.service
 release="$prefix/releases/$rev"
+tape=ordivon-capital-tape.service
+case "$#:${1-}" in
+    0:|1:--enable-paper) ;;
+    *) echo "usage: $0 [--enable-paper]" >&2; exit 2 ;;
+esac
 install -d -m 0755 "$prefix/releases"
-if [[ ! -e "$release" ]]; then
-    stage="$(mktemp -d "$prefix/releases/.stage.XXXXXXXX")"
-    trap 'rm -rf -- "$stage"' EXIT
+exec 9<"$prefix/releases"
+flock -n 9
+if [[ $# == 1 ]]; then
+    # Explicit operator action on the installed revision only. No observer cutover.
+    [[ "$(realpath -e "$prefix/current")" == "$release" ]]
+    cd "$release/domains/capital"
+    [[ "$(cat REVISION)" == "$rev" ]]
+    test -r /etc/ordivon-capital-research/lab.conf
+    source /etc/ordivon-capital-research/lab.conf
+    export ORDIVON_RESEARCH_DSN
+    PYTHONPATH=src .venv/bin/python -m ordivon_capital.applications.research_lab <<< '["initialize",{}]' | \
+        .venv/bin/python -c 'import json,sys; r=json.load(sys.stdin); sys.exit(r.get("initialized") is not True)'
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -m ordivon_capital.applications.finance_p0 <<< '["initialize",{}]'
+    unset ORDIVON_RESEARCH_DSN
+    paper=ordivon-capital-opportunities
+    if [[ -e /etc/systemd/system/$paper.service ]]; then
+        if systemctl is-active --quiet "$paper.timer"; then
+            trap 'systemctl start "$paper.timer"' EXIT
+            systemctl stop "$paper.timer"
+        fi
+        while [[ "$(systemctl show "$paper.service" -p Type --value)" == oneshot &&
+              "$(systemctl show "$paper.service" -p ActiveState --value)" == activating ]]; do
+            sleep 0.2
+        done
+        systemctl stop "$paper.service"
+    fi
+    install -m 0644 infra/systemd/ordivon-capital-opportunities.{timer,service} /etc/systemd/system/
+    forward=ordivon-capital-research-paper
+    install -m 0644 infra/systemd/$forward.{timer,service} /etc/systemd/system/
+    systemctl daemon-reload
+    systemd-analyze verify "$forward.timer" "$forward.service"
+    systemctl enable --now "$forward.timer"
+    systemctl start "$forward.service"
+    systemd-analyze verify ordivon-capital-opportunities.{timer,service}
+    systemctl enable ordivon-capital-opportunities.service
+    systemctl restart ordivon-capital-opportunities.service
+    systemctl enable --now ordivon-capital-opportunities.timer
+    trap - EXIT
+    exit 0
+fi
+
+# The shared release may be referenced by frozen research jobs. Never sync into
+# an occupied generation or publish over a conflicting source/Task identity.
+previous=$(readlink "$prefix/current" || test ! -e "$prefix/current")
+active=()
+attempted=()
+fresh=0
+switched=0
+cleanup() {
+    rc=$?
+    trap - EXIT
+    if (( switched )); then
+        if [[ -n "$previous" ]]; then
+            ln -s "$previous" "$prefix/new-$$"
+            mv -Tf "$prefix/new-$$" "$prefix/current"
+            for service in "${attempted[@]}"; do
+                systemctl try-restart "$service" || echo "rollback failed: $service" >&2
+            done
+        else
+            unlink "$prefix/current"
+        fi
+    fi
+    # Only discard this invocation's unswitched partial environment.
+    if (( fresh )) && [[ ! "$prefix/current" -ef "$release" ]]; then
+        mv -T "$release" "$stage"
+    fi
+    rm -f -- "$prefix/new-$$"
+    rm -rf -- "$stage"
+    exit "$rc"
+}
+stage="$(mktemp -d "$prefix/releases/.stage.XXXXXXXX")"
+trap cleanup EXIT
+(
     git -C "$root" archive "$rev" -- domains/finance/{tools,scripts,src,config,contracts,pyproject.toml,uv.lock,infra/systemd/$unit,infra/systemd/ordivon-capital-research-paper.{service,timer},infra/systemd/ordivon-capital-tape.service,infra/systemd/ordivon-capital-opportunities.{service,timer}} \
         platform/network/{consumers/finance/{config,Taskfile.yml,ready.sh,systemd},scripts/native-sourcecut.py} | tar -xC "$stage"
     # Bind the existing Network-owned Go Task; never install it or rely on a login shim.
@@ -34,59 +109,55 @@ if [[ ! -e "$release" ]]; then
     mv -T "$stage/domains/finance" "$stage/domains/capital"
     echo "$rev" > "$stage/domains/capital/REVISION"
     chmod 0755 "$stage"
+)
+if [[ -e "$release" || -L "$release" ]]; then
+    [[ -d "$release" && ! -L "$release" ]]
+    diff -qr --no-dereference -x .venv -x __pycache__ "$stage" "$release"
+    cd "$release/domains/capital"
+    uv sync --locked --no-dev --group research --check
+else
     mv -T "$stage" "$release"
-    trap - EXIT
+    fresh=1
+    cd "$release/domains/capital"
+    python=$(readlink -e "$capital/.venv/bin/python")
+    uv sync --locked --no-dev --group research --python "$python"
 fi
-cd "$release/domains/capital"
-uv sync --locked --no-dev --group research --python "$(readlink -f "$capital/.venv/bin/python")"
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -c 'import psycopg, sklearn, pyarrow, ordivon_capital.applications.usdm_session'
-UV_OFFLINE=1 bash scripts/run-usdm-account-session --help >/dev/null
-if [[ -r /etc/ordivon-capital-research/lab.conf ]]; then
-    source /etc/ordivon-capital-research/lab.conf
-    export ORDIVON_RESEARCH_DSN
-    PYTHONPATH=src .venv/bin/python -m ordivon_capital.applications.research_lab <<< '["initialize",{}]' | \
-        .venv/bin/python -c 'import json,sys; r=json.load(sys.stdin); print(json.dumps(r)); sys.exit(r.get("initialized") is not True)'
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -m ordivon_capital.applications.finance_p0 <<< '["initialize",{}]'
-    unset ORDIVON_RESEARCH_DSN
-fi
-test -r /etc/ordivon-capital-usdm/observer.conf
-test -r /etc/ordivon-capital-usdm/reader.conf
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -c 'import ordivon_capital.applications.usdm_capture, ordivon_capital.markets.usdm_prints'
-test -r /etc/ordivon-capital-paper/public-binding.json
-# Drain an already running legacy oneshot before changing its loaded unit.
-# Stop timer activation across the switch so old and new drivers never overlap.
-paper=ordivon-capital-opportunities
-if [[ -r /etc/ordivon-capital-research/lab.conf && -e /etc/systemd/system/$paper.service ]]; then
-    if systemctl is-active --quiet "$paper.timer"; then
-        trap 'systemctl start "$paper.timer"' EXIT
-        systemctl stop "$paper.timer"
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -c 'import psycopg, sklearn, pyarrow, ordivon_capital.applications.usdm_session, ordivon_capital.applications.usdm_capture, ordivon_capital.markets.usdm_prints'
+# This path must terminate before any database or provider request.
+status=0
+reply=$(ORDIVON_CAPITAL_USDM_PG_DSN= UV_OFFLINE=1 bash scripts/run-usdm-account-session --status) || status=$?
+[[ $status == 2 ]]
+jq -e '. == {"phase":"UNCONFIGURED"}' <<< "$reply" >/dev/null
+for service in "$tape" "$unit"; do
+    path="/etc/systemd/system/$service"
+    if [[ ! -e "$path" ]]; then
+        install -m 0644 "infra/systemd/$service" "$path"
+        systemctl daemon-reload
     fi
-    while [[ "$(systemctl show "$paper.service" -p Type --value)" == oneshot &&
-          "$(systemctl show "$paper.service" -p ActiveState --value)" == activating ]]; do
-        sleep 0.2
-    done
-    systemctl stop "$paper.service"
+    cmp "infra/systemd/$service" "$path"
+    case "$(systemctl show "$service" --property=ActiveState --value)" in
+        inactive|failed) continue ;;
+        active) active+=("$service") ;;
+        *) echo "Cannot establish stable state: $service" >&2; exit 1 ;;
+    esac
+    if [[ $service == "$unit" ]]; then
+        test -r /etc/ordivon-capital-usdm/observer.conf
+        test -r /etc/ordivon-capital-usdm/reader.conf
+    else
+        test -r /etc/ordivon-capital-paper/public-binding.json
+    fi
+done
+systemd-analyze verify "$unit" "$tape"
+if [[ "$prefix/current" -ef "$release" ]]; then
+    exit 0
 fi
-install -m 0644 "infra/systemd/$unit" "/etc/systemd/system/$unit"
-install -m 0644 infra/systemd/ordivon-capital-{tape.service,opportunities.timer,opportunities.service} /etc/systemd/system/
 ln -s "$release" "$prefix/new-$$"
 mv -Tf "$prefix/new-$$" "$prefix/current"
-systemctl daemon-reload
-systemd-analyze verify "$unit" ordivon-capital-tape.service
-systemctl enable ordivon-capital-tape.service
-systemctl restart ordivon-capital-tape.service
-systemctl enable "$unit"
-systemctl restart "$unit"
-if [[ -r /etc/ordivon-capital-research/lab.conf ]]; then
-    forward=ordivon-capital-research-paper
-    install -m 0644 infra/systemd/$forward.{timer,service} /etc/systemd/system/
-    systemctl daemon-reload
-    systemd-analyze verify "$forward.timer" "$forward.service"
-    systemctl enable --now "$forward.timer"
-    systemctl start "$forward.service"
-    systemd-analyze verify ordivon-capital-opportunities.{timer,service}
-    systemctl enable ordivon-capital-opportunities.service
-    systemctl restart ordivon-capital-opportunities.service
-    systemctl enable --now ordivon-capital-opportunities.timer
-    trap - EXIT
-fi
+switched=1
+fresh=0
+for service in "${active[@]}"; do
+    attempted+=("$service")
+    systemctl try-restart "$service"
+    systemctl is-active --quiet "$service"
+done
+switched=0
