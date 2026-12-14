@@ -53,7 +53,10 @@ def compile_delivery_operation(
             ),
         )
     if equipment_id == "pyarrow" and capability == "dataset.export.parquet":
-        script = str(Path(__file__).resolve().parents[2] / "scripts/produce-parquet.py")
+        media = Path(__file__).resolve().parents[2]
+        script = require_existing(str(media / "scripts/produce-parquet.py"))
+        require_existing(str(media / ".venv/bin/python"))
+        require_existing(str(media.parent / "artifact/scripts/artifact_dataset.py"))
         args=(script,"--output",str(parameters["output"]),"--schema",str(parameters["schema"]),"--rows",str(parameters["rows"]))
         return EquipmentPlan(
             equipment_id, capability, "process", require_existing("/opt/ordivon/external/pyarrow/25.0.1/python"), args,
