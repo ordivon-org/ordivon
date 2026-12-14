@@ -5,7 +5,9 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import stat
+import sys
 from pathlib import Path
 
 HERE=Path(__file__).resolve().parent
@@ -117,6 +119,137 @@ def status() -> dict:
     }
 
 
-def main()->int:
-    p=argparse.ArgumentParser();p.add_argument('command',choices=('materialize','status'));a=p.parse_args();print(json.dumps(materialize() if a.command=='materialize' else status(),indent=2,sort_keys=True));return 0
-if __name__=='__main__': raise SystemExit(main())
+def _object(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _count(value: object) -> bool:
+    return type(value) is int and 0 <= value < 2**63
+
+
+def _pressure(pressure: dict, invalid: list[str]) -> dict:
+    """Read the current decision, never a previous sample in the state file."""
+    if (pressure.get("kind") != "ordivon.runtime-storage-pressure-observation"
+            or type(pressure.get("schemaVersion")) is not int or pressure["schemaVersion"] != 1):
+        invalid.append("pressure.schema")
+        return {}
+    signal = _object(_object(pressure.get("decision")).get("registrySignal"))
+    state = _object(pressure.get("state"))
+    at = pressure.get("observedAtMs")
+    if type(state.get("schemaVersion")) is not int or state["schemaVersion"] != 1:
+        invalid.append("pressure.state.schema")
+    if (not _count(at) or not _count(state.get("lastObservedAtMs"))
+            or state["lastObservedAtMs"] != at
+            or json.dumps(signal, sort_keys=True) != json.dumps(state.get("registrySignal"), sort_keys=True)):
+        invalid.append("pressure.signalMismatch")
+    carrier = _object(signal.get("storageCarrier"))
+    epoch = signal.get("writerEpoch")
+    if (signal.get("backend") != "postgresql" or not isinstance(epoch, str)
+            or not re.fullmatch("[0-9a-f]{64}", epoch)
+            or not _count(carrier.get("device")) or not _count(carrier.get("inode"))
+            or not isinstance(carrier.get("path"), str) or not carrier["path"].startswith("/")):
+        invalid.append("pressure.writerOrCarrier")
+        return {}
+    result = {"writerEpoch": epoch, "observedAtMs": at if _count(at) else None,
+              "storageCarrierSha256": hashlib.sha256(json.dumps(carrier, sort_keys=True).encode()).hexdigest()}
+    for name in ("jobsTotal", "activeReservations", "heldReservations", "unfinishedTransitionAttempts"):
+        if _count(signal.get(name)):
+            result[name] = signal[name]
+        else:
+            invalid.append(f"pressure.{name}")
+    return result
+
+
+def pg_blockers(observations: dict) -> dict:
+    """Two independent receipts can identify blockers but cannot certify their absence."""
+    invalid = []
+    gaps = ["sameRuntimeSchemaEpochPrincipal", "globalSettlementCensus",
+            "admissionClosure", "externalEffects", "offlineRootsAndBackup"]
+    pressure = _pressure(_object(observations.get("pressure")), invalid)
+    blockers = {k: pressure[k] for k in ("activeReservations", "heldReservations",
+                                        "unfinishedTransitionAttempts") if pressure.get(k)}
+    # Runtime job.list returns a principal-scoped PgSettlement projection, NOT
+    # a global census. Its current wire schema exports neither epoch nor principal.
+    page = _object(observations.get("jobList"))
+    rows = page.get("jobs")
+    if set(page) != {"jobs", "nextCursor"} or not isinstance(rows, list) or len(rows) > 100:
+        invalid.append("job.list.schema")
+        rows = []
+    jobs = {}
+    seen = set()
+    for i, row in enumerate(rows):
+        row = _object(row)
+        job = row.get("jobId")
+        terminal, recovery = row.get("executionTerminal"), row.get("recoveryRequired")
+        delivery = row.get("deliveryDisposition")
+        if (not isinstance(job, str) or not job or job in seen
+                or type(terminal) is not bool or type(recovery) is not bool
+                or delivery not in ("unknown", "reconciliation_required", "in_progress", "committed")):
+            invalid.append(f"job.list.rows[{i}]")
+            continue
+        seen.add(job)
+        reasons = []
+        if not terminal:
+            reasons.append("nonterminal")
+        if recovery:
+            reasons.append("recoveryRequired")
+        if delivery in ("unknown", "reconciliation_required"):
+            reasons.append(delivery)
+        if (delivery == "in_progress" and terminal) or (delivery == "committed" and not terminal):
+            invalid.append(f"job.list.rows[{i}]")
+        if reasons:
+            jobs[f"jobList.jobs[{i}]"] = reasons
+    cursor = page.get("nextCursor")
+    if cursor is not None:
+        last = _object(rows[-1]) if rows else {}
+        if (not _count(last.get("createdAtMs")) or not isinstance(last.get("jobId"), str)
+                or not _count(_object(cursor).get("createdAtMs"))
+                or cursor != {k: last[k] for k in ("createdAtMs", "jobId")}):
+            invalid.append("job.list.nextCursor")
+            cursor = None
+        else:
+            gaps.append("job.list.morePages")
+    return {
+        "schemaVersion": 1, "kind": "ordivon.workstation.pg-maintenance-observation",
+        "standing": "BLOCKED" if blockers or jobs else "INCOMPLETE", "compactAuthorized": False,
+        "pressure": pressure, "blockers": blockers, "jobBlockers": jobs,
+        "scope": "principal_page_only",
+        "nextCursorRef": "jobList.nextCursor" if cursor is not None else None,
+        "sharedCut": dict.fromkeys(("runtimeId", "pgSchema", "writerEpoch", "principal")),
+        "gaps": gaps, "invalidEvidence": invalid,
+        "sources": {"pressure": "ordivon-runtime-pressure-control observe-pg --qualified-state",
+                    "jobList": "job.list"},
+    }
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate field")
+    return obj
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=("materialize", "status", "pg-blockers"),
+                        help="pg-blockers reads {pressure: observe-pg response, jobList: job.list response} from stdin")
+    args = parser.parse_args()
+    if args.command == "pg-blockers":
+        try:
+            raw = sys.stdin.buffer.read(2**21 + 1)
+            if len(raw) > 2**21:
+                raise ValueError("oversize input")
+            value = json.loads(raw, object_pairs_hook=_unique)
+            report = pg_blockers(_object(value))
+            report["inputSha256"] = hashlib.sha256(raw).hexdigest()
+        except (ValueError, RecursionError):
+            report = pg_blockers({})
+            report["invalidEvidence"].append("invalidJson")
+        print(json.dumps(report, sort_keys=True))
+        return 2 if report["invalidEvidence"] else 0
+    print(json.dumps(materialize() if args.command == "materialize" else status(), indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
