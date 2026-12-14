@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,11 @@ def _call(name: str, fn: Callable[..., Any], **kwargs: Any) -> dict[str, Any]:
 
 
 def _open_observer(
-    credential_dir: Path, *, usdm_proxy_host: str, usdm_proxy_port: int, retries: int | None = None,
+    credential_dir: Path,
+    *,
+    usdm_proxy_host: str,
+    usdm_proxy_port: int,
+    retries: int | None = None,
 ) -> Any:
     from binance_common.configuration import ConfigurationRestAPI
     from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import (
@@ -53,7 +58,7 @@ def _open_observer(
             proxy={"protocol": "http", "host": usdm_proxy_host, "port": usdm_proxy_port},
         )
     ).rest_api
-    if retries == 0:  # Only the one-operation read-access observer uses the no-retry constructor.
+    if retries == 0:
         # The locked upstream account client shares this requests.Session with its account API.
         # Reject redirections before a second send; do not accept ambient HTTP proxy or CA overrides.
         api._session.max_redirects = 0
@@ -77,9 +82,20 @@ def _read_access_standing(bound: Path) -> str:
             config = unwrap_sdk_oneof(response.data())
             # The SDK allows an empty model. False permissions are still a successful read.
             if isinstance(config, dict) and (
-                any(type(config.get(k)) is bool for k in
-                    ("can_trade", "can_deposit", "can_withdraw", "dual_side_position", "multi_assets_margin"))
-                or any(type(config.get(k)) is int for k in ("fee_tier", "update_time", "trade_group_id"))
+                any(
+                    type(config.get(k)) is bool
+                    for k in (
+                        "can_trade",
+                        "can_deposit",
+                        "can_withdraw",
+                        "dual_side_position",
+                        "multi_assets_margin",
+                    )
+                )
+                or any(
+                    type(config.get(k)) is int
+                    for k in ("fee_tier", "update_time", "trade_group_id")
+                )
             ):
                 return "SIGNED_READ_CONFIRMED"
         return "SIGNED_READ_RESPONSE_UNRECOGNIZED"
@@ -104,8 +120,7 @@ def _query_order_exact(
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Ask the venue for one order by client id (FIX Order Status Request analogue).
 
-    A -2013 rejection is an authoritative "this order does not exist", not a
-    transport failure; every other rejection leaves the effect unknown.
+    A lookup miss records visibility only. Trade coverage is a separate fact.
     """
     lookup: dict[str, Any] = {
         "venue": "BINANCE",
@@ -113,7 +128,7 @@ def _query_order_exact(
         "authoritative": True,
         "querySucceeded": False,
         "orderFound": False,
-        "fillFound": False,
+        "fillFound": None,
     }
     try:
         response = usdm.query_order(
@@ -133,6 +148,9 @@ def _query_order_exact(
     if not isinstance(data, dict) or data.get("order_id") is None:
         lookup["reason"] = "UNRECOGNIZED_RESPONSE"
         return lookup, None
+    if data.get("symbol") != symbol or data.get("client_order_id") != client_order_id:
+        lookup["reason"] = "ORDER_IDENTITY_MISMATCH"
+        return lookup, None
     lookup["querySucceeded"] = True
     lookup["orderFound"] = True
     lookup["venueOrderId"] = str(data.get("order_id"))
@@ -140,6 +158,46 @@ def _query_order_exact(
         str(row.get("order_id")) == lookup["venueOrderId"] for row in trade_rows
     )
     return lookup, data
+
+
+def _order_trades(client, symbol, order):
+    """Start at the order, then traverse by trade ID. Never infer coverage from a page."""
+
+    order_id = int(order["order_id"])
+    cursor = None
+    seen = {}
+    for _ in range(32):
+        key = {"order_id": order_id} if cursor is None else {"from_id": cursor}
+        page = _call(
+            "account_trade_list",
+            client.account_trade_list,
+            symbol=symbol,
+            recv_window=5000,
+            limit=1000,
+            **key,
+        )
+        rows = page.get("data")
+        if not isinstance(rows, list):
+            return None
+        for r in rows:
+            if r.get("symbol") != symbol or r.get("id") is None:
+                return None
+            if str(r.get("order_id")) != str(order_id):
+                continue
+            trade_id = int(r["id"])
+            if trade_id in seen and seen[trade_id] != r:
+                return None
+            seen[trade_id] = r
+        if len(rows) < 1000:
+            qty = sum((Decimal(r["qty"]) for r in seen.values()), Decimal(0))
+            if qty != Decimal(order["executed_qty"]):
+                return None
+            return list(seen.values())
+        next_id = max(int(r["id"]) for r in rows) + 1
+        if cursor is not None and next_id <= cursor:
+            return None
+        cursor = next_id
+    return None
 
 
 def capture(
@@ -151,7 +209,9 @@ def capture(
     client_order_id: str | None = None,
 ) -> dict[str, Any]:
     usdm = _open_observer(
-        credential_dir, usdm_proxy_host=usdm_proxy_host, usdm_proxy_port=usdm_proxy_port,
+        credential_dir,
+        usdm_proxy_host=usdm_proxy_host,
+        usdm_proxy_port=usdm_proxy_port,
     )
     envelope: dict[str, Any] = {
         "schemaVersion": 2,
@@ -231,6 +291,15 @@ def capture(
         envelope["exactLookup"] = exact
         if order_row is not None:
             envelope["calls"]["query_order"] = {"ok": True, "data": order_row}
+            if (
+                order_row.get("status")
+                in {"FILLED", "CANCELED", "EXPIRED", "EXPIRED_IN_MATCH", "REJECTED"}
+                and order_row.get("executed_qty") is not None
+            ):
+                scoped = _order_trades(usdm, symbol, order_row)
+                if scoped is not None:
+                    envelope["calls"]["account_trade_list"] = {"ok": True, "data": scoped}
+                    exact.update(fillsComplete=True, fillFound=bool(scoped))
 
     # Ask the venue what this key may do. A successful GET is not a grant set.
     # The wallet egress route is chosen inside the attestation module.
@@ -256,16 +325,15 @@ def capture(
         "READ_ONLY_PRIVATE_REALITY_CAPTURED"
         if all(calls[name]["ok"] for name in required)
         else "READ_ONLY_PRIVATE_REALITY_PARTIAL"
-        if envelope["privateAccountDataUsed"] else "USER_DATA_GET_FAILED"
+        if envelope["privateAccountDataUsed"]
+        else "USER_DATA_GET_FAILED"
     )
     return envelope
 
 
 def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
     calls = result.get("calls") or {}
-    position_data = unwrap_sdk_oneof(
-        (calls.get("position_information_v3") or {}).get("data")
-    )
+    position_data = unwrap_sdk_oneof((calls.get("position_information_v3") or {}).get("data"))
     positions = position_data if isinstance(position_data, list) else []
     orders_data = (calls.get("current_all_open_orders") or {}).get("data")
     orders = orders_data if isinstance(orders_data, list) else []
@@ -293,15 +361,21 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
             if isinstance(call, dict)
         },
         "accountConfigurationObserved": isinstance(config, dict),
-        "accountCanTradeProviderField": config.get("can_trade") if isinstance(config, dict) else None,
+        "accountCanTradeProviderField": config.get("can_trade")
+        if isinstance(config, dict)
+        else None,
         "multiAssetsMode": multi.get("multi_assets_margin") if isinstance(multi, dict) else None,
-        "dualSidePosition": posmode.get("dual_side_position") if isinstance(posmode, dict) else None,
-        "leverageBracketObserved": (calls.get("notional_and_leverage_brackets") or {}).get("ok") is True,
-        "positionAdlObserved": (calls.get("position_adl_quantile_estimation") or {}).get("ok") is True,
-        "sndkPositionPresent": any(
+        "dualSidePosition": posmode.get("dual_side_position")
+        if isinstance(posmode, dict)
+        else None,
+        "leverageBracketObserved": (calls.get("notional_and_leverage_brackets") or {}).get("ok")
+        is True,
+        "positionAdlObserved": (calls.get("position_adl_quantile_estimation") or {}).get("ok")
+        is True,
+        "positionPresent": any(
             isinstance(row, dict)
             and row.get("symbol") == result.get("symbol")
-            and str(row.get("position_amt", "0")) not in ("0", "0.0", "0.00")
+            and Decimal(row.get("position_amt", "0")) != 0
             for row in positions
         ),
         "positionRowCount": len(positions),
@@ -323,26 +397,44 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
         "externalFinancialWriteAttempted": False,
     }
 
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--symbol", default="SNDKUSDT")
+    parser.add_argument("--symbol")
     parser.add_argument("--credential-dir", type=Path)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--check-read-access", action="store_true",
-                        help="one signed account-config GET using bound observer materials; status only")
-    parser.add_argument("--client-order-id",
-                        help="exact order-status lookup for one client order id (GET /fapi/v1/order)")
+    parser.add_argument(
+        "--check-read-access",
+        action="store_true",
+        help="one signed account-config GET using bound observer materials; status only",
+    )
+    parser.add_argument(
+        "--client-order-id",
+        help="exact order-status lookup for one client order id (GET /fapi/v1/order)",
+    )
     args = parser.parse_args()
 
     bound_dir = os.environ.get("CREDENTIALS_DIRECTORY")
     bound = Path(bound_dir) if bound_dir else Path("/run/ordivon/inputs/binance-observer")
     if args.check_read_access:
         if args.credential_dir is not None or args.output is not None:
-            parser.error("--check-read-access only uses bound credentials and does not write a report")
+            parser.error(
+                "--check-read-access only uses bound credentials and does not write a report"
+            )
         standing = _read_access_standing(bound)
-        print(json.dumps({"method": "futures_account_configuration", "standing": standing,
-                          "externalFinancialWriteAttempted": False}, sort_keys=True))
+        print(
+            json.dumps(
+                {
+                    "method": "futures_account_configuration",
+                    "standing": standing,
+                    "externalFinancialWriteAttempted": False,
+                },
+                sort_keys=True,
+            )
+        )
         return 0 if standing == "SIGNED_READ_CONFIRMED" else 3
+    if not args.symbol:
+        parser.error("--symbol is required for private instrument capture")
     result = capture(
         symbol=args.symbol,
         credential_dir=args.credential_dir or bound,

@@ -36,10 +36,10 @@ def test_absence_from_snapshot_is_unknown_not_no_effect():
  x=reconcile_fix_intent(intent=INTENT,reality=reality())
  assert x['standing']=='UNKNOWN'; assert x['reservationResolution']=='NO_MUTATION'
 
-def test_exact_authoritative_negative_lookup_can_release():
+def test_single_negative_lookup_retains_reservation():
  exact={'venue':'BINANCE','clientOrderId':'C-1','authoritative':True,'querySucceeded':True,'orderFound':False,'fillFound':False}
  x=reconcile_fix_intent(intent=INTENT,reality=reality(),exact_lookup=exact)
- assert x['standing']=='PROVEN_NO_EFFECT'; assert x['reservationResolution']=='VOID_PENDING_TRANSFER'
+ assert x['standing']=='UNKNOWN'; assert x['reservationResolution']=='NO_MUTATION'
 
 def test_unverified_private_read_permission_retains():
  x=reconcile_fix_intent(intent=INTENT,reality=reality(permission='NOT_VERIFIED'))
@@ -67,8 +67,10 @@ def test_cancel_after_partial_fill_is_not_zero_fill_cancellation():
             fills=[dict(fill(), qty="0.04")],
         ),
     )
-    assert x["standing"] == "PARTIAL_EXECUTION_UNSETTLED"
-    assert x["reservationResolution"] == "NO_MUTATION"
+    assert x["standing"] == "RECONCILED_PARTIAL_TERMINAL"
+    assert x["reservationResolution"] == "POST_EXECUTED_RELEASE_REMAINDER"
+    assert x["fixLifecycle"]["canceledQty"]=="0.06"
+    assert x["fixLifecycle"]["leavesQty"]=="0"
     assert x["fixLifecycle"]["ordStatus"] == "4"
 
 
@@ -169,3 +171,32 @@ def test_wrong_instrument_cannot_settle_reservation_even_when_trade_ids_and_qty_
     )
     assert result["standing"] == "CONTRADICTORY"
     assert result["reservationResolution"] == "NO_MUTATION"
+
+
+@pytest.mark.parametrize("field,bad", [("side","SELL"),("positionSide","SHORT"),("accountRef","wrong")])
+def test_wrong_economic_identity_never_settles(field,bad):
+    terms=dict(side="BUY",positionSide="LONG",accountRef="account")
+    expected=dict(INTENT,**terms)
+    expected["side"]="1"
+    actual=dict(order("FILLED","0.1"),**terms)
+    trade=dict(fill(),**terms)
+    trade[field]=bad
+    x=reconcile_fix_intent(intent=expected,reality=reality(history=[actual],fills=[trade]))
+    assert x["standing"]=="CONTRADICTORY"
+    assert x["reservationResolution"]=="NO_MUTATION"
+
+
+def test_missing_fill_coverage_keeps_partial_reservation():
+    x=reconcile_fix_intent(intent=INTENT,reality=reality(history=[order("CANCELED","0.04")],
+        fills=[dict(fill(),qty="0.04")],fills_complete=False))
+    assert x["reservationResolution"]=="NO_MUTATION"
+
+
+def test_incomplete_fill_page_cannot_settle_even_when_visible_qty_matches():
+    x=reconcile_fix_intent(intent=INTENT,reality=reality(history=[order("FILLED","0.1")],fills=[fill()],fills_complete=False))
+    assert x["reservationResolution"]=="NO_MUTATION"
+
+
+def test_regressive_execution_snapshot_cannot_release_funds():
+    x=reconcile_fix_intent(intent=INTENT,reality=reality(orders=[order("PARTIALLY_FILLED","0.01")],history=[order("CANCELED","0")]))
+    assert x["standing"]=="CONTRADICTORY" and x["reservationResolution"]=="NO_MUTATION"

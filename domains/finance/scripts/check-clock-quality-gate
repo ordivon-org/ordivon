@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ "${1:-}" == "--fresh" ]]; then
+    PYTHONPATH="$repo/src" exec python3 -m ordivon_capital.governance.session_clock
+fi
 python3 - "$repo/config/clock_quality_gate.json" "$repo" <<'PY'
 import json,sys
+from datetime import datetime, timezone
 def require(condition, label):
     if not condition:
         raise SystemExit("Capital owner policy rejected: " + str(label))
@@ -12,7 +16,7 @@ cfg=json.loads(Path(sys.argv[1]).read_text()); repo=Path(sys.argv[2])
 ev=json.loads((repo/cfg['latestEvidence']).read_text())
 limit=float(cfg['privateExecutionMaxAbsOffsetMs'])
 passed=(
-    cfg['standing']=='PASS_PRIVATE_EXECUTION_CLOCK_QUALITY'
+    cfg['standing']=='FRESH_SESSION_EVIDENCE_REQUIRED'
     and ev['standing']=='PASS_PRIVATE_EXECUTION_CLOCK_GATE'
     and ev['multiSourceAgreement'] is True
     and float(ev['observedAbsOffsetMsMax']) <= limit
@@ -24,15 +28,23 @@ require(cfg['wslIndependentNtpDaemonAllowed'] is False, "cfg['wslIndependentNtpD
 require(cfg['applicationClockForgeryAllowed'] is False, "cfg['applicationClockForgeryAllowed'] is False")
 if not passed:
     raise SystemExit('clock quality gate evidence/config is not in PASS standing')
+# A historical audit qualifies the design. Session timing requires its own observation.
+stamp=ev.get('observedAt')
+try:
+    age=(datetime.now(timezone.utc)-datetime.fromisoformat(stamp)).total_seconds()
+except (ValueError,TypeError):
+    age=None
+fresh=age is not None and 0<=age<=cfg['maxClockEvidenceAgeSeconds']
 print(json.dumps({
-  'standing':'CLOCK_GATE_PASS_PRIVATE_EXECUTION_TIMING',
+  'standing':'CLOCK_GATE_PASS_PRIVATE_EXECUTION_TIMING' if fresh else 'CLOCK_RECHECK_REQUIRED',
+  'evidenceAgeSeconds':age,
   'evidence':cfg['latestEvidence'],
   'observedAbsOffsetMsMax':ev['observedAbsOffsetMsMax'],
   'limitMs':limit,
   'windowsSource':ev['windows']['observedSource'],
   'wslHostPtpService':ev['wslHostPtp']['service'],
   'publicShadowAllowed':True,
-  'privateExecutionTimingAllowed':True,
+  'privateExecutionTimingAllowed':fresh,
   'overallPrivateExecutionAllowed':False,
   'overallBlocker':ev['consequence']['overallPrivateExecutionBlocker'],
   'wslIndependentNtpDaemonAllowed':False

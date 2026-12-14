@@ -162,6 +162,7 @@ def nautilus_episode_to_reality(episode: dict[str, Any]) -> dict[str, Any]:
 
     normalized_fills: list[dict[str, Any]] = []
     order_id_by_client = {r["clientOrderId"]: r["venueOrderId"] for r in normalized_orders}
+    side_by_order = {r["venueOrderId"]:r["side"] for r in normalized_orders}
     for row in fills:
         if not isinstance(row, dict):
             raise NonLiveQualificationError("native fill report must be an object")
@@ -185,6 +186,7 @@ def nautilus_episode_to_reality(episode: dict[str, Any]) -> dict[str, Any]:
             raise NonLiveQualificationError("invalid native fill amount") from exc
         normalized_fills.append({
             "venueTradeId": str(row["trade_id"]),
+            "side": row.get("side",side_by_order[venue_order_id]),
             "venueOrderId": venue_order_id,
             "instrumentId": str(row["instrument_id"]),
             "qty": str(row["last_qty"]),

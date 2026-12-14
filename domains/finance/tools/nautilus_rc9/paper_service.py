@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import hashlib
 import json
 import os
 import signal
@@ -60,10 +59,14 @@ from ordivon_capital.applications.paper_execution_journal import (
     minor,
     require,
 )
-from ordivon_capital.applications.paper_hourly_history import catch_up, latest_complete_close
+from ordivon_capital.applications.paper_hourly_history import (
+    catch_up,
+    latest_complete_close,
+    replay_policy,
+)
 from ordivon_capital.markets.crypto_public_streaming import BINANCE_URL
+from ordivon_capital.markets.paper_network_binding import load_public_binding
 from ordivon_capital.markets.websocket_proxy_lifecycle import NetworkV2ProxyClientConnection
-from ordivon_capital.research.paper_hourly_policy import HourlyPaperState
 
 V = Venue("PAPER")
 I = InstrumentId.from_str(SYMBOL)
@@ -76,26 +79,10 @@ def log(kind: str, **data) -> None:
 
 
 def load_binding(path: Path) -> dict:
-    d = json.loads(path.read_text())
-    require(d.get("kind") == "ordivon.capital.markets.network-v2-public-data-binding"
-            and d.get("publicReadOnly") is True and d.get("directFallback") is False, "invalid public binding")
-    body = {k: v for k, v in d.items() if k != "bindingDigest"}
-    digest = "sha256:" + hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    require(d["bindingDigest"] == digest, "public binding digest mismatch")
-    for name, host, profile in (
+    return load_public_binding(path, (
         ("binanceSpotRest", "data-api.binance.vision", "finance-binance-spot-public"),
         ("binanceSpotWs", "data-stream.binance.vision", "finance-binance-spot-public-ws"),
-    ):
-        a = d["authorities"][name]
-        require(a["host"] == host and a["profile"] == profile and a["port"] == 443,
-                "unexpected public authority")
-        require(a["proxy"].startswith("http://127.0.0.1:"), "non-loopback authority")
-        require("sha256:" + hashlib.sha256(Path(a["authorityFile"]).read_bytes()).hexdigest() == a["authorityDigest"],
-                "installed public authority changed")
-    transport = d["transportConfig"]
-    require("sha256:" + hashlib.sha256(Path(transport["file"]).read_bytes()).hexdigest() == transport["digest"],
-            "installed Network transport changed")
-    return d
+    ))
 
 
 class BinancePublic:
@@ -147,16 +134,7 @@ class BinancePublic:
 class Policy:
     def __init__(self, journal: Journal):
         self.journal = journal
-        self.state = HourlyPaperState()
-        # Independent replay of policy history: no execution occurs while catching up.
-        for _seq, identity, _pred, raw, delta in journal.rows():
-            doc = json.loads(raw)
-            require(doc["kind"] == "closed_hour" and identity == "bar:" + str(doc["close_ms"]) and delta == 0,
-                    "invalid policy history")
-            state, reason = self.state.step(doc["close_ms"], D(doc["price"]))
-            require(state.document() == doc["state"] and reason == doc["reason"]
-                    and reason not in ("DUPLICATE", "GAP_EXIT_INTENT"), "policy replay mismatch")
-            self.state = state
+        self.state = replay_policy(journal.rows())
 
     def refresh(self, source) -> int:
         count = 0

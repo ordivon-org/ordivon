@@ -45,6 +45,7 @@
       "equity_ohlcv_shape.py"
     ],
     "trading": [
+      "usdm_protocol.py",
       "binance_usdm_private_capture.py",
       "binance_usdm_provider.py",
       "execution_feasibility.py",
@@ -98,6 +99,7 @@
       "etf_distribution_label_audit.py"
     ],
     "governance": [
+      "session_clock.py",
       "policy_decision.py",
       "live_test_account.py",
       "decision_inputs.py"

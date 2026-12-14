@@ -28,32 +28,13 @@ def envelope(restrictions):
     }
 
 
-def test_attested_read_only_key_verifies_permission_from_the_venue():
-    x = normalize_binance_usdm_observer(envelope(attest(GRANTS)))
-    assert x["permissionStanding"] == "READ_ONLY_VERIFIED"
-    assert x["readAuthorityStanding"] == "READ_ATTESTED"
-    assert x["credentialClass"] == "OBSERVER_READ_ONLY"
-    assert x["credentialFundSafe"] is True
-    assert x["executionAdmitted"] is False
-
-
-def test_order_capable_fund_safe_key_is_read_attested_not_read_only():
-    # A USD-M reader necessarily carries enableFutures; it must not be forced
-    # into a "read-only" label it can never earn at the venue.
-    x = normalize_binance_usdm_observer(envelope(attest(dict(GRANTS, enableFutures=True))))
-    assert x["permissionStanding"] == "ORDER_CAPABLE_READ_ATTESTED"
-    assert x["readAuthorityStanding"] == "READ_ATTESTED"
-    assert x["credentialFundSafe"] is True
-    assert x["executionAdmitted"] is False
-
-
-def test_key_that_can_move_funds_is_non_compliant_not_read_only():
-    grants = dict(GRANTS, enableSpotAndMarginTrading=True, permitsUniversalTransfer=True)
-    x = normalize_binance_usdm_observer(envelope(attest(grants)))
-    assert x["permissionStanding"] == "NON_COMPLIANT_KEY"
-    assert x["credentialClass"] == "MIXED_NON_COMPLIANT"
-    assert x["credentialFundSafe"] is False
-    assert x["readAuthorityStanding"] == "READ_ATTESTED"
+def test_one_account_snapshot_keeps_independent_capability_facts():
+    for transfer in (True, False):
+        grants = dict(GRANTS, enableFutures=True, permitsUniversalTransfer=transfer)
+        x = normalize_binance_usdm_observer(envelope(attest(grants)))
+        assert x["permissionStanding"] == x["readAuthorityStanding"] == "READ_ATTESTED"
+        assert x["credentialObservedGrants"] == grants
+        assert x["executionAdmitted"] is False
 
 
 def test_unavailable_attestation_never_upgrades_to_read_only():
@@ -62,7 +43,7 @@ def test_unavailable_attestation_never_upgrades_to_read_only():
     )
     assert x["permissionStanding"] == "USER_DATA_GET_VERIFIED"
     assert x["readAuthorityStanding"] == "UNATTESTED"
-    assert x["credentialClass"] == "UNATTESTED"
+    assert x["credentialObservedGrants"] is None
 
 
 def test_attested_read_authority_unblocks_reconciliation():
@@ -125,35 +106,40 @@ def _spot_envelope(observed):
         "status": "success",
         "extensions": {
             "externalFinancialWriteAttempted": False,
-            "credentialRestrictions": {"safe": True, "observed": observed},
+            "credentialRestrictions": attest(observed),
         },
-        "calls": {
-            "account_get_account": {"ok": True, "response": {"data": {"balances": []}}}
-        },
+        "calls": {"account_get_account": {"ok": True, "response": {"data": {"balances": []}}}},
     }
 
 
-def test_spot_observer_requires_fund_safety_not_only_read_only():
+def test_spot_reports_grants_without_turning_transfer_into_a_read_block():
     from ordivon_capital.trading.private_reality import normalize_binance_observer
 
-    clean = normalize_binance_observer(_spot_envelope({
-        "enableReading": True,
-        "enableSpotAndMarginTrading": False,
-        "enableWithdrawals": False,
-        "permitsUniversalTransfer": False,
-        "enableInternalTransfer": False,
-    }))
-    assert clean["permissionStanding"] == "READ_ONLY_VERIFIED"
-    assert clean["credentialFundSafe"] is True
+    clean = normalize_binance_observer(
+        _spot_envelope(
+            {
+                "enableReading": True,
+                "enableSpotAndMarginTrading": False,
+                "enableWithdrawals": False,
+                "permitsUniversalTransfer": False,
+                "enableInternalTransfer": False,
+            }
+        )
+    )
+    assert clean["permissionStanding"] == "READ_ATTESTED"
 
-    transferring = normalize_binance_observer(_spot_envelope({
-        "enableReading": True,
-        "enableSpotAndMarginTrading": False,
-        "enableWithdrawals": False,
-        "permitsUniversalTransfer": True,
-    }))
-    assert transferring["permissionStanding"] == "NOT_VERIFIED"
-    assert transferring["credentialFundSafe"] is False
+    transferring = normalize_binance_observer(
+        _spot_envelope(
+            {
+                "enableReading": True,
+                "enableSpotAndMarginTrading": False,
+                "enableWithdrawals": False,
+                "permitsUniversalTransfer": True,
+            }
+        )
+    )
+    assert transferring["permissionStanding"] == "READ_ATTESTED"
+    assert transferring["credentialObservedGrants"]["permitsUniversalTransfer"] is True
 
 
 _ORDER_ROW = {
@@ -236,7 +222,7 @@ def test_exact_lookup_order_is_visible_to_reconciliation():
     assert snap["exactLookup"]["orderFound"] is True
 
 
-def test_exact_lookup_proves_no_effect():
+def test_negative_lookup_cannot_prove_no_effect():
     envelope = _usdm_envelope(
         exact={
             "venue": "BINANCE",
@@ -249,8 +235,8 @@ def test_exact_lookup_proves_no_effect():
     )
     snap = normalize_binance_usdm_observer(envelope)
     result = reconcile_fix_intent(intent=_intent(), reality=snap)
-    assert result["standing"] == "PROVEN_NO_EFFECT"
-    assert result["reservationResolution"] == "VOID_PENDING_TRANSFER"
+    assert result["standing"] == "UNKNOWN"
+    assert result["reservationResolution"] == "NO_MUTATION"
 
 
 def test_exact_lookup_reaches_positive_execution_with_fills():
@@ -262,6 +248,7 @@ def test_exact_lookup_reaches_positive_execution_with_fills():
             "querySucceeded": True,
             "orderFound": True,
             "fillFound": True,
+            "fillsComplete": True,
             "venueOrderId": "42",
         },
         order=_ORDER_ROW,
@@ -273,3 +260,25 @@ def test_exact_lookup_reaches_positive_execution_with_fills():
     assert result["matchedFillCount"] == 1
 
 
+def test_binance_snapshot_is_a_single_qualification_input():
+    from pathlib import Path
+
+    from ordivon_capital.governance.live_test_account import evaluate_live_test_account
+
+    root = Path(__file__).resolve().parents[1]
+    payload = envelope(attest(dict(GRANTS, enableFutures=True, permitsUniversalTransfer=True)))
+    for expected in (True, False):
+        reality = normalize_binance_usdm_observer(payload)
+        decision = evaluate_live_test_account(
+            repo=root,
+            config_path=root / "config/execution_policy.json",
+            reality=reality,
+            quote_asset="USDT",
+            clock_passed=True,
+            reconciliation_healthy=True,
+            venue_min_notional="5",
+            max_test_notional="1",
+        )
+        assert decision["accountAdmitted"] is expected
+        assert not decision["orderSendable"] and not decision["transferAuthorized"]
+        payload["credentialRestrictions"]["standing"] = "ATTESTATION_UNAVAILABLE"

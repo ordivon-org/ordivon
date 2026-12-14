@@ -76,7 +76,7 @@ def test_valid_policy_is_accepted_in_both_interpreter_modes(tmp_path, name, opti
     ("check-private-reality-readonly-preflight", "externalFinancialWritesAllowed"),
     ("check-demo-execution-preflight", "liveWriteAdmission"),
     ("check-nonlive-credential-provisioning", "liveWriteAuthorization"),
-    ("check-private-reality-readonly-preflight", "orderCapableCredentialsAllowed"),
+    ("check-private-reality-readonly-preflight", "secretDiscoveryAllowed"),
 ])
 @pytest.mark.parametrize("optimized", [False, True])
 def test_forbidden_write_rights_are_rejected(tmp_path, name, attribute, optimized):
@@ -162,15 +162,9 @@ def _binding_fixture(tmp_path: Path):
         p = binance / name
         p.write_text("FAKE_NOT_VALID", encoding="utf-8")
         p.chmod(0o600)
-    executor = tmp_path / "fake-executor-excluded"
-    executor.mkdir()
-    # A staged executor binding must be owner-only; the checker enforces 0700.
-    executor.chmod(0o700)
     bindings = data["credentialBindings"]
     bindings["OKX"]["binding"] = str(okx)
     bindings["BINANCE"]["binding"] = str(binance)
-    bindings["BINANCE_USDM"]["binding"] = str(binance)
-    bindings["BINANCE"]["executorBindingExplicitlyExcluded"] = str(executor)
     config_file.write_text(json.dumps(data), encoding="utf-8")
     return script, config_file, data, okx, binance
 
@@ -185,7 +179,7 @@ def test_private_bindings_valid_synthetic_control(tmp_path, optimized):
 @pytest.mark.parametrize("optimized", [False, True])
 @pytest.mark.parametrize("field", [
     "privateAccountDataAllowed", "externalFinancialWritesAllowed",
-    "orderCapableCredentialsAllowed",
+    "secretDiscoveryAllowed",
 ])
 def test_private_bindings_reject_unauthorized_fields(tmp_path, field, optimized):
     script, config_file, data, _, _ = _binding_fixture(tmp_path)

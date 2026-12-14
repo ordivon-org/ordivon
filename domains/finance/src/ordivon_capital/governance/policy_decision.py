@@ -1,8 +1,10 @@
 """Effect-side Governance: execution lane admission, never financial risk math."""
+
 from __future__ import annotations
 
 import argparse
 import json
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,44 @@ from .decision_inputs import (
     _require_local_implementation,
     _resolve,
 )
+
+USDM_MANDATE = Path("/var/lib/ordivon-finance-agent/binance-usdm-mandate.json")
+
+
+def usdm_cap(repo: Path, binding: Path, symbols: frozenset[str]) -> Decimal:
+    """Project the named account grant only. A checkout cannot grant itself financial authority."""
+    try:
+        cfg = _load_json(repo / "config/execution_policy.json")
+        _require_local_implementation(cfg)
+        if cfg.get("kind") != "ordivon.capital.governance.execution-policy":
+            return Decimal(0)
+        scope = cfg["binanceUsdm"]
+        local = _load_json(USDM_MANDATE)
+        amount = scope["riskQuote"]
+        if (
+            not isinstance(amount, str)
+            or not amount.isascii()
+            or not amount.isdigit()
+            or len(amount) > 10
+        ):
+            return Decimal(0)
+        expected = dict(
+            executionLane="LIVE",
+            orderSubmissionAdmission="ADMITTED",
+            account="binance-primary",
+            symbols=sorted(symbols),
+            orderType="HEDGE_LIMIT_IOC",
+            riskQuote=amount,
+            reinvestment="CLOSED_NET_ONLY",
+            asset="USDT",
+            transferAuthorized=False,
+            withdrawalAuthorized=False,
+        )
+        if scope != expected or local != {"binding": str(binding), "binanceUsdm": expected}:
+            return Decimal(0)
+        return Decimal(amount)
+    except OSError, ValueError, TypeError, KeyError, PolicyDecisionError:
+        return Decimal(0)
 
 
 def _execution_decision(*, current_lane: Any, write_policy: dict[str, Any]) -> dict[str, bool]:

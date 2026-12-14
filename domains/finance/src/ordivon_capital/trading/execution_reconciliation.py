@@ -16,6 +16,7 @@ _BINANCE_FIX = {
     'PENDING_CANCEL': ('6', '6'),    # PendingCancel
     'CANCELED': ('4', '4'),          # Canceled
     'REJECTED': ('8', '8'),          # Rejected
+    'EXPIRED_IN_MATCH': ('C', 'C'),
     'EXPIRED': ('C', 'C'),           # Expired
 }
 _OKX_FIX = {
@@ -43,6 +44,8 @@ _RESOLUTION_BY_STANDING = {
     "PARTIAL_OPEN": "NO_MUTATION",
     "PARTIAL_EXECUTION_UNSETTLED": "NO_MUTATION",
     "CONTRADICTORY": "NO_MUTATION",
+    "RECONCILED_PARTIAL_TERMINAL": "POST_EXECUTED_RELEASE_REMAINDER",
+    # Historical issued proofs remain decodable. An order lookup cannot issue one.
     "PROVEN_NO_EFFECT": "VOID_PENDING_TRANSFER",
     "RECONCILED_ZERO_FILL_TERMINAL": "VOID_PENDING_TRANSFER",
     "POSITIVE_EXECUTION": "POST_PENDING_TRANSFER",
@@ -150,6 +153,22 @@ def reconcile_fix_intent(
                 intent, venue, 'CONTRADICTORY', lifecycle, fills,
                 'venue order/fill instrument differs from committed FIX intent',
             )
+        for key in ("side","positionSide","accountRef","venueOrderId"):
+            expected = intent.get(key)
+            if expected is None:
+                continue
+            if key == "side":
+                expected = {"1":"BUY","2":"SELL"}.get(expected,expected)
+            for row in (*orders,*fills):
+                actual=row.get(key,reality.get(key) if key=="accountRef" else None)
+                if actual is None:
+                    return _result(intent, venue, "AMBIGUOUS", lifecycle, fills, f"missing {key}")
+                if key=="side":
+                    actual=str(actual).upper()
+                if str(actual)!=str(expected):
+                    return _result(intent, venue, "CONTRADICTORY", lifecycle, fills, f"unmatched {key}")
+        if not order.get("venueOrderId") or order.get("executedQty") is None:
+            return _result(intent,venue,"AMBIGUOUS",lifecycle,fills,"missing venue identity or quantity")
         requested = _dec(intent.get('orderQty'))
         original = _dec(order.get('originalQty'))
         executed = _dec(order.get('executedQty'))
@@ -157,6 +176,9 @@ def reconcile_fix_intent(
             return _result(intent, venue, 'CONTRADICTORY', lifecycle, fills,
                            'order amount differs from committed intent or exceeds original')
 
+        complete=(reality.get("coverage") or {}).get("fillsComplete") is True
+        if any(_dec(r.get("executedQty"))>executed or _dec(r.get("originalQty"))!=requested for r in orders):
+            return _result(intent,venue,"CONTRADICTORY",lifecycle,fills,"inconsistent order history")
         if fills:
             trade_ids = [row.get('venueTradeId') for row in fills]
             if any(not isinstance(t, str) or not t.strip() for t in trade_ids) or len(set(trade_ids)) != len(trade_ids):
@@ -167,7 +189,6 @@ def reconcile_fix_intent(
                 return _result(intent, venue, 'CONTRADICTORY', lifecycle, fills,
                                'fill quantity must be positive')
             fill_sum = sum(amounts, Decimal('0'))
-            complete = (reality.get('coverage') or {}).get('fillsComplete') is True
             if fill_sum > executed or (complete and fill_sum != executed):
                 return _result(intent, venue, 'CONTRADICTORY', lifecycle, fills,
                                'venue fill quantity contradicts cumulative execution')
@@ -176,15 +197,20 @@ def reconcile_fix_intent(
                                'incomplete fill coverage; complete reconciliation required')
 
         if ord_status == '2':
-            if executed == original and not fills:
+            if executed == original and (not fills or not complete):
                 return _result(intent, venue, 'AMBIGUOUS', lifecycle, fills,
-                               'filled order report lacks per-trade execution evidence')
+                               'filled order report lacks complete per-trade execution evidence')
             if executed == original:
                 return _result(intent, venue, 'POSITIVE_EXECUTION', lifecycle, fills,
                                'venue reports fully filled intent with reconciled trade quantities')
             return _result(intent, venue, 'CONTRADICTORY', lifecycle, fills,
                            'FILLED status contradicts incomplete executed quantity')
         if executed > 0:
+            if ord_status=="8" or (ord_status in {"0","1","4","6","C"} and executed==requested):
+                return _result(intent,venue,"CONTRADICTORY",lifecycle,fills,"invalid terminal quantities")
+            if (exec_type,ord_status) in _TERMINAL_ZERO and fills and complete:
+                return _result(intent,venue,"RECONCILED_PARTIAL_TERMINAL",lifecycle,fills,
+                               "post actual fills and release only the remainder")
             return _result(intent, venue, 'PARTIAL_EXECUTION_UNSETTLED', lifecycle, fills,
                            'positive partial execution; whole reservation remains unresolved')
         if ord_status == '1':
@@ -204,7 +230,7 @@ def reconcile_fix_intent(
         if exact_lookup.get('authoritative') is not True or exact_lookup.get('querySucceeded') is not True:
             return _result(intent,venue,'UNKNOWN',None,[], 'exact lookup not authoritative/current')
         if exact_lookup.get('orderFound') is False and exact_lookup.get('fillFound') is False:
-            return _result(intent,venue,'PROVEN_NO_EFFECT',None,[], 'exact authoritative order/fill lookup proved no effect')
+            return _result(intent,venue,'UNKNOWN',None,[], 'order query miss cannot establish no execution')
         return _result(intent,venue,'AMBIGUOUS',None,[], 'exact lookup did not prove no effect')
 
     return _result(intent,venue,'UNKNOWN',None,[], 'absence from broad snapshot is not proof of no effect')
@@ -220,7 +246,8 @@ def _lifecycle(order: dict[str,Any] | None, exec_type: str | None, ord_status: s
         'execType':exec_type,
         'ordStatus':ord_status,
         'cumQty':format(cumulative,'f'),
-        'leavesQty':format(leaves,'f'),
+        'leavesQty':'0' if (exec_type,ord_status) in _TERMINAL_ZERO else format(leaves,'f'),
+        'canceledQty':format(leaves,'f') if (exec_type,ord_status) in _TERMINAL_ZERO else '0',
         'venueOrderId':order.get('venueOrderId'),
         'clientOrderId':order.get('clientOrderId'),
     }

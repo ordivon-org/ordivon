@@ -247,6 +247,7 @@
     {
       "v1": "ordivon.capital.market.live-test-account-policy",
       "v2": "ordivon.capital.governance.live-test-account-policy",
+      "currentSchemaVersion": 3,
       "standing": "MIGRATED_CURRENT_PROTOCOL"
     },
     {
@@ -357,6 +358,7 @@
     {
       "v1": "ordivon.capital.market.private-reality-policy",
       "v2": "ordivon.capital.governance.private-reality-policy",
+      "currentSchemaVersion": 3,
       "standing": "MIGRATED_CURRENT_PROTOCOL"
     },
     {

@@ -17,7 +17,7 @@ def test_live_accounts_may_be_test_accounts_without_becoming_demo():
     for venue in ('OKX','BINANCE'):
         assert x['venues'][venue]['endpointClass']=='LIVE'
         assert x['venues'][venue]['role']=='TEST_ACCOUNT_BY_OWNER_POLICY'
-    assert x['venues']['BINANCE']['executorCredentialBinding']=='UNBOUND_NOT_ADMITTED'
+    assert x['venues']['BINANCE']['credentialBindingRef']=='private_reality_policy.json#/credentialBindings/BINANCE'
     okx=x['venues']['OKX']
     assert okx['executorCredentialBinding']=='/root/.config/ordivon/secrets/okx/live-trade/config.toml'
     assert okx['qualificationStanding']=='PASS_CURRENT_PROVIDER_BINDING_NO_ORDER_ADMISSION'
@@ -30,7 +30,7 @@ def test_live_accounts_may_be_test_accounts_without_becoming_demo():
 def test_low_balance_claim_does_not_bypass_current_qualification():
     x=json.loads((ROOT/'config/live_test_account_policy.json').read_text())
     assert any('authoritative account balance' in g for g in x['requiredCurrentQualificationFacts'])
-    assert any('withdraw permission absent' in g for g in x['requiredCurrentQualificationFacts'])
+    assert any('requested product trading grant' in g for g in x['requiredCurrentQualificationFacts'])
     assert any('reconciliation read path healthy' in g for g in x['requiredCurrentQualificationFacts'])
 
 def test_bound_provider_capability_does_not_bypass_order_admission():

@@ -13,7 +13,7 @@ require(x['standing']=='OWNER_MANDATE_PRESENT_PERMISSION_NOT_CURRENT', "x['stand
 require(x['ownerCredentialUseMandate']=='AUTHORIZED_READ_ONLY_PRIVATE_REALITY_OBSERVATION', "x['ownerCredentialUseMandate']=='AUTHORIZED_READ_ONLY_PRIVATE_REALITY_OBSERVATION'")
 require(x['credentialPermissionStanding']=='PENDING_FRESH_PROVIDER_VERIFICATION', "x['credentialPermissionStanding']=='PENDING_FRESH_PROVIDER_VERIFICATION'")
 require(x['privateAccountDataAdmission']=='NOT_ADMITTED', "x['privateAccountDataAdmission']=='NOT_ADMITTED'")
-for k in ('privateAccountDataAllowed','orderCapableCredentialsAllowed','withdrawalCredentialsAllowed','externalFinancialWritesAllowed','secretDiscoveryAllowed'):
+for k in ('privateAccountDataAllowed','externalFinancialWritesAllowed','secretDiscoveryAllowed'):
     require(x[k] is False, k)
 require(x['venues']['OKX']['requiredPermission']=='Read', "x['venues']['OKX']['requiredPermission']=='Read'")
 require(set(x['venues']['OKX']['forbiddenPermissions'])=={'Trade','Withdraw'}, "set(x['venues']['OKX']['forbiddenPermissions'])=={'Trade','Withdraw'}")

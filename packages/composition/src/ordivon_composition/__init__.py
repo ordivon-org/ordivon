@@ -13,6 +13,7 @@ from .interface_contract_r2 import (
     evaluate_interface,
     evaluate_readback,
 )
+from .operation_contract_r1 import project_operation
 from .readback_qualification import compare_readbacks, explain_readback, qualify_readbacks
 from .successor_contract_r1 import (
     compile_successor_contract,
@@ -41,6 +42,7 @@ __all__ = [
     "evaluate_successor_gates",
     "compare_readbacks",
     "explain_readback",
+    "project_operation",
     "qualify_readbacks",
     "resolve_verifier_bindings",
     "select_source_readset_impacts",

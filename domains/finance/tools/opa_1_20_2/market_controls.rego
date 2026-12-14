@@ -19,66 +19,6 @@ allow_external_write if {
     input.writePolicy.effectVerifier == "IMPLEMENTED_BOUND_CURRENT"
 }
 
-# Live-endpoint qualification policy. Python normalizes provider reality into facts;
-# OPA owns the admission decision and blocking reason vocabulary.
-
-live_test_blocking_reasons contains "unsupported-venue" if {
-    input.liveTest.venue != "OKX"
-    input.liveTest.venue != "BINANCE"
-}
-
-live_test_blocking_reasons contains "readonly-reality-not-verified" if {
-    input.liveTest.permissionStanding != "READ_ONLY_VERIFIED"
-}
-
-live_test_blocking_reasons contains "reality-not-readonly" if {
-    input.liveTest.externalFinancialWriteAttempted != false
-}
-
-live_test_blocking_reasons contains "clock-gate-not-passed" if {
-    input.liveTest.clockPassed != true
-}
-
-live_test_blocking_reasons contains "reconciliation-not-healthy" if {
-    input.liveTest.reconciliationHealthy != true
-}
-
-live_test_blocking_reasons contains "trade-permission-missing" if {
-    input.liveTest.tradePermission != true
-}
-
-live_test_blocking_reasons contains "withdraw-permission-not-proven-absent" if {
-    input.liveTest.withdrawPermission != false
-}
-
-live_test_blocking_reasons contains "transfer-permission-not-proven-absent" if {
-    input.liveTest.transferPermission != false
-    input.liveTest.transferPermission != null
-}
-
-live_test_blocking_reasons contains "nonzero-position-present" if {
-    input.liveTest.hasNonzeroPosition == true
-}
-
-live_test_blocking_reasons contains "open-order-present" if {
-    input.liveTest.hasOpenOrders == true
-}
-
-live_test_blocking_reasons contains reason if {
-    count(input.liveTest.nonquoteNonzeroAssets) > 0
-    reason := sprintf("nonquote-balance-present:%s", [concat(",", input.liveTest.nonquoteNonzeroAssets)])
-}
-
-live_test_blocking_reasons contains "quote-balance-exceeds-test-threshold" if {
-    input.liveTest.quoteBalanceExceedsThreshold == true
-}
-
-live_test_account_decision := {
-    "admitted": count(live_test_blocking_reasons) == 0,
-    "blockingReasons": sort(live_test_blocking_reasons),
-}
-
-
 # Portfolio risk-limit control. Numeric observations are normalized by Python;
 # OPA owns whether each explicit caller/policy limit is satisfied.
 risk_budget_decision := {

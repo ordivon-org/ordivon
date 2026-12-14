@@ -1,6 +1,7 @@
 """Public completed-hour history and exact gap closure for the existing paper policy."""
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from decimal import Decimal
 
@@ -46,3 +47,22 @@ def catch_up(
     if state.last_close_ms != last:
         raise RuntimeError("hourly cursor not current")
     return state
+
+
+def _history_require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def replay_policy(rows, *, signed=False) -> HourlyPaperState:
+    current = HourlyPaperState(signed=signed)
+    # Independent replay of policy history: no execution occurs while catching up.
+    for _seq, identity, _pred, raw, delta in rows:
+        doc = json.loads(raw)
+        _history_require(doc["kind"] == "closed_hour" and identity == "bar:" + str(doc["close_ms"]) and delta == 0,
+                "invalid policy history")
+        state, reason = current.step(doc["close_ms"], Decimal(doc["price"]))
+        _history_require(state.document() == doc["state"] and reason == doc["reason"]
+                and reason not in ("DUPLICATE", "GAP_EXIT_INTENT"), "policy replay mismatch")
+        current = state
+    return current

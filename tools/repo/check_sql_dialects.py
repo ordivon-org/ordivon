@@ -56,7 +56,10 @@ SQLITE_LEGACY_SOURCE_CALLS: dict[str, int] = {
     # The Gateway's SQLite external-worker transport was retired after
     # natural-owner routing cutover. A new direct SQLite call in Gateway
     # must fail this exact source-frozen debt gate, not be grandfathered.
-    # Capital SQLite Accounting retired with its direct test-only consumers.
+    # Finance public market capture only. PG research_flow_events, research_flow_labels
+    # and the accounting ledger remain authoritative. Retire this reader/writer with
+    # the tape and print cache when their public receipt ranges can be replayed from PG.
+    'domains/finance/src/ordivon_capital/markets/usdm_cache.py': 1,
     # RW12 source-only immutable SQLite snapshot importer into a NON-AUTHORITATIVE PG stage.
     # Retire this one-shot reader after native Rust PostgreSQL consumer promotion.
     'services/runtime/scripts/postgres_registry_stage.py': 1,

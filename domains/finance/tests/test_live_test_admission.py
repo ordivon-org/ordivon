@@ -19,24 +19,13 @@ READ_ONLY_GRANTS = {
 }
 
 
-def observer(**overrides):
-    grants = dict(READ_ONLY_GRANTS)
-    grants.update(overrides)
-    return attest(grants, fingerprint="sha256:" + "a" * 16)
-
-
-def executor(**overrides):
-    grants = dict(READ_ONLY_GRANTS)
-    grants.update({"enableSpotAndMarginTrading": True})
-    grants.update(overrides)
-    return attest(grants, fingerprint="sha256:" + "b" * 16)
-
-
 def base(**overrides):
     value = {
         "venue": "BINANCE",
         "readAuthorityStanding": "READ_ATTESTED",
-        "permissionStanding": "ORDER_CAPABLE_READ_ATTESTED",
+        "permissionStanding": "READ_ATTESTED",
+        "product": "USDⓈ-M_FUTURES",
+        "credentialObservedGrants": dict(READ_ONLY_GRANTS, enableFutures=True),
         "externalFinancialWriteAttempted": False,
         "balances": [{"asset": "USDT", "total": "0.2", "available": "0.2", "locked": "0"}],
         "positions": [],
@@ -54,8 +43,6 @@ def evaluate(**overrides):
         "config_path": POLICY_CONFIG,
         "reality": base(),
         "quote_asset": "USDT",
-        "observer_permission": observer(),
-        "executor_permission": executor(),
         "clock_passed": True,
         "reconciliation_healthy": True,
         "max_test_notional": "1",
@@ -68,12 +55,11 @@ def evaluate(**overrides):
 def test_empty_live_account_can_qualify_without_order_authority():
     x = evaluate()
     assert x["standing"] == "ADMITTED_EMPTY_LIVE_TEST_ACCOUNT"
-    assert x["orderSendable"] is True
+    assert x["testOrderFeasibility"]["feasible"] is True
+    assert x["orderSendable"] is False
     assert x["orderSubmissionAllowed"] is False
     assert x["productionTradingAuthorized"] is False
-    assert x["credentialRoles"]["observerClass"] == "OBSERVER_READ_ONLY"
-    assert x["credentialRoles"]["executorClass"] == "EXECUTOR_ORDER_CAPABLE"
-    assert x["credentialRoles"]["distinctCredentials"] is True
+    assert x["requiredTradingGrant"] == "enableFutures"
 
 
 def test_venue_minimum_above_capital_envelope_is_reported_not_hidden():
@@ -126,55 +112,40 @@ def test_read_authority_must_be_provider_attested():
     assert "read-authority-not-attested" in x["blockingReasons"]
 
 
-def test_observer_key_that_can_move_funds_is_rejected():
-    # The deployed observer key carries submit/transfer grants; a successful GET
-    # never proved otherwise. The venue attestation now says so explicitly.
-    observed = observer(enableSpotAndMarginTrading=True, permitsUniversalTransfer=True)
-    x = evaluate(observer_permission=observed)
-    assert x["standing"] == "BLOCKED"
-    assert "observer-transfer-permission-not-proven-absent" in x["blockingReasons"]
-    assert x["credentialRoles"]["observerFundSafe"] is False
+@pytest.mark.parametrize(
+    "product,grant", [("SPOT", "enableSpotAndMarginTrading"), ("USDⓈ-M_FUTURES", "enableFutures")]
+)
+def test_trade_capability_depends_only_on_requested_product_and_read(product, grant):
+    from itertools import product as combinations
+
+    for read, spot, futures, transfer, internal, withdraw in combinations([False, True], repeat=6):
+        grants = dict(
+            enableReading=read,
+            enableSpotAndMarginTrading=spot,
+            enableFutures=futures,
+            permitsUniversalTransfer=transfer,
+            enableInternalTransfer=internal,
+            enableWithdrawals=withdraw,
+        )
+        x = evaluate(reality=base(product=product, credentialObservedGrants=grants))
+        assert x["accountAdmitted"] is (read and grants[grant])
+        assert x["requiredTradingGrant"] == grant
+        assert not any(
+            x[k]
+            for k in (
+                "orderSendable",
+                "orderSubmissionAllowed",
+                "transferAuthorized",
+                "withdrawalAuthorized",
+            )
+        )
 
 
-def test_observer_key_may_be_order_capable_when_it_cannot_move_funds():
-    # Binance exposes no futures read-only grant: a USD-M reader necessarily
-    # carries enableFutures. Read attestation plus fund safety is the boundary.
-    x = evaluate(observer_permission=observer(enableFutures=True))
-    assert x["standing"] == "ADMITTED_EMPTY_LIVE_TEST_ACCOUNT"
-    assert x["credentialRoles"]["observerClass"] == "EXECUTOR_ORDER_CAPABLE"
-
-
-def test_executor_must_be_attested_and_order_capable():
-    missing = evaluate(executor_permission=None)
-    assert "executor-credential-unattested" in missing["blockingReasons"]
-    readonly = evaluate(executor_permission=observer())
-    assert "executor-credential-not-order-capable" in readonly["blockingReasons"]
-
-
-def test_executor_with_withdraw_or_transfer_grant_is_rejected():
-    withdraw = evaluate(executor_permission=executor(enableWithdrawals=True))
-    assert "executor-withdraw-permission-not-proven-absent" in withdraw["blockingReasons"]
-    transfer = evaluate(executor_permission=executor(permitsUniversalTransfer=True))
-    assert "executor-transfer-permission-not-proven-absent" in transfer["blockingReasons"]
-
-
-def test_separation_of_duties_requires_distinct_keys():
-    shared = attest(
-        {**READ_ONLY_GRANTS, "enableSpotAndMarginTrading": True},
-        fingerprint="sha256:" + "a" * 16,
-    )
-    x = evaluate(executor_permission=shared)
-    assert "observer-and-executor-share-credential" in x["blockingReasons"]
-    assert x["credentialRoles"]["distinctCredentials"] is False
-
-
-def test_separation_of_duties_requires_proven_identity():
-    anonymous = {
-        k: v for k, v in executor().items() if k != "fingerprint"
-    }
-    x = evaluate(executor_permission=anonymous)
-    assert "observer-and-executor-identity-unproven" in x["blockingReasons"]
-    assert x["credentialRoles"]["distinctCredentials"] is False
+def test_shared_account_missing_or_unrelated_product_grant_never_qualifies():
+    for grants in ({}, None, {"enableReading": True, "enableVanillaOptions": True}):
+        x = evaluate(reality=base(credentialObservedGrants=grants))
+        assert not x["accountAdmitted"] and "trade-permission-unverified" in x["blockingReasons"]
+    assert "unsupported-product" in evaluate(reality=base(product="UNKNOWN"))["blockingReasons"]
 
 
 def test_account_level_withdraw_flag_is_not_key_authority():
@@ -184,12 +155,6 @@ def test_account_level_withdraw_flag_is_not_key_authority():
     x = evaluate(reality=r)
     assert x["standing"] == "ADMITTED_EMPTY_LIVE_TEST_ACCOUNT"
     assert x["withdrawalAuthorized"] is False
-
-
-def test_permission_attestation_must_be_present():
-    unattested = {**observer(), "standing": "ATTESTATION_UNAVAILABLE"}
-    x = evaluate(observer_permission=unattested)
-    assert "observer-credential-unattested" in x["blockingReasons"]
 
 
 def test_health_gates_block():
@@ -205,16 +170,6 @@ def test_live_test_effect_permission_is_not_granted_by_a_readonly_snapshot():
     assert x["withdrawalAuthorized"] is False
     assert x["transferAuthorized"] is False
     assert x["orderSubmissionAllowed"] is False
-
-
-def test_attestation_is_not_trusted_from_a_caller_supplied_class():
-    forged = {
-        **observer(),
-        "class": "OBSERVER_READ_ONLY",
-        "observed": {**READ_ONLY_GRANTS, "enableWithdrawals": True},
-    }
-    x = evaluate(observer_permission=forged)
-    assert "observer-withdraw-permission-not-proven-absent" in x["blockingReasons"]
 
 
 def test_attestation_requires_the_read_grant():

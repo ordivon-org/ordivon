@@ -78,8 +78,8 @@ def test_current_versioned_contracts_exist_and_legacy_v1_is_isolated():
     assert (ROOT / "schema/legacy_protocol_v1/private-reality-snapshot-v1.schema.json").is_file()
 
 
-def test_current_v2_json_documents_use_schema_version_two():
-    mapped_v2 = {r["v2"] for r in REGISTRY["mappings"]}
+def test_current_json_documents_use_exact_registered_schema_version():
+    mapped_v2 = {r["v2"]: r.get("currentSchemaVersion", 2) for r in REGISTRY["mappings"]}
     offenders = []
     for path in _active_files():
         if path.suffix != ".json":
@@ -89,9 +89,21 @@ def test_current_v2_json_documents_use_schema_version_two():
         except json.JSONDecodeError:
             continue
         if isinstance(doc, dict) and doc.get("kind") in mapped_v2:
-            if doc.get("schemaVersion") != 2:
+            if doc.get("schemaVersion") != mapped_v2[doc["kind"]]:
                 offenders.append(path.relative_to(ROOT).as_posix())
     assert offenders == []
+
+
+def test_v3_binance_policy_uses_one_resolvable_binding():
+    policy = json.loads((ROOT / "config/live_test_account_policy.json").read_text())
+    venue = policy["venues"]["BINANCE"]
+    assert "observerCredential" not in venue and "executorCredentialBinding" not in venue
+    filename, pointer = venue["credentialBindingRef"].split("#/")
+    assert (filename, pointer) == ("private_reality_policy.json", "credentialBindings/BINANCE")
+    target = json.loads((ROOT / "config" / filename).read_text())
+    assert target["schemaVersion"] == policy["schemaVersion"] == 3
+    binding = target["credentialBindings"]["BINANCE"]
+    assert binding["binding"] and binding["copyIntoRepository"] is False
 
 
 def test_consumed_migration_fixtures_remain_byte_identical_to_baseline():
