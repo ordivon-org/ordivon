@@ -1191,13 +1191,55 @@ def _reuse_fixed_native_mise_validation(test):
             witness.qualify(repo)
         self.assertIn((repo, "ls", "--all", "--hidden"), calls)
         self.assertIn((repo, "validate"), calls)
+
+        # Concurrent runs update top-level Mise execution telemetry without
+        # changing task definitions. Keep full validation diagnostics and
+        # every other field, including any nested key named history.
+        def binding(command, value):
+            def definition(row):
+                return {key: item for key, item in row.items() if key != "history"}
+
+            if command == "ls":
+                return [definition(row) for row in value]
+            if command == "info":
+                return definition(value)
+            return value
+
         for args, expected in calls.items():
-            self.assertEqual(expected, native(*args))
+            self.assertEqual(binding(args[1], expected), binding(args[1], native(*args)))
 
     return wrapped
 
 
 class ConvergencePlanTests(unittest.TestCase):
+    def test_sweep_ignores_only_native_task_run_history(self):
+        repo = MODULE.ROOT_TASKS_PATH.parent
+        listing = (repo, "ls", "--all", "--hidden")
+        info = (repo, "info", "//demo:verify")
+        validate = (repo, "validate")
+
+        @_reuse_fixed_native_mise_validation
+        def sweep(case):
+            for args in (listing, info, validate):
+                MODULE._mise_tasks(*args)
+
+        task = {"source": "mise.toml", "run": ["test"], "history": {"runs": 1}}
+        latest = {**task, "history": {"runs": 2}}
+        for listing_row, info_row, issues, valid in [
+            (latest, latest, [], True),
+            ({**latest, "source": "other.toml"}, latest, [], False),
+            (latest, {**latest, "run": ["false"]}, [], False),
+            (latest, latest, [{"category": "empty-script"}], False),
+        ]:
+            with mock.patch.object(MODULE, "_mise_tasks", side_effect=[
+                [task], task, {"issues": []}, [listing_row], info_row, {"issues": issues},
+            ]):
+                if valid:
+                    sweep(self)
+                else:
+                    with self.assertRaises(AssertionError):
+                        sweep(self)
+
     def test_original_issuer_locator_runs_once_per_graph_evaluation(self) -> None:
         original = MODULE._original_harness_issuer_behavior_source
         with mock.patch.object(
