@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from anc_canonical import canonical_digest
+
+from ordivon_harness.core_contracts import HarnessPrivacyPolicy
+from tests.run_fixtures import contract
 
 from ordivon_harness.independent_result import (
     IndependentCompletionProposal,
@@ -23,7 +27,8 @@ CALLER_REF = "caller-run:claim-readback"
 
 def _readback_with_proposal_changes(
     *, overrides: dict | None = None, legacy_v1: bool = False,
-    source_unknowns: tuple[str, ...] = ("external acceptance missing",)
+    source_unknowns: tuple[str, ...] = ("external acceptance missing",),
+    receipt_overrides: dict | None = None,
 ) -> object:
     """Exercise the real persistence readback against *individually valid* stored objects.
 
@@ -42,26 +47,38 @@ def _readback_with_proposal_changes(
         artifact_refs=("artifact:source",),
         unresolved_unknowns=source_unknowns,
     )
+    bound_contract = replace(
+        contract("claim-readback"),
+        harness_run_id=RUN,
+        caller_id=CALLER,
+        caller_run_ref=CALLER_REF,
+        privacy=HarnessPrivacyPolicy(
+            content_policy="bounded-private-content",
+            allow_model_content=True,
+            allow_tool_content=True,
+        ),
+    )
     receipt = IndependentHarnessRunReceipt(
         harness_run_id=RUN,
         caller_id=CALLER,
         caller_run_ref=CALLER_REF,
-        contract_digest=DIGEST,
-        harness_implementation_id="harness:local",
-        system_manifest_digest=DIGEST,
+        contract_digest=bound_contract.digest,
+        harness_implementation_id=bound_contract.harness_implementation_id,
+        system_manifest_digest=bound_contract.system_manifest_ref.digest,
         started_at_ms=0,
         finished_at_ms=1,
         stop_reason="completed",
         termination_code=RunStopCode.CANDIDATE_COMPLETED.value,
         trace_digest=trace.digest,
-        context_digests=(DIGEST,),
-        tool_catalog_digest=DIGEST,
-        tool_grant_digest=DIGEST,
+        context_digests=tuple(ref.digest for ref in bound_contract.context_refs),
+        tool_catalog_digest=bound_contract.tool_catalog_digest,
+        tool_grant_digest=bound_contract.tool_grant_digest,
         runtime_job_refs=(),
         artifact_refs=(),
         usage={"totalTokens": 5},
         conclusion_digest=canonical_digest(conclusion.to_dict()),
     )
+    receipt = replace(receipt, **(receipt_overrides or {}))
     fields = dict(
         completion_proposal_id="completion-proposal:claim-readback",
         harness_run_id=receipt.harness_run_id,
@@ -121,11 +138,7 @@ def _readback_with_proposal_changes(
             return SimpleNamespace(digest=object_digest)
 
     recorder = object.__new__(IndependentRunRecorder)
-    recorder.contract = SimpleNamespace(
-        harness_run_id=RUN,
-        digest=DIGEST,
-        privacy=SimpleNamespace(allow_model_content=True, allow_tool_content=True),
-    )
+    recorder.contract = bound_contract
     recorder.store = ValidContentAddressedStore()
     return recorder.load_terminal_result()
 
@@ -173,3 +186,23 @@ def test_legacy_v1_cannot_erase_original_unresolved_unknowns() -> None:
     # the retained source conclusion actually carries unresolved claims.
     with pytest.raises(ValueError, match="Completion Proposal claims"):
         _readback_with_proposal_changes(legacy_v1=True)
+
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        {"caller_id": "caller:other"},
+        {"caller_run_ref": "caller-run:other"},
+        {"harness_implementation_id": "other-implementation"},
+        {"system_manifest_digest": "sha256:" + "f" * 64},
+        {"context_digests": ("sha256:" + "f" * 64,)},
+        {"tool_catalog_digest": "sha256:" + "f" * 64},
+        {"tool_grant_digest": "sha256:" + "f" * 64},
+    ],
+)
+def test_terminal_receipt_and_proposal_must_project_the_exact_bound_contract(mutation):
+    # Recompute all receipt and proposal hashes; the contradictory projection
+    # must be refused even if its object links agree.
+    with pytest.raises(ValueError, match="terminal receipt differs from bound Run Contract"):
+        _readback_with_proposal_changes(receipt_overrides=mutation)

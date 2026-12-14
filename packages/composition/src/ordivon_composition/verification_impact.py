@@ -137,65 +137,35 @@ def _compare_validated_gate_source_scopes(
     }
 
 
-def _cyclic_proof_members(rows: list[dict[str, Any]]) -> set[str]:
-    """Find exactly the recursive proof members in O(nodes + edges).
-
-    Kosaraju's iterative strongly-connected-component traversal avoids the
-    prior per-node reachability scan and Python recursion depth. Recursive
-    proof assumptions remain UNKNOWN, including self-loops; their downstream
-    consumers are handled by the existing impact worklist.
-    """
-    graph = {row["id"]: set(row["dependsOn"]) for row in rows}
+def _proof_dependencies(rows: list[dict[str, Any]]) -> dict[str, list[str]]:
+    graph = {row["id"]: row["dependsOn"] for row in rows}
     if len(graph) != len(rows):
         raise CircuitContractError("duplicate proof graph identity")
-    identities = set(graph)  # Materialize once, not once per dependency row.
-    reverse: dict[str, set[str]] = {identity: set() for identity in graph}
     for identity, deps in graph.items():
-        missing = deps - identities
+        missing = {ref for ref in deps if ref not in graph}
         if missing:
             raise CircuitContractError(
                 f"proof {identity} depends on unknown references: {sorted(missing)}"
             )
-        for dependency in deps:
-            reverse[dependency].add(identity)
+    return graph
 
-    # First DFS pass: postorder in the declared dependency direction.
-    visited: set[str] = set()
-    finish: list[str] = []
-    for root in graph:
-        if root in visited:
-            continue
-        visited.add(root)
-        stack = [(root, iter(graph[root]))]
-        while stack:
-            node, neighbors = stack[-1]
-            dependency = next(neighbors, None)
-            if dependency is None:
-                finish.append(node)
-                stack.pop()
-            elif dependency not in visited:
-                visited.add(dependency)
-                stack.append((dependency, iter(graph[dependency])))
 
-    # Second pass over reversed edges: every component is maximal.
-    assigned: set[str] = set()
-    cyclic: set[str] = set()
-    for root in reversed(finish):
-        if root in assigned:
-            continue
-        component: set[str] = {root}
-        assigned.add(root)
-        pending = [root]
-        while pending:
-            node = pending.pop()
-            for consumer in reverse[node]:
-                if consumer not in assigned:
-                    assigned.add(consumer)
-                    component.add(consumer)
-                    pending.append(consumer)
-        if len(component) > 1 or root in graph[root]:
-            cyclic.update(component)
-    return cyclic
+def _cyclic_proof_members(rows: list[dict[str, Any]]) -> set[str]:
+    """Only nontrivial SCCs and self-loops are recursive, not their consumers."""
+    import rustworkx as rx
+
+    dependencies = _proof_dependencies(rows)
+    graph = rx.PyDiGraph()
+    indices = dict(zip(dependencies, graph.add_nodes_from(list(dependencies)), strict=True))
+    graph.add_edges_from_no_data(
+        (indices[key], indices[ref]) for key, refs in dependencies.items() for ref in refs
+    )
+    return {
+        graph[node]
+        for component in rx.strongly_connected_components(graph)
+        if len(component) > 1 or graph.has_edge(component[0], component[0])
+        for node in component
+    }
 
 
 def select_source_readset_impacts(
@@ -572,7 +542,7 @@ def select_impacted_obligations(
                 "dependenciesComplete": item["dependenciesComplete"],
                 "obligationDigest": item.get("obligationDigest"),
             }
-        _cyclic_proof_members(
+        _proof_dependencies(
             [{"id": root, "dependsOn": []} for root in prev_roots]
             + [
                 {"id": identity, "dependsOn": sorted(item["dependsOn"])}

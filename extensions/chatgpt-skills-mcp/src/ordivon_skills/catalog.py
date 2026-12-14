@@ -749,7 +749,7 @@ class SkillCatalog:
         max_bytes: int = MAX_RESOURCE_READ_BYTES,
         projection: str = "advisory",
     ) -> SkillReadResult:
-        if offset < 0 or not (1 <= max_bytes <= MAX_RESOURCE_READ_BYTES):
+        if type(offset) is not int or offset < 0 or type(max_bytes) is not int or not (1 <= max_bytes <= MAX_RESOURCE_READ_BYTES):
             raise ValueError("invalid read bounds")
         if projection not in {"advisory", "raw"}:
             raise ValueError("projection must be advisory or raw")

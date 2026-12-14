@@ -8,7 +8,7 @@ Set-StrictMode -Version Latest
 $tokens=$null;$errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Operator).Path,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors|Out-String) }
-foreach ($name in @('Assert-Commitment','Assert-PgEnvironmentBindings','Assert-Commitments','Read-CommittedEnvironment','Assert-SamePgConfiguration')) {
+foreach ($name in @('Assert-Commitment','Assert-PgEnvironmentBindings','Assert-Commitments','Read-CommittedEnvironment','Assert-SamePgConfiguration','Get-PgBrokerCommand')) {
     $fn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     if ($null -eq $fn) { throw "Missing original function $name" }
     . ([scriptblock]::Create($fn.Extent.Text))
@@ -139,5 +139,33 @@ try {
     try { Assert-SamePgConfiguration } catch {if($_.Exception.Message -notmatch 'coordinated Broker'){throw};$rejected=$true}
     if(-not $rejected){throw 'uncoordinated Broker accepted'}
     'PASS uncoordinated Broker configuration refused'
+
+    $PackageRoot=Join-Path $fixture 'verified package'
+    $oldBroker=Join-Path $fixture 'old broker.exe'
+    $newBroker=Join-Path $PackageRoot 'ordivon-windows-privileged-broker.exe'
+    $ExpectedPreviousLauncherSha256=(Get-FileHash $PreviousPgLauncher).Hash.ToLowerInvariant()
+    $prefix=' --service --service-name FixtureBroker --pipe-name FixturePipe --launcher-path '
+    $suffix=' --allowed-client-sid S-1-5-18 --allowed-bundle-root "fixture only"'
+    $image='"'+$oldBroker+'"'+$prefix+'"'+$PreviousPgLauncher+'" --launcher-sha256 '+$ExpectedPreviousLauncherSha256+$suffix
+    $pair=@{service='FixtureBroker';previousBinary=$oldBroker;pipe='FixturePipe';previousImage=$image}
+    $before=$priorLines+@("ORDIVON_WINDOWS_PRIVILEGED_BROKER_PATH=$oldBroker",'ORDIVON_WINDOWS_PRIVILEGED_BROKER_PIPE=FixturePipe')
+    $after=$nextLines+@("ORDIVON_WINDOWS_PRIVILEGED_BROKER_PATH=$newBroker",'ORDIVON_WINDOWS_PRIVILEGED_BROKER_PIPE=FixturePipe')
+    [IO.File]::WriteAllLines($PreviousPgEnvironment,$before,$utf8)
+    $ExpectedPreviousEnvironmentSha256=(Get-FileHash $PreviousPgEnvironment).Hash
+    $ExpectedEnvironmentSha256=Write-Fixture $after
+    Assert-SamePgConfiguration $pair
+    $target='"'+$newBroker+'"'+$prefix+'"'+$PgLauncher+'" --launcher-sha256 '+$ExpectedLauncherSha256.ToLowerInvariant()+$suffix
+    if((Get-PgBrokerCommand $pair) -cne $target){throw 'Broker argument preservation differs'}
+    foreach($bad in @($image.Replace('FixturePipe','NoPipe'),$image.Replace($ExpectedPreviousLauncherSha256,('0'*64)),($image+' --launcher-path extra'))) {
+        $pair.previousImage=$bad;$denied=$false
+        try { $null=Get-PgBrokerCommand $pair } catch {$denied=$true}
+        if(-not $denied){throw 'Stale or ambiguous broker command accepted'}
+    }
+    $pair.previousImage=$image
+    $ExpectedEnvironmentSha256=Write-Fixture @($after | ForEach-Object {$_.Replace('FixturePipe','NoPipe')})
+    $denied=$false
+    try { Assert-SamePgConfiguration $pair } catch {$denied=$true}
+    if(-not $denied){throw 'Changed broker pipe accepted'}
+    'PASS pair launch pin and stable pipe, authority and unrelated environment'
 
 } finally { Remove-Item -LiteralPath $fixture -Recurse -Force }

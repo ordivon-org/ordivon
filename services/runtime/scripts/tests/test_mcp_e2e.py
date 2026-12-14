@@ -33,6 +33,7 @@ class AcceptanceRunnerBuildTests(unittest.TestCase):
             cargo = Path(work) / "cargo"
             cargo.write_text("""#!/bin/sh
 set -eu
+case " $* " in *" --locked "*) ;; *) exit 64;; esac
 runner="$CARGO_TARGET_DIR/debug/ordivon-runtime-runner"
 case "$1" in
   build) mkdir -p "$CARGO_TARGET_DIR/debug"; echo selected > "$runner"; chmod +x "$runner";;
@@ -52,17 +53,28 @@ esac
         class BuildCaptured(Exception):
             pass
 
+        commands = []
+
         def capture(*args, **_kwargs):
-            self.assertEqual(args[-2:], ("--bin", "ordivon-runtime-runner"))
-            self.assertIn("--no-default-features", args)
-            self.assertEqual(args[args.index("--features") + 1], "universal-executor")
-            raise BuildCaptured
+            commands.append(args)
+            if args[1] == "metadata":
+                raise BuildCaptured
+            return ""
 
         with patch.object(MCP_E2E.os, "geteuid", return_value=0, create=True), \
                 patch.object(Path, "read_text", return_value="systemd"), \
                 patch.object(MCP_E2E, "command", side_effect=capture), \
                 self.assertRaises(BuildCaptured):
             MCP_E2E.run_journey(REPO, False, None)
+        self.assertEqual([cmd[1] for cmd in commands], ["build", "build", "metadata"])
+        self.assertTrue(all("--locked" in cmd for cmd in commands), commands)
+        runner, runtime, _ = commands
+        self.assertEqual(runner[-2:], ("--bin", "ordivon-runtime-runner"))
+        self.assertIn("--no-default-features", runner)
+        self.assertEqual(runner[runner.index("--features") + 1], "universal-executor")
+        self.assertEqual(runtime[-2:], ("--bin", "ordivon-runtime"))
+        self.assertIn("--no-default-features", runtime)
+        self.assertEqual(runtime[runtime.index("--features") + 1], "legacy-runtime")
 
 
 class LiveDockerSocketTests(unittest.TestCase):

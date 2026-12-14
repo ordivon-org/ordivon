@@ -4,6 +4,7 @@ Not a test runner. Nextest owns selection, scheduling and execution.
 """
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
 import os
@@ -28,10 +29,17 @@ def selected_tests(data, *, reference_model=False):
     """Qualify native selection; only the exact extended shard set may be ignored."""
     selected = set()
     ignored = set()
+    # Nextest counts all listed cases, even ignored or expression-filtered
+    # rows. An entire skipped binary contributes an empty testcase map.
+    registered = 0
     for binary, suite in data["rust-suites"].items():
-        if suite["binary-id"] != binary:
+        cases = suite["testcases"]
+        if not binary or suite["binary-id"] != binary:
             raise ValueError("binary identity mismatch")
-        for name, case in suite.get("testcases", {}).items():
+        if suite["status"] != "listed" and not (suite["status"] == "skipped" and cases == {}):
+            raise ValueError("invalid Nextest suite status")
+        registered += len(cases)
+        for name, case in cases.items():
             match = case["filter-match"]["status"]
             if match == "mismatch":
                 continue
@@ -41,6 +49,8 @@ def selected_tests(data, *, reference_model=False):
             selected.add(identity)
             if case["ignored"]:
                 ignored.add(identity)
+    if type(data["test-count"]) is not int or registered != data["test-count"]:
+        raise ValueError("Nextest test-count mismatch")
     if reference_model:
         prefix = (
             "runtime::tests::registry_reference_model_properties::"
@@ -55,39 +65,26 @@ def selected_tests(data, *, reference_model=False):
 
 
 def qualified_report(expected, root):
-    if not expected or root.tag != "testsuites":
-        raise ValueError("empty selection or invalid JUnit root")
-    run_id = str(uuid.UUID(root.attrib["uuid"]))
-    observed = set()
-    observed_binaries = set()
-    expected_binaries = {binary for binary, _ in expected}
+    # The pinned Nextest profile emits unversioned JUnit, no retries.
+    if not expected or root.tag != "testsuites" or "version" in root.attrib:
+        raise ValueError("empty selection or unsupported JUnit root")
+    executed = {}
     for suite in root:
-        if suite.tag != "testsuite":
-            raise ValueError("unsupported JUnit root child")
-        binary = suite.attrib["name"]
-        if binary not in expected_binaries or binary in observed_binaries:
-            raise ValueError("unexpected or duplicate JUnit binary suite")
-        observed_binaries.add(binary)
-        # The focused Nextest profile emits one suite per executed binary,
-        # with verdicts and captured output contained in testcase elements.
-        # Reject foreign suite-level nodes instead of silently dropping them.
-        if any(child.tag != "testcase" for child in suite):
-            raise ValueError("unsupported JUnit suite child")
-        cases = list(suite)
-        if not cases:
-            raise ValueError("empty JUnit binary suite")
-        check_counts(suite, len(cases))
-        for case in cases:
-            identity = (binary, case.attrib["name"])
-            if case.attrib["classname"] != identity[0] or identity in observed:
-                raise ValueError("duplicate or inconsistent test identity")
+        binary = suite.get("name")
+        if suite.tag != "testsuite" or not binary or binary in executed or not len(suite):
+            raise ValueError("invalid or duplicate JUnit binary suite")
+        check_counts(suite, len(suite))
+        for case in suite:
+            if case.tag != "testcase" or case.get("classname") != binary:
+                raise ValueError("inconsistent JUnit test identity")
             if any(child.tag not in {"system-out", "system-err"} for child in case):
                 raise ValueError("non-PASS test evidence")
-            observed.add(identity)
-    check_counts(root, len(observed))
-    if expected != observed:
-        raise ValueError(f"test identity mismatch: missing={len(expected - observed)} unexpected={len(observed - expected)}")
-    return run_id
+        executed[binary] = sorted(case.attrib["name"] for case in suite)
+    observed = Counter((binary, name) for binary, names in executed.items() for name in names)
+    check_counts(root, observed.total())
+    if observed != Counter(expected):
+        raise ValueError("JUnit test identity or multiplicity mismatch")
+    return str(uuid.UUID(root.attrib["uuid"])), executed
 
 
 def check_counts(element, count):
@@ -173,14 +170,15 @@ def main():
             del sys.argv[1]
         if len(sys.argv) not in (2, 5):
             raise SystemExit("usage: qualify_focused_evidence.py INVENTORY [JUNIT ARCHIVE ARCHIVE_SHA256]")
-        inventory = Path(sys.argv[1])
-        selected = selected_tests(json.loads(inventory.read_text(encoding="utf-8"), object_pairs_hook=unique_object), reference_model=reference_model)
+        inventory = Path(sys.argv[1]).read_bytes()
+        data = json.loads(inventory, object_pairs_hook=unique_object)
+        selected = selected_tests(data, reference_model=reference_model)
         if len(sys.argv) == 2:
             print(f"Native selected test identities: {len(selected)}")
             return
-        report = Path(sys.argv[2])
+        report = Path(sys.argv[2]).read_bytes()
         carrier = Path(sys.argv[3])
-        run_id = qualified_report(selected, ET.parse(report).getroot())
+        run_id, executed = qualified_report(selected, ET.fromstring(report))
         carrier_digest = qualify_carrier(carrier, sys.argv[4])
         print(json.dumps({
             "standing": "QUALIFIED_FOCUSED_PASS",
@@ -188,8 +186,12 @@ def main():
             "archiveBytes": carrier.stat().st_size,
             "runId": run_id,
             "tests": len(selected),
-            "inventorySha256": digest(inventory),
-            "junitSha256": digest(report),
+            "registeredCount": data["test-count"],
+            "executedByBinary": executed,
+            "buildHostTriple": data["rust-build-meta"]["platforms"]["host"]["platform"]["triple"],
+            "inventorySha256": hashlib.sha256(inventory).hexdigest(),
+            "junitSha256": hashlib.sha256(report).hexdigest(),
+            "miseConfigSha256": digest(Path("mise.toml")),
             "cargoLockSha256": digest(Path("Cargo.lock")),
             "nextestConfigSha256": digest(Path(".config/nextest.toml")),
         }, sort_keys=True))

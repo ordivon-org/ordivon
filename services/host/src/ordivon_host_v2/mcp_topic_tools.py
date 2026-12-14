@@ -7,7 +7,11 @@ from uuid import UUID
 from mcp.server import MCPServer
 
 from .collaboration_inputs import TopicInput
-from .mcp_domain_errors import _project_domain_errors
+from .collection_pagination import (
+    DEFAULT_COLLECTION_MAX_BYTES,
+    DEFAULT_MESSAGE_COLLECTION_MAX_BYTES,
+)
+from .mcp_domain_errors import _project_domain_errors, bound_sequence
 from .social_contracts import (
     TopicCursorResponse,
     TopicListResponse,
@@ -15,7 +19,14 @@ from .social_contracts import (
     TopicResumeResponse,
 )
 from .social_store import SocialStore
-from .wire_common import ExactCursorWire, NonnegativeHostInteger
+from .wire_common import (
+    ExactCursorWire,
+    HostCollectionBytes,
+    HostMessageCollectionBytes,
+    HostPageLimit,
+    NonnegativeHostInteger,
+    TopicContinuation,
+)
 
 
 def register_topic_tools(
@@ -72,8 +83,8 @@ def register_topic_tools(
     def topic_list(
         spaceRef: str,
         afterTopicRef: str | None = None,
-        limit: int = 100,
-        maxBytes: int = 262_144,
+        limit: HostPageLimit = 100,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
         includeArchived: bool = False,
     ) -> TopicListResponse:
         return social.list_topics(
@@ -106,10 +117,9 @@ def register_topic_tools(
     @_project_domain_errors
     def topic_resume(
         topicRef: str,
-        afterSequence: ExactCursorWire = 0,
-        limit: int = 50,
-        maxBytes: int = 524_288,
+        afterSequence: ExactCursorWire | TopicContinuation = 0,
+        limit: HostPageLimit = 50,
+        maxBytes: HostMessageCollectionBytes = DEFAULT_MESSAGE_COLLECTION_MAX_BYTES,
     ) -> TopicResumeResponse:
-        return social.resume_topic(
-            topicRef, after_sequence=afterSequence, limit=limit, max_bytes=maxBytes
-        )
+        position = bound_sequence(afterSequence, "topicRef", topicRef)
+        return social.resume_topic(topicRef, after_sequence=position, limit=limit, max_bytes=maxBytes)

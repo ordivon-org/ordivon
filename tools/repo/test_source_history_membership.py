@@ -166,10 +166,15 @@ class SourceHistoryMembershipTests(unittest.TestCase):
                 module.source_membership_deltas(repo, old, new, ["a/", "a/nested/"], max_members=1)
             with self.assertRaisesRegex(ValueError, "canonical"):
                 module.source_membership_deltas(repo, old, new, ["a/", "a/../"])
-            self.assertEqual(
-                module.source_membership_deltas(repo, old, new, list(reversed(prefixes))),
-                list(reversed(expected)),
-            )
+            from itertools import permutations
+            for order in permutations(range(len(prefixes))):
+                with self.subTest(order=order):
+                    with mock.patch.object(module, "current_tree", wraps=module.current_tree) as read:
+                        actual = module.source_membership_deltas(
+                            repo, old, new, [prefixes[i] for i in order],
+                        )
+                    self.assertEqual(actual, [expected[i] for i in order])
+                    self.assertEqual(read.call_count, 2)
 
     def test_source_membership_query_separates_membership_and_values(self):
         """Negative dependencies require querying the namespace, not only old files."""

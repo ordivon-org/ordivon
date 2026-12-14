@@ -1,15 +1,32 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import time
 
-from anc_canonical import JsonValue, validate_json_value
+from anc_canonical import CanonicalError, JsonValue, validate_digest, validate_json_value
 
+from .gateway_observation import gateway_field, validate_job_outcome
 from .mcp_http_client import HarnessMcpClient
+from .runtime_port import HarnessRuntimeErrorDetail
+
+
+_RUNTIME_OWNERS = ('runtime.linux', 'runtime.windows', 'runtime.harness')
+_RUNTIME_OWNER_TOOLS = {
+    'execution.submit': ('workspace.exec',),
+    'execution.resolve': ('job.list',),
+    'execution.get': ('job.observe',),
+    'artifact.read': ('artifact.read',),
+}
 
 
 class GatewayExecutionError(RuntimeError):
-    pass
+    def __init__(
+        self, message: str = '', *, runtime_error: HarnessRuntimeErrorDetail | None = None,
+    ) -> None:
+        super().__init__(message)
+        # Diagnostic evidence only. Callers still need the original operation's readback.
+        self.runtime_error = runtime_error
 
 
 class GatewayExecutionAmbiguous(GatewayExecutionError):
@@ -17,7 +34,7 @@ class GatewayExecutionAmbiguous(GatewayExecutionError):
 
 
 def _field(payload: dict[str, JsonValue], snake: str, camel: str):
-    return payload[snake] if snake in payload else payload.get(camel)
+    return gateway_field(payload, snake, camel, error=GatewayExecutionError)
 
 
 def _required_text(value: object, label: str) -> str:
@@ -116,13 +133,23 @@ class GatewayExecutionPort:
     def _call(self, name: str, arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         is_error, payload = self.client.call_tool(name, arguments)
         if is_error:
-            raise GatewayExecutionError(f'Gateway MCP {name} returned an error result')
+            detail = None
+            if (
+                isinstance(payload, dict)
+                and payload.get('gatewayOwnerId') in _RUNTIME_OWNERS
+                and payload.get('gatewayOwnerTool') in _RUNTIME_OWNER_TOOLS.get(name, ())
+            ):
+                detail = HarnessRuntimeErrorDetail.from_owner_wire(payload.get('error'))
+            raise GatewayExecutionError(
+                f'Gateway MCP {name} returned an error result', runtime_error=detail,
+            )
         validate_json_value(payload)
         return payload
 
     def _resolve_after_submit_loss(
         self, request: GatewayExecutionRequest, error: Exception
     ) -> tuple[str, str]:
+        detail = error.runtime_error if isinstance(error, GatewayExecutionError) else None
         try:
             resolution = self._call(
                 'execution.resolve',
@@ -130,12 +157,13 @@ class GatewayExecutionPort:
             )
         except Exception as resolve_error:
             raise GatewayExecutionAmbiguous(
-                f'Gateway submit response lost and resolution failed: {type(resolve_error).__name__}: {resolve_error}'
+                f'Gateway submit response lost and resolution failed: {type(resolve_error).__name__}: {resolve_error}',
+                runtime_error=detail,
             ) from error
         standing = _required_text(resolution.get('resolution'), 'execution resolution')
         if standing != 'found':
             raise GatewayExecutionAmbiguous(
-                f'Gateway submit response lost; resolution is {standing}; redispatch forbidden'
+                f'Gateway submit response lost; resolution is {standing}; redispatch forbidden', runtime_error=detail,
             ) from error
         if (
             _field(resolution, 'request_id', 'requestId') != request.request_id
@@ -144,7 +172,7 @@ class GatewayExecutionPort:
         ):
             raise GatewayExecutionAmbiguous(
                 'Gateway submit response lost; recovered request/capability/workspace identity '
-                'does not match the original execution; redispatch forbidden'
+                'does not match the original execution; redispatch forbidden', runtime_error=detail,
             ) from error
         operation_ref = _required_text(
             _field(resolution, 'operation_ref', 'operationRef'), 'operationRef'
@@ -206,6 +234,14 @@ class GatewayExecutionPort:
                 raise GatewayExecutionError('Gateway observation changed native execution identity')
             terminal = _field(last, 'terminal', 'terminal')
             delivery = _field(last, 'delivery_disposition', 'deliveryDisposition')
+            if type(terminal) is not bool:
+                raise GatewayExecutionError('Gateway observation omitted terminal')
+            state = _required_text(last.get('state'), 'execution state')
+            exit_code = _field(last, 'exit_code', 'exitCode')
+            validate_job_outcome(
+                state, _field(last, 'execution_disposition', 'executionDisposition'), exit_code,
+                terminal=terminal, committed=delivery == 'committed', error=GatewayExecutionError,
+            )
             if terminal is True:
                 # The physical Runner can finish before durable Gateway
                 # delivery. Process completion alone is not consumer evidence.
@@ -250,23 +286,16 @@ class GatewayExecutionPort:
                     raise GatewayExecutionError(
                         'Gateway complete artifact count disagrees with exact ids'
                     )
-                exit_code = _field(last, 'exit_code', 'exitCode')
-                if exit_code is not None and type(exit_code) is not int:
-                    raise GatewayExecutionError('Gateway observation exit code is invalid')
                 return GatewayExecutionResult(
                     operation_ref=operation_ref,
                     native_id=native_id,
-                    state=_required_text(last.get('state'), 'execution state'),
+                    state=state,
                     exit_code=exit_code,
                     artifact_ids=tuple(artifact_ids),
                     recovery_required=recovery,
                     request_id=request.request_id,
                     capability=request.capability,
                 )
-            if terminal is not False:
-                raise GatewayExecutionError('Gateway observation omitted terminal')
-            if delivery == 'committed':
-                raise GatewayExecutionError('Gateway non-terminal observation contradicts committed delivery')
             if delivery not in {None, 'reconciliation_required', 'unknown', 'in_progress'}:
                 raise GatewayExecutionError('Gateway observation has invalid delivery disposition')
             if not pace_retry():
@@ -277,6 +306,18 @@ class GatewayExecutionPort:
         )
 
     def read_stdout(self, result: GatewayExecutionResult, *, max_bytes: int = 1_048_576) -> str:
+        if type(max_bytes) is not int or not 1 <= max_bytes <= 1_048_576:
+            raise GatewayExecutionError('Gateway artifact maxBytes must be between 1 and 1048576')
+        capability = _required_text(result.capability, 'capability')
+        owner = 'runtime.' + capability.removeprefix('execution.')
+        native_id = _required_text(result.native_id, 'nativeId')
+        if (
+            not capability.startswith('execution.')
+            or owner not in _RUNTIME_OWNERS
+            or ':' in native_id
+            or result.operation_ref != f'ordivon-exec:v1:{owner}:{native_id}'
+        ):
+            raise GatewayExecutionError('Gateway stdout operation conflicts with capability or Job')
         stdout = [item for item in result.artifact_ids if item.endswith('.stdout')]
         if len(stdout) != 1:
             raise GatewayExecutionError(
@@ -285,21 +326,30 @@ class GatewayExecutionPort:
         artifact_id = stdout[0]
         offset = 0
         chunks: list[str] = []
+        expected_digest: str | None = None
+        hasher = hashlib.sha256()
         while True:
-            payload = self._call(
-                'artifact.read',
-                {
-                    'operationRef': result.operation_ref,
-                    'artifactId': artifact_id,
-                    'requestId': result.request_id,
-                    'capability': result.capability,
-                    'offset': offset,
-                    'maxBytes': max_bytes,
-                },
-            )
+            try:
+                payload = self._call(
+                    'artifact.read',
+                    {
+                        'operationRef': result.operation_ref,
+                        'artifactId': artifact_id,
+                        'requestId': result.request_id,
+                        'capability': result.capability,
+                        'offset': offset,
+                        'maxBytes': max_bytes,
+                    },
+                )
+            except CanonicalError as error:
+                raise GatewayExecutionError('Gateway artifact read invalid UTF-8 JSON') from error
             observed_operation = _field(payload, 'operation_ref', 'operationRef')
             if observed_operation != result.operation_ref:
                 raise GatewayExecutionError('Gateway artifact read changed operation identity')
+            if _field(payload, 'native_id', 'nativeId') != native_id:
+                raise GatewayExecutionError('Gateway artifact read changed native Job identity')
+            if _field(payload, 'owner_id', 'ownerId') != owner:
+                raise GatewayExecutionError('Gateway artifact read changed owner identity')
             observed_offset = payload.get('offset')
             if type(observed_offset) is not int or observed_offset != offset:
                 raise GatewayExecutionError('Gateway artifact read offset does not match request')
@@ -309,13 +359,33 @@ class GatewayExecutionPort:
             content = payload.get('content')
             if not isinstance(content, str):
                 raise GatewayExecutionError('Gateway artifact read omitted text content')
-            chunks.append(content)
+            data = content.encode('utf-8')
             eof = payload.get('eof')
-            if eof is True:
-                return ''.join(chunks)
+            if type(eof) is not bool:
+                raise GatewayExecutionError('Gateway artifact read invalid eof')
             next_offset = _field(payload, 'next_offset', 'nextOffset')
-            if type(next_offset) is not int or next_offset <= offset:
+            if type(next_offset) is not int or next_offset != offset + len(data):
+                raise GatewayExecutionError('Gateway artifact next offset conflicts with UTF-8 bytes')
+            if len(data) > max_bytes:
+                raise GatewayExecutionError('Gateway artifact page exceeded maxBytes')
+            if not eof and not data:
                 raise GatewayExecutionError('Gateway artifact pagination did not advance')
+
+            # Each page carries the digest of the entire retained stdout, not of its slice.
+            digest = payload.get('digest')
+            if expected_digest is None:
+                try:
+                    expected_digest = validate_digest(digest, 'artifact digest')
+                except ValueError as error:
+                    raise GatewayExecutionError('Gateway artifact digest is invalid') from error
+            elif digest != expected_digest:
+                raise GatewayExecutionError('Gateway artifact digest changed during pagination')
+            hasher.update(data)
+            chunks.append(content)
+            if eof:
+                if digest != 'sha256:' + hasher.hexdigest():
+                    raise GatewayExecutionError('Gateway stdout bytes conflict with artifact digest')
+                return ''.join(chunks)
             offset = next_offset
 
 

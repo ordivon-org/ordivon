@@ -36,6 +36,36 @@ def test_check_evidence_uses_native_reader_without_ci_telemetry():
     )
 
 
+def test_native_read_timeout_is_not_a_provider_absence(tmp_path, monkeypatch):
+    # Exercise the actual subprocess timeout, not a fake Python transport.
+    import github_workflow_observation as reader
+    from queue_telemetry import Gh
+
+    fake_gh = tmp_path / "gh"
+    fake_gh.write_text("#!/bin/sh\nexec /usr/bin/sleep 10\n")
+    fake_gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":/usr/bin:/bin")
+    monkeypatch.setattr(reader, "GITHUB_REQUEST_TIMEOUT_SECONDS", 0.2)
+    for call in (
+        lambda: reader.GitHubWorkflowReader("ordivon-org/ordivon").api("repo"),
+        lambda: Gh("ordivon-org/ordivon").paginated_list("repo"),
+    ):
+        with pytest.raises(subprocess.TimeoutExpired):
+            call()
+
+    root = SOURCE.parents[2]
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    result = module.decide_with_optional_formal_source_delta(
+        repo="ordivon-org/ordivon", current_sha=sha, prior_sha=None,
+        check_name="root-verification", include_formal_source_delta=False,
+        git_repo=root,
+    )
+    assert result["disposition"] == "UNKNOWN_CURRENT_CHECK_PROVIDER"
+    assert result["errorType"] == "TimeoutExpired"
+    assert not result["existingCheckReceiptReusable"]
+    assert not result["proofReuseAdmissible"]
+
+
 PREVIOUS = "a" * 40
 CURRENT = "b" * 40
 GOOD = {
@@ -77,6 +107,12 @@ def native_provider_protocol(monkeypatch, source_id):
 
 @pytest.fixture(autouse=True)
 def source_id(monkeypatch):
+    actual_policy = module._cut_tool_inventory
+    def fixture_policy(repo, cut):
+        if cut in (PREVIOUS, CURRENT):
+            return frozenset(_synthetic_formal_report()[1]["toolBinaries"])
+        return actual_policy(repo, cut)
+    monkeypatch.setattr(module, "_cut_tool_inventory", fixture_policy)
     # Unit tests assert provider and decision logic. One external read-only
     # smoke uses actual Git objects and live GitHub metadata separately.
     monkeypatch.setattr(module, "_exact_commit", lambda sha, **kwargs: sha)
@@ -667,12 +703,13 @@ def test_native_provider_rerun_artifact_attempt_is_unqualified(native_provider_p
 
 
 def test_cross_sha_prior_pass_uses_native_owner_impact_not_false_reuse(monkeypatch):
-    native = {
-        "changedPaths": ["services/gateway/src/ordivon_gateway/mcp_server.py"],
-        "verificationOwners": ["gateway", "harness"],
-        "queueVerifyTasks": ["gateway:verify", "harness:queue"],
-        "proofReuseAdmissible": False,
-    }
+    native = module.convergence_plan.build_plan(
+        changed_files=["services/runtime/formal/toolchain.lock.json"]
+    )
+    assert "//services/gateway" in native["verificationOwners"]
+    assert "gateway" not in native["verificationOwners"]
+    assert native["queueVerifyTasks"].count("gateway:verify") == 1
+    assert "//services/harness:queue" in native["queueVerifyTasks"]
     called = Mock(return_value=native)
     monkeypatch.setattr(module.convergence_plan, "build_plan", called)
     past = dict(GOOD, id=93, head_sha=PREVIOUS)
@@ -683,6 +720,7 @@ def test_cross_sha_prior_pass_uses_native_owner_impact_not_false_reuse(monkeypat
         github=provider(previous=[past]),
     )
     assert result["disposition"] == "SOURCE_AFFECTED"
+    assert result["sourceImpact"]["verificationOwners"] == native["verificationOwners"]
     assert result["sourceImpact"]["queueVerifyTasks"] == native["queueVerifyTasks"]
     assert result["proofReuseAdmissible"] is False
     called.assert_called_once_with(base=PREVIOUS, head=CURRENT)
@@ -762,8 +800,10 @@ def test_selector_control_inputs_use_actual_git_blobs(monkeypatch, tmp_path):
 
 def test_shared_selector_contract_qualifies_membership_presence_and_modes(tmp_path):
     """All three real consumers reject the same bounded Git input mutations."""
+    import json
     import subprocess
 
+    from pg_issuer_consumer import RUNTIME_PG_CORE_ROOT
     from selector_source_contract import control_inputs, qualify_selector_source
 
     repo = tmp_path.resolve()
@@ -785,28 +825,32 @@ def test_shared_selector_contract_qualifies_membership_presence_and_modes(tmp_pa
     git("config", "user.email", "selector-fixture@example.invalid")
     for relative in sorted({p for scope in scopes for p in control_inputs(scope)}):
         write(relative, "bounded fixture source\n")
-    write("tools/repo/dependency_contracts.toml", """
+    issuer = "services/harness/tests/original_pg_issuer_native_fixture.py"
+    write("tools/repo/dependency_contracts.toml", f"""
 [[seams]]
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
-from_owner = "runtime"
-to_owner = "harness"
-source_glob = "fixture/runtime/"
-contract_ref = "fixture/harness.py"
+from_owner = "//services/runtime"
+to_owner = "//services/harness"
+source_glob = "{RUNTIME_PG_CORE_ROOT}"
+contract_ref = "{issuer}"
 """)
-    write("docs/architecture/structure-r2-transition-r1.json",
-          '{"mappings":[{"mode":"move","standing":"DEPLOYED",'
-          '"sourcePaths":["old/root/"],"targetPaths":["fixture/runtime/"]}]}')
+    write("docs/architecture/structure-r2-transition-r1.json", json.dumps({"mappings": [{
+        "mode": "move", "standing": "DEPLOYED", "sourcePaths": ["old/root/"],
+        "targetPaths": [RUNTIME_PG_CORE_ROOT],
+    }]}))
     # Lexicographically adjacent paths are not descendants of the old root.
     write("old/root-other/neighbor.txt", "not a descendant")
     write("old/root0/neighbor.txt", "not a descendant")
-    write("fixture/runtime-other/outside.rs", "// outside scanner root")
-    rust = write("fixture/runtime/issuer.rs", "// original test\n")
+    write(RUNTIME_PG_CORE_ROOT.rstrip("/") + "-other/outside.rs", "// outside scanner root")
+    rust = write(RUNTIME_PG_CORE_ROOT + "issuer.rs", "// original test\n")
+    odd = write(RUNTIME_PG_CORE_ROOT + "数据\nsecond line.rs", "// exact path\n")
     # Exercise more than one bounded native hash batch, with a late
     # member that cannot be accepted based on the earlier batch.
     for index in range(65):
-        write(f"fixture/runtime/member_{index:02d}.rs", f"// member {index}\n")
-    late = repo / "fixture/runtime/member_64.rs"
-    write("fixture/harness.py", "# witness\n")
+        write(RUNTIME_PG_CORE_ROOT + f"member_{index:02d}.rs", f"// member {index}\n")
+    late = repo / RUNTIME_PG_CORE_ROOT / "member_64.rs"
+    reader = write("tools/repo/source_content_facets.py", "# native Git reader\n")
+    write(issuer, "# witness\n")
     git("add", ".")
     git("commit", "-qm", "qualified source fixture")
     cut = git("rev-parse", "HEAD")
@@ -821,6 +865,27 @@ contract_ref = "fixture/harness.py"
                 qualify_selector_source(repo, cut, scope=scope)
 
     all_clean()
+    reader_bytes = reader.read_bytes()
+    reader.write_bytes(reader_bytes + b"# dirty reader")
+    for scope in ("projection", "evidence"):
+        with pytest.raises(ValueError, match="differs from exact Git SourceCut: .*source_content_facets"):
+            qualify_selector_source(repo, cut, scope=scope)
+    qualify_selector_source(repo, cut, scope="ci")  # Does not execute this reader.
+    reader.write_bytes(reader_bytes)
+    odd_bytes = odd.read_bytes()
+    odd.unlink()
+    odd.symlink_to(rust)
+    all_reject("not a regular Git file")
+    odd.unlink()
+    odd.write_bytes(odd_bytes)
+    import selector_source_contract as selector
+    from unittest.mock import patch
+    with patch.object(selector, "_native", wraps=selector._native) as calls:
+        qualify_selector_source(repo, cut, scope="ci")
+    batches = [call.args[4:] for call in calls.call_args_list if call.args[1] == "hash-object"]
+    self_path = odd.relative_to(repo).as_posix()
+    assert sum(self_path in batch for batch in batches) == 1
+    assert len(batches) == 2  # this fixture has 65-128 qualified files
     original = rust.read_bytes()
     rust.write_bytes(original + b"changed")
     all_reject("differs from exact Git SourceCut")
@@ -829,7 +894,7 @@ contract_ref = "fixture/harness.py"
     late.write_bytes(late_original + b"changed")
     all_reject("differs from exact Git SourceCut")
     late.write_bytes(late_original)
-    extra = write("fixture/runtime/extra.rs", "// new member\n")
+    extra = write(RUNTIME_PG_CORE_ROOT + "extra.rs", "// new member\n")
     all_reject("Rust membership differs")
     extra.unlink()
     rust.unlink()
@@ -844,6 +909,23 @@ contract_ref = "fixture/harness.py"
     all_reject("source presence differs")
     old.rmdir()
     all_clean()
+
+    # Valid committed bytes alone cannot widen the native directory scanner.
+    manifest = repo / "tools/repo/dependency_contracts.toml"
+    original_seam = manifest.read_text()
+    for original_value, other_value in (
+        ("//services/runtime", "runtime"),
+        ("//services/runtime", "//services/other"),
+        ("//services/harness", "harness"),
+        ("//services/harness", "//services/other"),
+        (RUNTIME_PG_CORE_ROOT, RUNTIME_PG_CORE_ROOT.rstrip("/") + "-other/"),
+        (issuer, "tools/repo/source_content_facets.py"),
+    ):
+        manifest.write_text(original_seam.replace(original_value, other_value))
+        git("add", ".")
+        git("commit", "-qm", "Change the registered scanner binding")
+        cut = git("rev-parse", "HEAD")
+        all_reject("unqualified selector directory readset")
 
 
 def test_no_known_source_impact_does_not_prove_cross_cut_reuse(monkeypatch):
@@ -939,7 +1021,7 @@ def test_exact_check_consumer_finite_contract(
     affected = impact_kind == "AFFECTED"
     impact = None if impact_kind == "UNKNOWN" else {
         "changedPaths": ["services/gateway/foo.py"] if affected else [],
-        "verificationOwners": ["gateway"] if affected else [],
+        "verificationOwners": ["//services/gateway"] if affected else [],
         "queueVerifyTasks": ["gateway:verify"] if affected else [],
     }
     current, prior = check(now, CURRENT), check(past, PREVIOUS)
@@ -1065,7 +1147,7 @@ def test_existing_nonpass_never_needs_older_provider_lookup():
 
 def test_formal_source_delta_unchanged_despite_unrelated_source_change(monkeypatch):
     declaration = "SOURCE_FILES = ('tools/formal/verify.py', 'a/source.lean')"
-    monkeypatch.setattr(module, "git_native", lambda repo, *args: declaration)
+    monkeypatch.setattr(module, "git_native", lambda repo, *args: "" if "ls-tree" in args else declaration)
     tree = {
         "tools/formal/verify.py": "100644:blob:" + "1" * 40,
         "a/source.lean": "100644:blob:" + "2" * 40,
@@ -1090,7 +1172,7 @@ def test_formal_source_delta_exact_change_and_declaration_change(monkeypatch):
     monkeypatch.setattr(
         module,
         "git_native",
-        lambda repo, *args: old_declaration if PREVIOUS in args[2] else new_declaration,
+        lambda repo, *args: "" if "ls-tree" in args else old_declaration if PREVIOUS in args[2] else new_declaration,
     )
 
     def tree(repo, sha, *, paths=None):
@@ -1224,7 +1306,7 @@ def test_formal_declaration_refuses_arbitrary_dynamic_code(monkeypatch):
     monkeypatch.setattr(
         module,
         "git_native",
-        lambda repo, *args: "SOURCE_FILES = tuple(__import__('os').listdir('/'))",
+        lambda repo, *args: "" if "ls-tree" in args else "SOURCE_FILES = tuple(__import__('os').listdir('/'))",
     )
     with pytest.raises(ValueError, match="literal"):
         module._formal_declared_files(Path("/unused"), PREVIOUS)
@@ -1234,7 +1316,7 @@ def test_formal_readset_refuses_nonregular_git_object(monkeypatch):
     monkeypatch.setattr(
         module,
         "git_native",
-        lambda repo, *args: "SOURCE_FILES = ('tools/formal/verify.py',)",
+        lambda repo, *args: "" if "ls-tree" in args else "SOURCE_FILES = ('tools/formal/verify.py',)",
     )
     monkeypatch.setattr(
         module,
@@ -1292,7 +1374,7 @@ def test_newly_declared_formal_file_is_affected_not_unqualified(monkeypatch):
     monkeypatch.setattr(
         module,
         "git_native",
-        lambda repo, *args: old if PREVIOUS in args[2] else new,
+        lambda repo, *args: "" if "ls-tree" in args else old if PREVIOUS in args[2] else new,
     )
     monkeypatch.setattr(
         module,
@@ -1491,6 +1573,7 @@ def original_event_git(tmp_path):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((SOURCE.parents[2] / relative).read_bytes())
     names, report = _synthetic_formal_report()
+    report["toolBinaries"]["leanchecker"] = dict(report["toolBinaries"]["lean"], path="/opt/verified/leanchecker")
     for relative in names:
         target = repo / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -2021,6 +2104,7 @@ def test_real_pr_merge_formal_artifact_needs_both_exact_git_parents(monkeypatch)
                 ],
             }
 
+    monkeypatch.setattr(module, "_cut_tool_inventory", lambda repo, cut: frozenset(report["toolBinaries"]))
     monkeypatch.setattr(module, "_formal_declared_files", lambda repo, sha: names)
     monkeypatch.setattr(
         module,
@@ -2236,12 +2320,13 @@ def test_historical_formal_declaration_uses_original_git_blob_not_replace_overla
 
     def original_git(repo, *args):
         calls.append(args)
-        return "SOURCE_FILES = ('tools/formal/verify.py',)"
+        return "" if "ls-tree" in args else "SOURCE_FILES = ('tools/formal/verify.py',)"
 
     monkeypatch.setattr(module, "git_native", original_git)
     files = module._formal_declared_files(Path("/repo"), PREVIOUS)
     assert files == ("tools/formal/verify.py",)
     assert calls == [
+        ("--no-replace-objects", "ls-tree", PREVIOUS, "--", module.FORMAL_SCOPE),
         ("--no-replace-objects", "show", PREVIOUS + ":tools/formal/verify.py")
     ]
 
@@ -2616,6 +2701,7 @@ def _tool_snap_pair():
         "archiveQualification": "EXACT_ARTIFACT_ID_SHA256_AND_SIZE",
         "originalWorkflowRunAttempt": 1,
         "githubArtifactArchiveDigest": "sha256:" + "e" * 64,
+            "sourceCut": PREVIOUS,
             "originalObservedToolInputs": copy.deepcopy(base),
         },
         {
@@ -2951,6 +3037,7 @@ def test_selector_seam_inputs_derive_from_native_manifest(monkeypatch, tmp_path)
     source = write("services/gateway/tests/consumer.py", "provider fragment\n")
     contract = write("services/harness/contract.md", "contract\n")
     provider = write("services/harness/provider.py", "provider\n")
+    issuer = write("services/harness/tests/original_pg_issuer_native_fixture.py", "# witness\n")
     rust = write(RUNTIME_PG_CORE_ROOT + "issuer.rs", "// scanner input\n")
     unrelated = write("docs/unrelated.md", "unrelated\n")
     write("tools/repo/dependency_contracts.toml", f'''[[seams]]
@@ -2960,16 +3047,16 @@ contract_ref = "services/harness/contract.md"
 allowed_fragment = "services/harness/provider.py"
 [[seams]]
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
-from_owner = "runtime"
-to_owner = "harness"
+from_owner = "//services/runtime"
+to_owner = "//services/harness"
 source_glob = "{RUNTIME_PG_CORE_ROOT}"
-contract_ref = "services/harness/contract.md"
+contract_ref = "{issuer.relative_to(repo).as_posix()}"
 ''')
     git("add", ".")
     git("commit", "-qm", "exact seam fixture")
     cut = git("rev-parse", "HEAD")
     policy.qualify_current_selector(repo, cut)
-    for path in (source, contract, rust):
+    for path in (source, contract, issuer, rust):
         original = path.read_bytes()
         path.write_bytes(original + b"changed")
         with pytest.raises(ValueError, match="differs from exact Git SourceCut"):
@@ -3030,3 +3117,210 @@ def test_exact_formal_member_projection_reuses_same_cut_and_preserves_modes(tmp_
     git("commit", "-qm", "nonregular declared input")
     with pytest.raises(ValueError, match="non-regular"):
         module.compare_formal_execution_inputs_to_candidate(repo=repo, execution_sha=new, candidate_sha=git("rev-parse", "HEAD"))
+
+
+def test_formal_scope_is_read_at_each_exact_git_cut(tmp_path):
+    import json
+    repo = tmp_path
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Scope fixture")
+    git("config", "user.email", "scope@example.invalid")
+    verifier = "tools/formal/verify.py"
+    scope = "tools/formal/source-files.json"
+    (repo / verifier).parent.mkdir(parents=True)
+    (repo / verifier).write_text("SOURCE_FILES = ('tools/formal/verify.py', 'first.lean')")
+    (repo / "first.lean").write_text("first")
+    git("add", ".")
+    git("commit", "-qm", "original cut")
+    old = git("rev-parse", "HEAD")
+    (repo / verifier).write_text("# current consumer need not be valid Python to read its declared data")
+    def commit_scope(rows):
+        (repo / scope).write_text(json.dumps(rows))
+        git("add", ".")
+        git("commit", "-qm", "change reviewed scope")
+        return git("rev-parse", "HEAD")
+    current = commit_scope([verifier, scope, "first.lean"])
+    (repo / "second.lean").write_text("second")
+    later = commit_scope([verifier, scope, "second.lean"])
+    (repo / scope).write_text("dirty worktree must not change historical membership")
+    assert module._formal_declared_files(repo, old) == (verifier, "first.lean")
+    assert set(module._formal_declared_files(repo, current)) == {verifier, scope, "first.lean"}
+    assert set(module._formal_declared_files(repo, later)) == {verifier, scope, "second.lean"}
+    change = module.declared_formal_source_delta(repo=repo, prior_sha=current, current_sha=later)
+    assert set(change["changedDeclaredPaths"]) == {"first.lean", "second.lean", scope}
+    assert not change["proofReuseAdmissible"]
+    malformed = commit_scope([verifier, scope, scope])
+    with pytest.raises(ValueError):
+        module._formal_declared_files(repo, malformed)
+
+
+def test_tool_inventory_comes_from_the_exact_consumer_cut(tmp_path):
+    names, receipt = _synthetic_formal_report()
+    workflow = tmp_path / ".github/workflows/ci.yml"
+    workflow.parent.mkdir(parents=True)
+    for x in names:
+        path = tmp_path / x
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("SOURCE_FILES = " + repr(tuple(names)) if x.endswith("verify.py") else "proof")
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+    git("init", "-q"); git("config", "user.name", "Tool contract"); git("config", "user.email", "ci@example.invalid")
+    def commit_policy(tools):
+        # Keep the actual pinned job, shell, guard, producer and consuming
+        # expression. Only its independently reviewed literal evolves.
+        template = (SOURCE.parents[2] / ".github/workflows/ci.yml").read_text()
+        value = "{" + ", ".join(map(repr, sorted(tools))) + "}"
+        body, count = re.subn(r"(?m)^( +REQUIRED_TOOLS = )[^\n]+", lambda m: m[1] + value, template)
+        assert count == 1
+        workflow.write_text(body)
+        git("add", "."); git("commit", "-qm", "Scoped tool requirement")
+        return git("rev-parse", "HEAD")
+    eight = dict(receipt["toolBinaries"])
+    nine = dict(eight, leanchecker={**eight["lean"], "path": "/opt/verified/leanchecker"})
+    old, new = commit_policy(eight), commit_policy(nine)
+    workflow.write_text("not an authority: dirty current workflow")
+    for cut, valid, invalid in ((old, eight, nine), (new, nine, eight)):
+        payload = dict(receipt, sourceCut=cut, sourceBlobs={n:git("rev-parse", cut + ":" + n) for n in names})
+        positive = module.inspect_historical_formal_report(
+            repo=tmp_path, source_sha=cut, report=dict(payload, toolBinaries=valid))
+        assert positive["reportedToolEntrypoints"] == len(valid)
+        assert positive["proofReuseAdmissible"] is False
+        with pytest.raises(ValueError, match="tool inventory mismatch"):
+            module.inspect_historical_formal_report(repo=tmp_path, source_sha=cut,
+                                                   report=dict(payload, toolBinaries=invalid))
+
+
+def test_bystander_job_cannot_declare_the_archived_preflight_contract(tmp_path):
+    template = (SOURCE.parents[2] / ".github/workflows/ci.yml").read_text()
+    fake = ("  root-preflight:\n    name: repo-preflight\n    runs-on: ubuntu-latest\n"
+            "    steps:\n      - name: Verify changed core Formal source\n"
+            "        shell: bash\n        run: echo no-native-check\n  bystander:\n")
+    assert template.count("\n  root-preflight:\n") == 1
+    scope = tmp_path / ".github/workflows/ci.yml"
+    scope.parent.mkdir(parents=True)
+    scope.write_text(template.replace("\n  root-preflight:\n", "\n" + fake, 1))
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+    git("init", "-q"); git("config", "user.name", "Scope test"); git("config", "user.email", "ci@example.invalid")
+    git("add", "."); git("commit", "-qm", "Irrelevant receipt script")
+    with pytest.raises(ValueError, match="validator"):
+        module._cut_tool_inventory(tmp_path, git("rev-parse", "HEAD"))
+    assert template.count("set(tools) == REQUIRED_TOOLS") == 1
+    scope.write_text(template.replace("set(tools) == REQUIRED_TOOLS", "isinstance(tools, dict)"))
+    git("add", "."); git("commit", "-qm", "Unconsumed declaration")
+    with pytest.raises(ValueError, match="validator"):
+        module._cut_tool_inventory(tmp_path, git("rev-parse", "HEAD"))
+
+
+
+def test_comparison_admits_each_inventory_only_at_its_own_cut(monkeypatch):
+    previous, current = _tool_snap_pair()
+    old = previous["originalObservedToolInputs"]["toolBinaries"]
+    now = current["tools"]["toolBinaries"]
+    now["leanchecker"] = {**now["lean"], "path": "/ci/tools/leanchecker"}
+    eight, nine = frozenset(old), frozenset(now)
+    monkeypatch.setattr(module, "_cut_tool_inventory", lambda repo, sha: nine if sha == CURRENT else eight)
+    added = _compare_tool_snapshots(monkeypatch, previous, current)
+    assert added["standing"] == "CHANGED_DECLARED_TOOL_INVENTORY"
+    assert added["addedToolEntrypoints"] == ["leanchecker"] and not added["removedToolEntrypoints"]
+    assert not added["proofReuseAdmissible"]
+    old["leanchecker"] = dict(now["leanchecker"])
+    rejected = _compare_tool_snapshots(monkeypatch, previous, current)
+    assert rejected["reason"] == "OBSERVED_INVENTORY_DIFFERS_FROM_ITS_DECLARATION"
+    monkeypatch.setattr(module, "_cut_tool_inventory", lambda repo, sha: nine)
+    assert _compare_tool_snapshots(monkeypatch, previous, current)["standing"] == "MATCHED_SCOPED_TOOL_OBSERVATIONS"
+    del now["leanchecker"]
+    assert _compare_tool_snapshots(monkeypatch, previous, current)["standing"] == "UNKNOWN_TOOL_INPUT_OBSERVATION"
+
+@pytest.mark.parametrize("manifest", [False, True], ids=["legacy-literal", "current-data"])
+def test_cli_names_only_missing_native_formal_bytes(tmp_path, monkeypatch, manifest):
+    import json
+    import os
+    server, client = tmp_path / "server", tmp_path / "client"
+    server.mkdir()
+
+    def git(repo, *args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    git(server, "init", "-q")
+    git(server, "config", "uploadpack.allowFilter", "true")
+    git(server, "config", "uploadpack.allowAnySHA1InWant", "true")
+    verify, scope, workflow = "tools/formal/verify.py", module.FORMAL_SCOPE, module.WORKFLOW
+    files = [verify, "proof.lean"] + ([scope] if manifest else [])
+    (server / verify).parent.mkdir(parents=True)
+    (server / verify).write_text("SOURCE_FILES = " + repr(tuple(files)))
+    (server / "proof.lean").write_text("do not download this member")
+    (server / workflow).parent.mkdir(parents=True)
+    (server / workflow).write_bytes((SOURCE.parents[2] / workflow).read_bytes())
+    if manifest:
+        (server / scope).write_text(json.dumps(files))
+    git(server, "add", ".")
+    git(server, "-c", "user.name=Test", "-c", "user.email=t@example.invalid", "commit", "-qm", "subject")
+    cut = git(server, "rev-parse", "HEAD")
+    git(server, "clone", "-q", "--no-checkout", "--filter=blob:none", server.as_uri(), str(client))
+    # The caller has not authorized any Git transport during observation.
+    git(client, "remote", "set-url", "origin", (tmp_path / "no-such-origin").as_uri())
+    fake_gh = tmp_path / "gh"
+    fake_gh.write_text("#!/bin/sh\nexit 1\n")
+    fake_gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    report = tmp_path / "report.json"
+    _, payload = _synthetic_formal_report()
+    oids = {p:git(server, "rev-parse", cut + ":" + p) for p in files}
+    entry = next(iter(payload["toolBinaries"].values()))
+    payload.update(sourceCut=cut, sourceBlobs=oids,
+                   toolBinaries={n:entry for n in module._cut_tool_inventory(server, cut)})
+    report.write_text(json.dumps(payload))
+    def inspect():
+        raw = subprocess.check_output(
+            [sys.executable, str(SOURCE), "--current-sha", cut, "--prior-sha", cut,
+             "--formal-source-delta", "--historical-formal-report", str(report)], cwd=client)
+        return json.loads(raw)
+    before = git(client, "for-each-ref", "--format=%(refname) %(objectname)")
+    for path in [scope if manifest else verify, workflow]:
+        result = inspect()
+        row = result["historicalFormalReceipt"]
+        oid = git(server, "rev-parse", cut + ":" + path)
+        assert row["standing"] == "UNKNOWN_FORMAL_RECEIPT_CONTENT" and not row["proofReuseAdmissible"]
+        assert row.get("missingGitInput") is not None, row
+        detail = row["missingGitInput"]
+        assert (detail["sourceCut"], detail["path"], detail["blobOid"]) == (cut, path, oid)
+        # The caller's Git fixture is not the hosted repository; do not expose
+        # its potentially private OID in an outbound command or choose a remote.
+        assert "prepareArgv" not in detail
+        assert detail["nextOperation"] == "materialize-exact-blob-from-separately-verified-source"
+        if path != workflow:
+            assert result["formalDeclaredSourceDelta"]["missingGitInput"] == detail
+        else:
+            assert result["formalDeclaredSourceDelta"]["standing"] == "UNCHANGED_DECLARED_SOURCE_INPUTS"
+        git(client, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+            "--refmap=", server.as_uri(), oid)
+    row = inspect()["historicalFormalReceipt"]
+    assert row["standing"] == "CONTENT_MATCHES_DECLARED_GIT_SOURCE" and "missingGitInput" not in row
+    assert not row["proofReuseAdmissible"] and not (client / ".git/FETCH_HEAD").exists()
+    assert git(client, "for-each-ref", "--format=%(refname) %(objectname)") == before
+    # A wrong receipt or wrong source member is not fixed by a download.
+    payload["sourceBlobs"]["proof.lean"] = "a" * 40
+    report.write_text(json.dumps(payload))
+    row = inspect()["historicalFormalReceipt"]
+    assert row["standing"] == "UNKNOWN_FORMAL_RECEIPT_CONTENT" and "missingGitInput" not in row
+
+
+    # No byte preparation can produce a regular member absent from this cut.
+    if manifest:
+        (server / scope).unlink()
+        (server / scope).symlink_to("verify.py")
+    else:
+        (server / verify).unlink()
+    git(server, "add", "-A")
+    git(server, "-c", "user.name=Test", "-c", "user.email=t@example.invalid", "commit", "-qm", "bad source")
+    cut = git(server, "rev-parse", "HEAD")
+    git(client, "fetch", "--filter=blob:none", "--no-write-fetch-head", server.as_uri(), cut)
+    payload["sourceCut"] = cut
+    report.write_text(json.dumps(payload))
+    for name in ("formalDeclaredSourceDelta", "historicalFormalReceipt"):
+        row = inspect()[name]
+        assert row["standing"].startswith("UNKNOWN") and "missingGitInput" not in row

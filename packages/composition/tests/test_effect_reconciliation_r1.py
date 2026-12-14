@@ -225,14 +225,14 @@ def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstra
     ordinary = {"started", "completed", "succeeded", "failed", "timed_out", "cancelled"}
     # Specify admissible non-reconciliation relations, not the production branch order.
     actions = {False: "OBSERVE_ORIGINAL_OPERATION", True: "VERIFY_DOMAIN_EFFECT_WITH_OWNER"}
-    admissible = {False: {"in_progress", "committed"}, True: {"committed"}}
+    conclusive = {"succeeded", "failed", "timed_out", "cancelled"}
     for state, terminal, recovery, delivery, indexed, disposition in product(
         sorted(ordinary | {"reconcile_required", "lost", "orphaned"}),
         (False, True),
         (None, False, True),
         (None, "unknown", "in_progress", "committed", "reconciliation_required"),
         (False, True),
-        (None, "succeeded", "lost", "orphaned"),
+        (None, "succeeded", "failed", "timed_out", "cancelled", "lost", "orphaned"),
     ):
         obs = gateway_observation(
             state=state, terminal=terminal, recovery=recovery, delivery=delivery
@@ -242,12 +242,16 @@ def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstra
         if indexed:
             g["authorityRefs"][0] = effect
             g["obligations"][0]["dependsOn"] = [effect]
-        eligible = recovery is not True and state in ordinary and disposition in (None, "succeeded")
-        expected = (
-            actions[terminal]
-            if eligible and delivery in admissible[terminal]
-            else "RECONCILE_ORIGINAL_OPERATION"
+        eligible = recovery is False and (
+            (terminal and state in conclusive and disposition == state and delivery == "committed")
+            or (
+                not terminal
+                and state in ordinary
+                and disposition is None
+                and delivery == "in_progress"
+            )
         )
+        expected = actions[terminal] if eligible else "RECONCILE_ORIGINAL_OPERATION"
         result = qualify_execution_effect_frontier(
             observation=obs, expected_operation_ref=op, proof_graph=g
         )
@@ -410,3 +414,15 @@ def test_cli_consumer_contract(case, change, entry, tmp_path, monkeypatch, capsy
             assert "effect reconciliation refused:" in err
         if case == "wrong_ref":
             assert "identity mismatch" in err
+
+
+@pytest.mark.parametrize("exit_code", [None, 7])
+def test_succeeded_requires_zero_before_verification(exit_code):
+    obs = gateway_observation(
+        state="succeeded", terminal=True, recovery=False, delivery="committed"
+    )
+    obs["exit_code"] = exit_code
+    result = qualify_execution_effect_frontier(
+        observation=obs, expected_operation_ref=OP, proof_graph=graph()
+    )
+    assert result["recommendedNextRead"] == "RECONCILE_ORIGINAL_OPERATION"

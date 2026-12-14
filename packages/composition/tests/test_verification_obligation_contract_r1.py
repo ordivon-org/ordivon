@@ -166,3 +166,24 @@ def test_native_specification_reference_is_bound_but_not_interpreted() -> None:
     assert native is not None
     assert native["id"] == "spec:producer-contract-r1"
     assert resolution["executionAuthorityGranted"] is False
+
+
+def test_binding_resolution_reuses_the_validated_obligation_index(monkeypatch) -> None:
+    import ordivon_composition.verification_obligation_r1 as owner
+
+    obligations = compile_verification_obligations(_manifest())
+    bindings = _binding_set(obligations)
+    original = owner._unique_by
+    scans = []
+
+    def observe(rows, key, label):
+        if rows is obligations["obligations"]:
+            scans.append(len(rows))
+        return original(rows, key, label)
+
+    monkeypatch.setattr(owner, "_unique_by", observe)
+    result = resolve_verifier_bindings(obligations, bindings)
+    assert result["mechanicalResolution"] is True
+    assert result["executionAuthorityGranted"] is False
+    assert result["domainAcceptanceEstablished"] is False
+    assert scans == [len(obligations["obligations"])]

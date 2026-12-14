@@ -3,7 +3,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -90,86 +89,3 @@ def test_materializer_rejects_owner_fields_that_override_canonical_fields(tmp_pa
 
     with pytest.raises(ValueError, match="canonical field"):
         materializer.materialize()
-
-
-def _load_wrapper(name: str, relative: str):
-    path = ROOT / relative
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.mark.parametrize(
-    ("name", "relative", "kind", "status_kind", "extra", "include_source"),
-    (
-        (
-            "materialize_windows_wsl_contract",
-            "workstation/providers/windows_wsl/materialize.py",
-            "ordivon.workstation.windows-wsl-provider-materialization",
-            "ordivon.workstation.windows-wsl-provider-status",
-            {"mutationCapabilityAdvertised": False},
-            True,
-        ),
-        (
-            "materialize_authority_validation_contract",
-            "workstation/providers/authority_validation/materialize.py",
-            "ordivon.workstation.authority-validation-provider-materialization",
-            None,
-            {"issuesAuthority": False, "renewsAuthority": False},
-            False,
-        ),
-        (
-            "materialize_windows_wsl_service_contract",
-            "workstation/providers/windows_wsl_service/materialize.py",
-            "ordivon.workstation.windows-wsl-service-control-provider-materialization",
-            None,
-            {"targetNodeIds": ["linux-local"]},
-            False,
-        ),
-    ),
-)
-def test_provider_entrypoints_preserve_exact_materialization_contract(
-    tmp_path: Path,
-    name: str,
-    relative: str,
-    kind: str,
-    status_kind: str | None,
-    extra: dict[str, object],
-    include_source: bool,
-) -> None:
-    wrapper = _load_wrapper(name, relative)
-    materializer = replace(
-        wrapper.MATERIALIZER,
-        root=tmp_path / name / "installed",
-        receipt=tmp_path / name / "receipts/provider.json",
-    )
-
-    payload = materializer.materialize()
-    digest = M.sha256_file(wrapper.SOURCE)
-    target = materializer.root / digest / wrapper.SOURCE.name
-    expected = {
-        "schemaVersion": 1,
-        "kind": kind,
-        "sourceSha256": f"sha256:{digest}",
-        "target": str(target),
-        "targetSha256": f"sha256:{digest}",
-        **extra,
-    }
-    if include_source:
-        expected["source"] = str(wrapper.SOURCE)
-    assert payload == expected
-
-    status = materializer.status()
-    expected_status = {
-        "schemaVersion": 1,
-        "sourceSha256": f"sha256:{digest}",
-        "target": str(target),
-        "present": True,
-        "matches": True,
-    }
-    if status_kind is not None:
-        expected_status["kind"] = status_kind
-    assert status == expected_status

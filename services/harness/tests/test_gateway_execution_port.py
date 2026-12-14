@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import replace
+import hashlib
+
 import pytest
 
 from ordivon_harness import gateway_execution_port as execution_port
@@ -72,7 +75,10 @@ class FakeGateway:
             assert arguments['artifactId'] == 'attempt-1.stdout'
             return False, {
                 'operation_ref': arguments['operationRef'],
+                'owner_id': 'runtime.windows',
+                'native_id': 'job-1',
                 'artifact_id': 'attempt-1.stdout',
+                'digest': 'sha256:' + hashlib.sha256(b'{"standing":"bound"}\n').hexdigest(),
                 'offset': 0,
                 'content': '{"standing":"bound"}\n',
                 'next_offset': 21,
@@ -116,6 +122,82 @@ def test_stdout_is_read_by_exact_artifact_identity():
     assert calls['execution.get']['capability'] == request().capability
     assert calls['artifact.read']['requestId'] == request().request_id
     assert calls['artifact.read']['capability'] == request().capability
+
+
+@pytest.mark.parametrize("max_bytes", (True, 0, 1_048_577))
+def test_stdout_rejects_invalid_page_budget_before_read(max_bytes):
+    client = FakeGateway()
+    port = GatewayExecutionPort(client)
+    result = port.execute(request())
+    with pytest.raises(GatewayExecutionError, match="maxBytes"):
+        port.read_stdout(result, max_bytes=max_bytes)
+    assert not any(name == "artifact.read" for name, _ in client.calls)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        {"capability": "execution.linux"},
+        {"native_id": "job-2"},
+        {"operation_ref": "ordivon-exec:v1:runtime.windows:job-2"},
+    ],
+)
+def test_stdout_rejects_conflicting_result_binding_before_read(mutation):
+    client = FakeGateway()
+    port = GatewayExecutionPort(client)
+    result = replace(port.execute(request()), **mutation)
+    with pytest.raises(GatewayExecutionError, match="operation"):
+        port.read_stdout(result)
+    assert not any(name == "artifact.read" for name, _ in client.calls)
+
+
+def test_stdout_rejects_oversized_page_even_at_eof():
+    port = GatewayExecutionPort(FakeGateway())
+    with pytest.raises(GatewayExecutionError, match="maxBytes"):
+        port.read_stdout(port.execute(request()), max_bytes=20)
+
+
+@pytest.mark.parametrize(
+    ("pages", "bad_first_digest"),
+    [
+        (("甲", "😀"), False),
+        (("",), False),
+        (("甲", ""), False),
+        (("甲", "😀"), True),
+    ],
+)
+def test_stdout_camel_case_utf8_pages_share_one_whole_artifact_digest(pages, bad_first_digest):
+    expected = "".join(pages)
+    digest = "sha256:" + hashlib.sha256(expected.encode()).hexdigest()
+
+    class PagedGateway(FakeGateway):
+        def call_tool(self, name, arguments):
+            if name != "artifact.read":
+                return super().call_tool(name, arguments)
+            index = sum(tool == name for tool, _ in self.calls)
+            self.calls.append((name, dict(arguments)))
+            offset = len("".join(pages[:index]).encode())
+            assert arguments["offset"] == offset
+            assert arguments["maxBytes"] == 4
+            return False, {
+                "operationRef": arguments["operationRef"],
+                "nativeId": "job-1",
+                "ownerId": "runtime.windows",
+                "artifactId": arguments["artifactId"],
+                "offset": offset,
+                "nextOffset": offset + len(pages[index].encode()),
+                "content": pages[index],
+                "digest": "sha256:" + "0" * 64 if bad_first_digest and index == 0 else digest,
+                "eof": index == len(pages) - 1,
+            }
+
+    port = GatewayExecutionPort(PagedGateway())
+    result = port.execute(request())
+    if bad_first_digest:
+        with pytest.raises(GatewayExecutionError, match="digest"):
+            port.read_stdout(result, max_bytes=4)
+    else:
+        assert port.read_stdout(result, max_bytes=4) == expected
 
 
 def test_absent_after_submit_response_loss_is_ambiguous_not_redispatched():
@@ -280,6 +362,19 @@ def test_committed_terminal_rejects_typed_or_inconsistent_artifact_proof(patch):
     (
         ({"operation_ref": "ordivon-exec:v1:runtime.windows:foreign"}, "operation"),
         ({"offset": 7}, "offset"),
+        ({"native_id": "job-2"}, "native"),
+        ({"owner_id": "runtime.linux"}, "owner"),
+        ({"nativeId": "job-2"}, "conflicting"),
+        ({"ownerId": "runtime.linux"}, "conflicting"),
+        ({"nextOffset": 20}, "conflicting"),
+        ({"next_offset": 20}, "offset"),
+        ({"next_offset": True}, "offset"),
+        ({"content": "甲", "next_offset": 1}, "offset"),
+        ({"content": "\ud800"}, "UTF-8"),
+        ({"content": "", "next_offset": 0, "eof": False}, "advance"),
+        ({"eof": 1}, "eof"),
+        ({"digest": None}, "digest"),
+        ({"content": '{"standing":"other"}\n'}, "digest"),
     ),
 )
 def test_stdout_readback_rejects_foreign_operation_or_discontinuous_offset(
@@ -478,3 +573,125 @@ def test_native_wait_does_not_turn_deadline_or_unsettled_effect_into_success(mon
 def test_native_wait_rejects_invalid_budget(wait):
     with pytest.raises(ValueError, match="observation_wait_ms"):
         GatewayExecutionPort(FakeGateway(), observation_wait_ms=wait)
+
+
+@pytest.mark.parametrize(
+    ("commit", "retry", "retryable"),
+    [
+        ("not_started", "safe_same_request", True),
+        ("not_started", "wait_then_retry", True),
+        ("not_started", "observe_then_reassess", True),
+        ("committed", "reconcile_first", False),
+        ("unknown", "reconcile_first", False),
+        ("not_committed", "never", False),
+    ],
+)
+def test_runtime_recovery_evidence_survives_ambiguous_submit(commit, retry, retryable):
+    class Rejected(FakeGateway):
+        def call_tool(self, name, arguments):
+            if name != "execution.submit":
+                return super().call_tool(name, arguments)
+            self.calls.append((name, dict(arguments)))
+            return True, {
+                "gatewayOwnerId": "runtime.windows",
+                "gatewayOwnerTool": "workspace.exec",
+                "error": {
+                    "origin": "runtime_core",
+                    "code": "NATIVE_REJECTED",
+                    "message": "native outcome detail",
+                    "commitState": commit,
+                    "retryClass": retry,
+                    "retryable": retryable,
+                    "retryAfterMs": 100,
+                },
+            }
+
+    client = Rejected(resolve_state="absent")
+    with pytest.raises(GatewayExecutionAmbiguous) as captured:
+        GatewayExecutionPort(client).execute(request())
+    assert [name for name, _ in client.calls] == ["execution.submit", "execution.resolve"]
+    detail = captured.value.runtime_error
+    assert detail is not None
+    assert (detail.commit_state, detail.retry_class, detail.retryable, detail.retry_after_ms) == (
+        commit, retry, retryable, 100,
+    )
+    assert "native outcome detail" not in str(captured.value)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"gatewayOwnerId": "host"},
+        {"gatewayOwnerTool": "artifact.read"},
+        {"retryClass": "future_retry_class"},
+        {"retryAfterMs": True},
+        {"retryAfterMs": -1},
+        {"commitState": "imagined"},
+    ],
+)
+def test_unqualified_owner_error_never_becomes_recovery_evidence(changed):
+    wire = {
+        "gatewayOwnerId": "runtime.windows",
+        "gatewayOwnerTool": "workspace.exec",
+        "error": {
+            "origin": "runtime_core",
+            "code": "NATIVE_REJECTED",
+            "message": "native outcome detail",
+            "commitState": "unknown",
+            "retryClass": "reconcile_first",
+            "retryable": False,
+        },
+    }
+    for key, value in changed.items():
+        target = wire if key.startswith("gateway") else wire["error"]
+        target[key] = value
+
+    class Rejected(FakeGateway):
+        def call_tool(self, name, arguments):
+            if name == "execution.submit":
+                self.calls.append((name, dict(arguments)))
+                return True, wire
+            return super().call_tool(name, arguments)
+
+    client = Rejected(resolve_state="absent")
+    with pytest.raises(GatewayExecutionAmbiguous) as captured:
+        GatewayExecutionPort(client).execute(request())
+    assert captured.value.runtime_error is None
+    assert [name for name, _ in client.calls] == ["execution.submit", "execution.resolve"]
+
+
+class OutcomeGateway(FakeGateway):
+    def __init__(self, **outcome):
+        super().__init__()
+        self.outcome = outcome
+
+    def call_tool(self, name, arguments):
+        error, payload = super().call_tool(name, arguments)
+        if name == 'execution.get':
+            payload.update(self.outcome)
+        return error, payload
+
+
+@pytest.mark.parametrize('outcome', [
+    {'execution_disposition': 'failed'},
+    {'execution_disposition': None},
+    {'execution_disposition': 'lost', 'state': 'lost'},
+    {'execution_disposition': 'orphaned', 'state': 'orphaned'},
+    {'exit_code': None},
+    {'exit_code': 7},
+    {'exitCode': False},
+    {'executionDisposition': 'cancelled'},
+    {'recoveryRequired': 0},
+])
+def test_committed_inventory_cannot_certify_an_incoherent_outcome(outcome):
+    client = OutcomeGateway(**outcome)
+    with pytest.raises(GatewayExecutionError):
+        GatewayExecutionPort(client, max_observations=1).execute(request())
+    assert [name for name, _ in client.calls] == ['execution.submit', 'execution.get']
+
+
+@pytest.mark.parametrize('state', ['failed', 'timed_out', 'cancelled'])
+def test_committed_failure_without_process_exit_is_still_a_receipt(state):
+    client = OutcomeGateway(state=state, execution_disposition=state, exit_code=None)
+    result = GatewayExecutionPort(client).execute(request())
+    assert (result.state, result.exit_code) == (state, None)

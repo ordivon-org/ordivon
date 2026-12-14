@@ -1,5 +1,6 @@
 """Behavioral laws at the actual repository verification selector and sharder."""
 from collections import Counter
+import json
 from pathlib import Path
 import sys
 import tomllib
@@ -16,26 +17,55 @@ import convergence_plan
 # Never derive a generator or expected consumer list from the very graph
 # construction whose omission we want to detect.
 HERE = Path(__file__).resolve().parent
-OWNERS = tomllib.loads((HERE / "owners.toml").read_text(encoding="utf-8"))["owners"]
 SEAMS = tomllib.loads((HERE / "dependency_contracts.toml").read_text(encoding="utf-8"))["seams"]
 SOURCE_CONTRACTS = tuple(
     seam for seam in SEAMS if seam["kind"] == "TEST_ONLY_SOURCE_CONTRACT"
 )
-ROOTS = {owner["name"]: owner["root"] for owner in OWNERS}
-TASKS_BY_OWNER = {
-    owner["name"]: owner.get("queue_verify_task", owner["verify_task"])
-    for owner in OWNERS
-}
+ROOTS: dict[str, str] = {}
+TASKS_BY_OWNER: dict[str, str] = {}
+# Root runners declare the project directory and canonical task together.
+# Root aliases never add a queue obligation.
+ROOT_TASKS = tomllib.loads((HERE.parents[1] / "mise.toml").read_text())["tasks"]
+for key, row in ROOT_TASKS.items():
+    if key.partition(":")[2] == "verify" and isinstance(row, dict) and "dir" in row and "run" in row:
+        project = "//" + row["dir"]
+        assert project not in ROOTS, project
+        ROOTS[project] = row["dir"] + "/"
+        TASKS_BY_OWNER[project] = key
+# A path-qualified dependency supplies its own expected project identity.
+# Derive the oracle from both ends of the edge, independently of discovery.
+for project in sorted({seam[end] for seam in SEAMS for end in ("from_owner", "to_owner")} - ROOTS.keys()):
+    assert project.startswith("//"), project
+    ROOTS[project] = project[2:] + "/"
+    # Read the project declarations independently of both the selector and root shortcuts.
+    marked = []
+    for filename in ("mise.toml", ".mise.toml"):
+        manifest = HERE.parents[1] / ROOTS[project] / filename
+        if manifest.is_file():
+            for role, row in tomllib.loads(manifest.read_text(encoding="utf-8")).get("tasks", {}).items():
+                aliases = row.get("alias", []) if isinstance(row, dict) else []
+                marked.extend(role for alias in ([aliases] if isinstance(aliases, str) else aliases)
+                              if alias == "ci:verify")
+    assert len(marked) <= 1 and set(marked) <= {"ci", "queue"}, project
+    TASKS_BY_OWNER[project] = project + ":" + (marked[0] if marked else "verify")
 TASKS = tuple(TASKS_BY_OWNER.values())
 EXACT_SEAMS = tuple(
     seam for seam in SOURCE_CONTRACTS if seam.get("selection_scope") == "PATH"
 )
+
+
+def provider_fragment(seam):
+    # Local package sources can name a directory without a trailing slash.
+    literal = seam["allowed_fragment"]
+    root = ROOTS[seam["to_owner"]]
+    return root if literal == root.rstrip("/") else literal
+
+
 PATH_CASES = tuple(sorted({
-    seam["allowed_fragment"] + (
-        "verification-probe.py" if seam["allowed_fragment"].endswith("/") else ""
-    )
-    for seam in EXACT_SEAMS
+    fragment + ("verification-probe.py" if fragment.endswith("/") else "")
+    for fragment in map(provider_fragment, EXACT_SEAMS)
 } | {root + "verification-probe.py" for root in ROOTS.values()}
+  | {"tools/repo/agent_plugin/test_materialize.py", "packages/composition/uv.lock"}
   | {seam["contract_ref"] for seam in SEAMS
      if seam["kind"] == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"}))
 
@@ -53,11 +83,22 @@ SOURCE_CASES = tuple(
 )
 
 
+@pytest.mark.parametrize(("project", "root"), sorted(ROOTS.items()))
+def test_declared_project_has_its_own_queue_route(project, root):
+    path = root + ("mise.toml" if TASKS_BY_OWNER[project].startswith("//") else "verification-probe.py")
+    plan = convergence_plan.build_plan(changed_files=[path])
+    assert plan["directOwners"] == [project]
+    selected = TASKS_BY_OWNER[project]
+    verify = project + ":verify" if selected == project + ":queue" else selected
+    assert plan["verifyTasks"].count(verify) == 1
+    assert plan["queueVerifyTasks"].count(selected) == 1
+
+
 def expected_source_consumers(paths):
     """Independent finite set oracle for the declared source-contract scope."""
     expected = set()
     for seam in SOURCE_CONTRACTS:
-        fragment = seam["allowed_fragment"]
+        fragment = provider_fragment(seam)
         provider_root = ROOTS[seam["to_owner"]]
         if seam.get("selection_scope", "OWNER") == "OWNER":
             relevant = any(path.startswith(provider_root) for path in paths)
@@ -99,10 +140,29 @@ def selection(paths):
     )
 
 
+def test_network_formal_consumes_only_exact_management_units():
+    # Read the proof inputs independently of the declared dependency edges.
+    bindings = HERE.parents[1] / "platform/network/tests/control-plane-source-bindings.json"
+    units = json.loads(bindings.read_text(encoding="utf-8"))["managementUnits"]
+    paths = {unit["sourcePath"] for unit in units}
+    assert len(paths) == len(units) == 3
+    network, = (name for name, root in ROOTS.items() if root == "platform/network/")
+    for path in sorted(paths):
+        exact = convergence_plan.build_plan(changed_files=[path])
+        adjacent = convergence_plan.build_plan(changed_files=[path + ".old"])
+        # OrdivonR21.impact_relabel_test_delta adds a test, never a product edge.
+        for key in ("directOwners", "scopeIds", "declaredInteractionEdges"):
+            assert exact[key] == adjacent[key]
+        assert set(exact["taskLocalTestConsumers"]) == set(adjacent["taskLocalTestConsumers"]) | {network}
+        assert exact["queueVerifyTasks"].count(TASKS_BY_OWNER[network]) == 1
+        assert network not in adjacent["verificationOwners"]
+        assert set(exact["verificationOwners"]) == set(adjacent["verificationOwners"]) | {network}
+
+
 def test_exact_finance_consumer_survives_equivalent_path():
-    path = "domains/capital/scripts/strategic_contribution_brief.py"
+    path = "domains/finance/scripts/strategic_contribution_brief.py"
     original = selection([path])
-    assert "composition:verify" in original[3]
+    assert "//packages/composition:verify" in original[3]
     assert selection(["./" + path]) == original
 
 
@@ -125,6 +185,55 @@ def test_path_alias_preserves_consumer_selection(paths, aliases):
             current = [path.replace("/", "//", 1) for path in current]
         assert selection(current) == expected
     assert selection(list(reversed(current))) == expected
+
+
+@settings(max_examples=80, deadline=None, derandomize=True)
+@given(st.lists(st.sampled_from(PATH_CASES), min_size=1, max_size=6, unique=True))
+def test_verification_closure_is_invariant_under_project_relabeling(paths):
+    # OrdivonR21.impact_relabel over the actual graph. Use physical roots as
+    # labels and solve by set iteration independently of the production BFS.
+    plan = convergence_plan.build_plan(changed_files=paths)
+    assert plan["queueClass"] == "SCOPED"
+    projects = convergence_plan.affected_owners.verification_projects()
+    roots = {p.name: p.root for p in projects}
+    tasks = {p.queue_task: p.root for p in projects}
+    assert len(set(roots.values())) == len(roots) == len(tasks) == len(projects)
+    graph = convergence_plan.load_dependency_graph(owners=projects)
+    edges = {(roots[a], roots[b]) for a, neighbors in graph.items() for b in neighbors}
+    reached = {roots[name] for name in plan["directOwners"]}
+    while more := {b for a, b in edges if a in reached} - reached:
+        reached.update(more)
+    reached.update(roots[name] for name in plan["taskLocalTestConsumers"])
+    assert sorted(reached) == sorted(roots[name] for name in plan["verificationOwners"])
+    assert sorted(reached) == sorted(tasks[task] for task in plan["queueVerifyTasks"])
+
+
+@settings(max_examples=50, deadline=None, derandomize=True)
+@given(st.lists(st.sampled_from(PATH_CASES), min_size=1, max_size=4, unique=True),
+       st.sets(st.sampled_from(("apps", "packages", "services")), min_size=1))
+def test_isolated_verifiers_extend_impact_without_changing_other_consumers(paths, groups):
+    # The OrdivonR21.impact_add_closed_roots case with no new dependency seams.
+    selector = convergence_plan.affected_owners
+    old = selector.verification_projects()
+    roots = {p.root for p in old}
+    suffix = 0
+    while any(f"{g}/probe-{suffix}/" in roots for g in groups):
+        suffix += 1
+    added = tuple(
+        selector.Owner(f"//{path}", f"{path}/", f"//{path}:verify", f"//{path}:verify")
+        for path in (f"{g}/probe-{suffix}" for g in sorted(groups))
+    )
+    original = convergence_plan.build_plan(changed_files=paths, owners=old)
+    extended = convergence_plan.build_plan(
+        changed_files=paths + [p.root + "mise.toml" for p in added], owners=old + added,
+    )
+    assert extended["verificationOwners"] == sorted(
+        original["verificationOwners"] + [p.name for p in added]
+    )
+    assert Counter(extended["queueVerifyTasks"]) == Counter(
+        original["queueVerifyTasks"] + [p.queue_task for p in added]
+    )
+    assert extended["taskLocalTestConsumers"] == original["taskLocalTestConsumers"]
 
 
 @settings(max_examples=160, deadline=None, derandomize=True)

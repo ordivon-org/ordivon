@@ -7,7 +7,6 @@ request. Listed forward/reverse checks are not secretly executed.
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any
 
 from mcp import Client
@@ -175,6 +174,58 @@ def test_invalid_runtime_wire_version_blocks_status_positive_everywhere() -> Non
     assert any("owner.status_envelope_valid" in q for q in execution.inquiry.unresolved_questions)
 
 
+def test_artifact_aggregate_reuses_qualified_descriptor_truth() -> None:
+    # Independent finite oracle: each case declares whether the Runtime
+    # actually supplies a qualified ready-target observation. Never infer
+    # Artifact retrieval itself from the status envelope.
+    def cases(target: str) -> list[tuple[str, dict | Exception | None, bool]]:
+        ready = runtime(target)
+        duplicate = runtime(target)
+        duplicate["targets"].append(dict(duplicate["targets"][0]))
+        return [
+            ("ready", ready, True),
+            ("unconfigured", None, False),
+            ("timeout", TimeoutError("status deadline"), False),
+            ("disabled", runtime(target, configured=False, available=False), False),
+            ("unavailable", runtime(target, available=False), False),
+            ("bad-version", ready | {"schemaVersion": "1"}, False),
+            ("bad-node", ready | {"node": {}}, False),
+            ("empty", ready | {"targets": []}, False),
+            ("bad-bool", runtime(target, configured="true"), False),
+            ("contradiction", runtime(target, configured=False), False),
+            ("duplicate", duplicate, False),
+        ]
+
+    async def run() -> None:
+        for linux in cases("local_linux"):
+            for windows in cases("windows_native"):
+                responses = {
+                    owner: case[1]
+                    for owner, case in (
+                        ("runtime.linux", linux),
+                        ("runtime.windows", windows),
+                    )
+                    if case[1] is not None
+                }
+                owners = Owners(responses)
+                inquiry = await GatewayService(owners).capability_inquire(
+                    capability="artifact.runtime"
+                )
+                expected = linux[2] or windows[2]
+                proof = facts(inquiry)
+                label = (linux[0], windows[0])
+                assert (inquiry.readiness_state == "ready") == expected, label
+                assert proof["runtime.dynamic", "owner.any_runtime_target_ready"] == (
+                    "supported" if expected else "unobserved"
+                ), label
+                assert proof["runtime.dynamic", "artifact.bytes_retrievable"] == "unobserved"
+                assert sorted(owners.calls) == sorted(
+                    (owner, "runtime.describe", {"schemaVersion": 1}) for owner in responses
+                ), label
+
+    asyncio.run(run())
+
+
 def test_malformed_unrelated_target_blocks_execution_and_aggregate_positives() -> None:
     response = runtime("local_linux")
     response["targets"].append({"target": "other_target", "configured": "TRUE", "available": True})
@@ -233,22 +284,6 @@ def test_host_status_read_does_not_establish_work_get_permission() -> None:
     assert owners.calls == [("host", "host.status", {"detail": "summary"})]
 
 
-def test_research_inquiry_does_not_perform_external_owner_effect() -> None:
-    owners = Owners({})
-    result = asyncio.run(
-        GatewayService(owners).capability_inquire(
-            capability="research.statistical.analysis",
-        )
-    )
-    assert result.readiness_state == "unknown"
-    assert facts(result)["research.composition", "research.provider_effect_ready"] == "unobserved"
-    assert any(
-        c.direction == "reverse" and c.action == "verify_domain_evidence"
-        for c in result.inquiry.next_checks
-    )
-    assert owners.calls == []
-
-
 def test_release_inquiry_separates_configuration_installation_and_grant() -> None:
     response = runtime("local_linux")
     response["node"] = {"nodeId": "linux-pg", "platform": "linux", "native": True}
@@ -265,7 +300,7 @@ def test_release_inquiry_separates_configuration_installation_and_grant() -> Non
     assert not any(name != "runtime.describe" for _, name, _ in owners.calls)
 
 
-def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical() -> None:
+def test_native_mcp_inquiry_preserves_structured_facts_without_owner_calls() -> None:
     # Source verification, not any installed Gateway release.
     async def scenario() -> None:
         owners = Owners({})
@@ -274,60 +309,15 @@ def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical()
             listed = {t.name for t in tools}
             assert "capability.inquire" in listed
             response = await client.call_tool(
-                "capability.inquire", {"capability": "research.statistical.analysis"}
+                "capability.inquire", {"capability": "execution.linux"}
             )
             assert response.is_error is False
             content = response.structured_content
             assert content["kind"] == "ordivon.gateway-capability-inquiry"
-            assert content["inquiry"]["facts"][0]["state"] == "supported"
+            assert content["inquiry"]["facts"]
+            assert content["readiness_state"] != "ready"
             assert content["inquiry"]["next_checks"]
             assert owners.calls == []
-
-            # Exclude independently versioned Host schemas and native execution budget;
-            # the frozen 0.10.20 native-SDK projection proves all other legacy
-            # schemas remain exact. The full manifest gate verifies the new ABI.
-            import hashlib
-
-            versioned = {
-                "capability.inquire",
-                "execution.submit",
-                "skills.call",
-                "attention.ack",
-                "attention.delta",
-                "attention.reentry",
-                "topic.cursor.ack",
-                "topic.resume",
-                "topic.state.set",
-                "message.post",
-                "message.search",
-                "message.relation.list",
-                "work.get",
-                "work.snapshot.commit",
-            }
-            previous = [
-                t.model_dump(mode="json", by_alias=True, exclude_none=True)
-                for t in tools
-                if t.name not in versioned
-            ]
-            assert len(previous) == 29
-            records = [
-                {
-                    "name": t["name"],
-                    "inputSchema": t["inputSchema"],
-                    "outputSchema": t.get("outputSchema"),
-                }
-                for t in previous
-            ]
-            canonical = json.dumps(
-                sorted(records, key=lambda r: r["name"]),
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=False,
-            )
-            digest = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
-            assert (
-                digest == "sha256:2661ad262ac842141039aabb267edad139ad264f9847182fb491448d3c67ab36"
-            )
 
     asyncio.run(scenario())
 

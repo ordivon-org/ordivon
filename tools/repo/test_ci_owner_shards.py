@@ -53,6 +53,37 @@ class ShardQueueTests(unittest.TestCase):
         self.assertEqual(result["logSha256"], hashlib.sha256(log).hexdigest())
         self.assertNotIn("private sentinel", json.dumps(result))
 
+    def test_qualified_mise_task_spans_preserve_the_project_path(self) -> None:
+        from ci_owner_task_observation import observe_task_groups
+        def observe(names):
+            run, job, plan, log = task_group_fixture()
+            for old, new in zip(plan["tasks"], names, strict=True):
+                log = log.replace(old.encode(), new.encode())
+            return observe_task_groups(run, job, dict(plan, tasks=names), log)
+
+        for names in (
+            ["//packages/probe:verify", "//services/probe:verify"],
+            ["root.app:verify", "//services/peer.v2:verify"],
+            ["//studies/experimental-episodes/episode-store:verify", "//catalogs/authorities:verify"],
+            ["//services/harness:queue", "//platform/network:ci"],
+        ):
+            with self.subTest(names=names):
+                self.assertEqual(observe(names)["taskMilliseconds"], dict(zip(names, [1250, 2750])))
+        for bad in ("//packages/probe:other", "//packages/*:verify", "//../probe:verify",
+                    "//packages/probe:queue:verify", "//packages/../probe:ci", "//services/*:queue",
+                    "//packages//probe:verify", "//packages/probe:verify extra"):
+            with self.subTest(task=bad), self.assertRaises(ValueError):
+                observe([bad, "//services/probe:verify"])
+
+    def test_qualified_mise_task_requires_its_native_manifest(self) -> None:
+        task = "//packages/probe:verify"
+        with self.assertRaisesRegex(ValueError, "required native tool manifest absent"):
+            probe = affected_owners.Owner("//packages/probe", "packages/probe/", task, task,
+                                          queue_source="packages/probe/mise.toml")
+            ci_owner_toolroots.project([task], {task: probe}, {}.get)
+        with self.assertRaisesRegex(ValueError, "unknown selected"):
+            ci_owner_shards.shard_queue(["//services/host:verify"])
+
     def test_native_task_group_observation_rejects_unqualified_frames(self) -> None:
         from ci_owner_task_observation import observe_task_groups
         for fault in ("run-alias", "job-attempt", "head", "workflow", "job-name",
@@ -223,12 +254,29 @@ class ShardQueueTests(unittest.TestCase):
         workflow = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         prefix = 'python3 tools/repo/ci_owner_toolroots.py "$selected_roots"'
         self.assertEqual(workflow.count(prefix), 1)
+        security = "//platform/security:verify"
+        security_roots = ["platform/security", "tools/formal"]
         for selected, wanted in (
-            (["gateway:verify"], 1),
-            (["gateway:verify", "security:verify"], 1),
-            (["security:verify"], 1),
-            (["data:verify"], 0),
-            ([], 0),
+            (["gateway:verify"], ["platform/security"]),
+            (["gateway:verify", security], security_roots),
+            ([security, "gateway:verify"], security_roots),
+            ([security], security_roots),
+            (["security:verify"], None),
+            (["gateway:verify", "security:verify"], None),
+            (["//packages/data:verify"], ["packages/data", "tools/formal"]),
+            (["//services/harness:queue", "//services/host:queue"],
+             ["services/harness", "tools/formal", "services/host"]),
+            (["//platform/workstation:ci", "//platform/network:ci", "//capabilities/artifact:queue"],
+             ["platform/workstation", "platform/network", "capabilities/artifact"]),
+            (["//catalogs/authorities:verify", "//studies/experimental-episodes/episode-store:verify"],
+             ["catalogs/authorities", "studies/experimental-episodes/episode-store"]),
+            (["//services/harness:verify"], None),
+            (["//platform/workstation:verify"], None),
+            (["harness:queue", "//services/harness:queue"], None),
+            (["chaoxing-autosign:verify"], []),
+            (["chaoxing:verify"], None),
+            (["chaoxing:verify", "chaoxing-autosign:verify"], None),
+            ([], []),
         ):
             with self.subTest(selected=selected), tempfile.TemporaryDirectory() as td:
                 target = Path(td) / "toolroots.txt"
@@ -243,15 +291,21 @@ class ShardQueueTests(unittest.TestCase):
                     timeout=12,
                     check=False,
                 )
+                if wanted is None:
+                    self.assertEqual(observed.returncode, 43)
+                    self.assertIn("unregistered selected Owner task", observed.stderr)
+                    self.assertFalse(target.exists())
+                    continue
                 self.assertEqual(observed.returncode, 0, observed.stderr)
                 roots = target.read_text(encoding="utf-8").splitlines()
-                self.assertEqual(roots.count("platform/security"), wanted)
+                self.assertEqual(roots, wanted)
                 self.assertEqual(len(roots), len(set(roots)))
 
     def test_full_toolroot_projection_uses_batched_native_reads(self) -> None:
         from unittest.mock import patch
 
-        tasks = [owner.queue_task for owner in affected_owners.OWNERS]
+        projects = affected_owners.verification_projects()
+        tasks = [project.queue_task for project in projects]
         root = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as td:
             target = Path(td) / "toolroots.txt"
@@ -263,8 +317,20 @@ class ShardQueueTests(unittest.TestCase):
                     wraps=subprocess.check_output,
                 ) as native,
             ):
+                # Exercise the actual cold CLI path before the warm transport
+                # budget. Project discovery adds batched reads, never per-file Git.
+                affected_owners._committed_verifiers.cache_clear()
                 self.assertEqual(ci_owner_toolroots.main(), 0)
+                cold = target.read_bytes()
+                self.assertFalse(any("show" in call.args[0] for call in native.call_args_list))
+                self.assertLessEqual(sum("--batch" in call.args[0] for call in native.call_args_list), 3)
+                native.reset_mock()
+                self.assertEqual(ci_owner_toolroots.main(), 0)
+                self.assertEqual(target.read_bytes(), cold)
             self.assertLessEqual(native.call_count, 5)
+            for switch in ("--batch-check", "--batch"):
+                self.assertEqual(sum(switch in call.args[0] for call in native.call_args_list), 1)
+            self.assertFalse(any("show" in call.args[0] for call in native.call_args_list))
             # Compare the batched transport with the existing scalar Git
             # reader on the same source cut, not an arbitrary root count.
             head = subprocess.check_output(
@@ -279,7 +345,7 @@ class ShardQueueTests(unittest.TestCase):
                 if entry:
                     meta, name = entry.split(b"\t", 1)
                     tracked[os.fsdecode(name)] = meta.split()[0]
-            by_task = {owner.queue_task: owner.root.rstrip("/") for owner in affected_owners.OWNERS}
+            by_task = {project.queue_task: project for project in projects}
             expected = ci_owner_toolroots.project(
                 tasks, by_task,
                 lambda name: ci_owner_toolroots.read_at_checkout(root, head, tracked, name),
@@ -296,7 +362,7 @@ class ShardQueueTests(unittest.TestCase):
             original = b'[tools]\npython = "current"\n'
             manifest.write_bytes(original)
             read = lambda: ci_owner_toolroots.read_at_checkout(
-                repo, "frozen", {"a/mise.toml": b"100644"}, "a",
+                repo, "frozen", {"a/mise.toml": b"100644"}, "a/mise.toml",
                 source_reader=lambda _: original,
             )
             self.assertEqual(read(), {"tools": {"python": "current"}})
@@ -319,35 +385,46 @@ class ShardQueueTests(unittest.TestCase):
                 load_git_blobs(lambda *args, **kwargs: invalid, [oid], {})
 
     def test_toolroot_projection_contract(self) -> None:
-        by_task = {"a:verify": "a", "b:verify": "b", "gateway:verify": "gateway"}
+        owner = affected_owners.Owner
+        by_task = {project.queue_task: project for project in (
+            owner("a", "a/", "a:verify", "a:verify"),
+            owner("b", "b/", "b:verify", "b:verify"),
+            owner("//services/gateway", "services/gateway/", "edge:verify", "edge:queue"),
+            owner("//services/unrelated", "services/unrelated/", "gateway:verify", "gateway:verify"),
+        )}
         manifests = {
-            "a": {"tasks": {"verify": {"run": ["echo hello", "cd ../../tools/formal"]}}},
-            "b": {"tasks": {"verify": {"run": "echo b"}}},
-            "tools/formal": {"tools": {"lean": "current"}},
-            "platform/security": {"tools": {"opa": "current"}},
+            "a/mise.toml": {"tasks": {"verify": {"run": ["echo hello", "cd ../../tools/formal"]}}},
+            "b/mise.toml": {"tasks": {"verify": {"run": "echo b"}}},
+            "tools/formal/mise.toml": {"tools": {"lean": "current"}},
+            "platform/security/mise.toml": {"tools": {"opa": "current"}},
         }
         read = manifests.get
         for tasks, expected in (
             ([], []),
             (["b:verify"], ["b"]),
             (["a:verify", "b:verify"], ["a", "tools/formal", "b"]),
-            (["gateway:verify"], ["platform/security"]),
-            (["gateway:verify", "a:verify"], ["a", "tools/formal", "platform/security"]),
+            (["gateway:verify"], []),
+            (["edge:queue"], ["platform/security"]),
+            (["edge:queue", "a:verify"], ["a", "tools/formal", "platform/security"]),
         ):
             with self.subTest(tasks=tasks):
                 self.assertEqual(ci_owner_toolroots.project(tasks, by_task, read), expected)
         for tasks in ({}, ["a:verify", "a:verify"], ["unknown"], [True]):
             with self.subTest(tasks=tasks), self.assertRaises(ValueError):
                 ci_owner_toolroots.project(tasks, by_task, read)
-        for root, task in (("tools/formal", "a:verify"), ("platform/security", "gateway:verify")):
+        for root, task in (("tools/formal", "a:verify"), ("platform/security", "edge:queue")):
             missing = dict(manifests)
-            del missing[root]
+            del missing[root + "/mise.toml"]
             with self.subTest(root=root), self.assertRaises(ValueError):
                 ci_owner_toolroots.project([task], by_task, missing.get)
         for opa in ("", None, []):
-            bad = dict(manifests, **{"platform/security": {"tools": {"opa": opa}}})
-            with self.subTest(opa=opa), self.assertRaises(ValueError):
-                ci_owner_toolroots.project(["gateway:verify"], by_task, bad.get)
+            bad = dict(manifests, **{"platform/security/mise.toml": {"tools": {"opa": opa}}})
+            security = "//platform/security:verify"
+            for selected in (["edge:queue"], ["edge:queue", security]):
+                with self.subTest(opa=opa, selected=selected), self.assertRaisesRegex(ValueError, "OPA"):
+                    sec = owner("//platform/security", "platform/security/", security, security,
+                                queue_source="platform/security/mise.toml")
+                    ci_owner_toolroots.project(selected, {**by_task, security: sec}, bad.get)
 
     def test_toolroot_actual_git_source_contract(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -364,11 +441,11 @@ class ShardQueueTests(unittest.TestCase):
             head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
             tracked = {"a/mise.toml": b"100644"}
             read = lambda root: ci_owner_toolroots.read_at_checkout(repo, head, tracked, root)
-            self.assertEqual(read("a"), {"tools": {"python": "current"}})
-            self.assertIsNone(read("missing"))
+            self.assertEqual(read("a/mise.toml"), {"tools": {"python": "current"}})
+            self.assertIsNone(read("missing/mise.toml"))
             with self.assertRaises(ValueError):
                 ci_owner_toolroots.read_at_checkout(
-                    repo, head, {"a/mise.toml": b"120000"}, "a"
+                    repo, head, {"a/mise.toml": b"120000"}, "a/mise.toml"
                 )
             for variant in ("dirty", "missing", "symlink", "untracked"):
                 with self.subTest(variant=variant):
@@ -384,16 +461,16 @@ class ShardQueueTests(unittest.TestCase):
                         manifest.write_bytes(original)
                     with self.assertRaises(ValueError):
                         if variant == "untracked":
-                            ci_owner_toolroots.read_at_checkout(repo, head, {}, "a")
+                            ci_owner_toolroots.read_at_checkout(repo, head, {}, "a/mise.toml")
                         else:
-                            read("a")
+                            read("a/mise.toml")
 
     def test_actual_preinstall_rejects_drift_before_native_install(self) -> None:
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         section = workflow.split("      - name: Preinstall selected Owner tools with native mise\n", 1)[1]
         script = textwrap.dedent(section.split("        run: |\n", 1)[1].split(
-            "\n      - name: Verify affected owners", 1
+            "\n      - name:", 1
         )[0])
         with tempfile.TemporaryDirectory() as td:
             temp = Path(td)
@@ -402,9 +479,21 @@ class ShardQueueTests(unittest.TestCase):
             registry.mkdir(parents=True)
             for name in ("ci_owner_toolroots.py", "ci_mise_source_witness.py", "affected_owners.py", "owners.toml"):
                 shutil.copy2(root / "tools/repo" / name, registry / name)
+            (repo / "mise.toml").write_text(
+                'monorepo_root = true\n[monorepo]\nconfig_roots = ["services/*"]\n'
+            )
             runtime = repo / "services/runtime/mise.toml"
             runtime.parent.mkdir(parents=True)
-            runtime.write_text('[tools]\npython = "current"\n')
+            runtime.write_text('[tools]\npython = "current"\n[tasks.verify]\nrun = "true"\n')
+            dot = repo / "services/dot/.mise.toml"
+            dot.parent.mkdir()
+            dot.write_bytes(runtime.read_bytes())
+            script_only = repo / "services/script/mise-tasks/verify"
+            for script_file in (script_only, repo / "services/with-tools/mise-tasks/verify"):
+                script_file.parent.mkdir(parents=True)
+                script_file.write_text("#!/bin/sh\nexit 91\n")
+                script_file.chmod(0o755)
+            (repo / "services/with-tools/.mise.toml").write_text('[tools]\npython = "current"\n')
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
             subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test",
@@ -418,7 +507,7 @@ class ShardQueueTests(unittest.TestCase):
             trace = temp / "trace"
             env = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"],
                        RUNNER_TEMP=str(temp), TRACE=str(trace),
-                       OWNER_TASKS_JSON=json.dumps(["runtime:verify"]))
+                       OWNER_TASKS_JSON=json.dumps(["//services/runtime:verify"]))
             env.pop("GITHUB_SHA", None)
             def invoke():
                 trace.write_text("")
@@ -428,7 +517,25 @@ class ShardQueueTests(unittest.TestCase):
             result, calls = invoke()
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(calls, ["--cd services/runtime install"])
-            for path in (runtime, registry / "ci_owner_toolroots.py",
+            env["OWNER_TASKS_JSON"] = json.dumps([
+                "//services/dot:verify", "//services/script:verify", "//services/with-tools:verify",
+            ])
+            result, calls = invoke()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls, ["--cd services/dot install", "--cd services/with-tools install"])
+            for shadow in (dot, dot.with_name("mise.toml"), repo / "services/script/.mise.toml"):
+                with self.subTest(shadow=shadow):
+                    original = shadow.read_bytes() if shadow.exists() else None
+                    shadow.write_text("# unqualified configuration")
+                    result, calls = invoke()
+                    self.assertEqual(result.returncode, 43, result.stderr)
+                    self.assertEqual(calls, [])
+                    if original is None:
+                        shadow.unlink()
+                    else:
+                        shadow.write_bytes(original)
+            env["OWNER_TASKS_JSON"] = json.dumps(["//services/runtime:verify"])
+            for path in (runtime, repo / "mise.toml", registry / "ci_owner_toolroots.py",
                          registry / "ci_mise_source_witness.py", registry / "affected_owners.py", registry / "owners.toml"):
                 with self.subTest(path=path.name):
                     original = path.read_bytes()
@@ -445,7 +552,7 @@ class ShardQueueTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
     def test_workflow_task_file_projects_to_one_lossless_matrix_record(self) -> None:
-        owners = [owner.queue_task for owner in affected_owners.OWNERS]
+        owners = [owner.queue_task for owner in affected_owners.verification_projects()]
         with tempfile.TemporaryDirectory() as folder:
             selected = Path(folder) / "queue-tasks.txt"
 
@@ -487,9 +594,8 @@ class ShardQueueTests(unittest.TestCase):
                     self.assertFalse(actual.stdout.strip())
 
     def test_cost_hints_change_placement_not_admission(self) -> None:
-        tasks = [owner.queue_task for owner in affected_owners.OWNERS]
-        weights = {task: ci_owner_shards.HISTORICAL_SECONDS.get(
-            task, ci_owner_shards.DEFAULT_SECONDS) for task in tasks}
+        tasks = [owner.queue_task for owner in affected_owners.verification_projects()]
+        weights = ci_owner_shards.placement_seconds(tasks)
         for count in range(1, ci_owner_shards.MAX_SHARDS + 1):
             with self.subTest(count=count):
                 canonical = ci_owner_shards.shard_queue(tasks, count)
@@ -507,27 +613,151 @@ class ShardQueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci_owner_shards.shard_queue(tasks, ci_owner_shards.MAX_SHARDS + 1)
 
+    def test_only_unique_pure_delegates_inherit_measured_seconds(self) -> None:
+        from unittest.mock import patch
+        task = "//packages/probe:verify"
+        pure = {"depends": [task]}
+        for declared, expected in (
+            ({"game:verify": pure}, 238),
+            ({"game:verify": pure, "runtime:verify": pure}, ci_owner_shards.DEFAULT_SECONDS),
+            ({"game:verify": {**pure, "run": "extra"}}, ci_owner_shards.DEFAULT_SECONDS),
+            ({"game:verify": {"depends": [task, "more"]}}, ci_owner_shards.DEFAULT_SECONDS),
+            ({}, ci_owner_shards.DEFAULT_SECONDS),
+        ):
+            with self.subTest(declared=declared), patch.object(
+                ci_owner_shards.tomllib, "load", return_value={"tasks": declared}
+            ):
+                self.assertEqual(ci_owner_shards.placement_seconds([task]), {task: expected})
+
+    def test_archive_aliases_require_unique_live_delegates_and_keep_original_labels(self) -> None:
+        from unittest.mock import patch
+        from ci_owner_cost_frontier import cost_frontier
+
+        current = {p.queue_task for p in affected_owners.verification_projects()}
+        migrated = {alias: target for alias, target in ci_owner_shards.root_delegates().items()
+                    if target in current and alias not in current}
+        self.assertTrue({"game:verify", "media:verify", "web:verify", "security:verify",
+                         "runtime:verify", "finance:verify", "data:verify",
+                         "composition:verify", "skills:verify", "authority-catalog:verify",
+                         "experimental-episodes:verify", "host:queue", "harness:queue",
+                         "artifact:queue", "network:ci", "workstation:ci"} <= migrated.keys())
+        for alias, target in migrated.items():
+            with self.subTest(alias=alias):
+                seconds = ci_owner_shards.HISTORICAL_SECONDS.get(alias, ci_owner_shards.DEFAULT_SECONDS)
+                self.assertEqual(ci_owner_shards.placement_seconds([target]), {target: seconds})
+                with self.assertRaises(ValueError):
+                    ci_owner_shards.shard_queue([alias])
+                with self.assertRaises(ValueError):
+                    ci_owner_shards.shard_queue([target, alias])
+                self.assertEqual(ci_owner_shards.shard_queue([target])["include"][0]["tasks"], [target])
+                with self.assertRaises(ValueError):
+                    cost_frontier([alias, target], {alias: 1, target: 1}, 0)
+                archived = cost_frontier([alias], {alias: 32}, 7)
+                self.assertEqual(archived["taskMilliseconds"], {alias: 32})
+                self.assertEqual(archived["candidates"][0]["matrix"]["include"][0]["tasks"], [alias])
+
+        pure = {"depends": ["//apps/web:verify"]}
+        for declared in (
+            {}, {"web:verify": {**pure, "run": "extra"}},
+            {"web:verify": {"depends": ["//apps/web:verify", "other"]}},
+            {"web:verify": {"depends": ["//apps/missing:verify"]}},
+            {"web:verify": {"depends": ["//services/host:verify"]}},
+            {"web:verify": pure, "other:verify": pure},
+        ):
+            with self.subTest(declared=declared), patch.object(
+                ci_owner_shards.tomllib, "load", return_value={"tasks": declared}
+            ), self.assertRaises(ValueError):
+                cost_frontier(["web:verify"], {"web:verify": 1}, 0)
+
+    def test_root_mise_alias_is_a_historical_label_only(self) -> None:
+        from unittest.mock import patch
+        from ci_owner_cost_frontier import cost_frontier
+        from ci_owner_task_observation import observe_task_cohort
+
+        legacy, current = "chaoxing:verify", "chaoxing-autosign:verify"
+        self.assertEqual(ci_owner_shards.shard_queue([current])["include"][0]["tasks"], [current])
+        for rejected in ([legacy], [legacy, current], [current, legacy]):
+            with self.subTest(tasks=rejected), self.assertRaises(ValueError):
+                ci_owner_shards.shard_queue(rejected)
+        for label in (legacy, current):
+            run, job, plan, log = task_group_fixture()
+            plan["tasks"][0] = label
+            scenario = observe_task_cohort(
+                run, [job], {"include": [plan]}, {job["id"]: log.replace(b"data:verify", label.encode())},
+            )["scenario"]
+            result = cost_frontier(scenario["tasks"], scenario["taskMilliseconds"], scenario["fixedMilliseconds"])
+            self.assertEqual(result["taskMilliseconds"], {label: 1250, "web:verify": 2750})
+            self.assertEqual(result["candidates"][0]["matrix"]["include"][0]["tasks"], ["web:verify", label])
+        with self.assertRaisesRegex(ValueError, "duplicate measured"):
+            cost_frontier([legacy, current], {legacy: 1, current: 2}, 0)
+        for declared in (
+            {current: {}},
+            {current: {"alias": {legacy: "not a Mise alias"}}},
+            {current: {"alias": [legacy, 1]}},
+            {current: {"alias": legacy}, "gateway:verify": {"alias": [legacy]}},
+            {current: {"alias": legacy}, legacy: {"run": "true"}},
+            {"unknown:verify": {"alias": legacy}},
+        ):
+            with self.subTest(declared=declared), patch.object(
+                ci_owner_shards.tomllib, "load", return_value={"tasks": declared}
+            ), self.assertRaises(ValueError):
+                cost_frontier([legacy], {legacy: 1}, 0)
+
+    def test_game_delegation_inherits_only_placement_cost(self) -> None:
+        from ci_owner_cost_frontier import cost_frontier
+        from ci_owner_task_observation import observe_task_cohort
+        legacy, native = "game:verify", "//domains/game:verify"
+        self.assertEqual(ci_owner_shards.HISTORICAL_SECONDS[legacy], 238)
+        self.assertNotIn(native, ci_owner_shards.HISTORICAL_SECONDS)
+        selected = ["//services/runtime:verify", native, "//domains/finance:verify",
+                    "//packages/composition:verify", "//platform/workstation:ci",
+                    "//services/harness:queue", "//services/host:queue", "//platform/network:ci"]
+        expected = dict(zip(selected, [285, 238, 89, 29, 12, 79, 54, 21], strict=True))
+        self.assertEqual(ci_owner_shards.placement_seconds(selected), expected)
+        for cap in range(1, ci_owner_shards.MAX_SHARDS + 1):
+            self.assertEqual(ci_owner_shards.shard_queue(selected, cap),
+                             ci_owner_shards.shard_queue(selected, cap, task_weights=expected))
+        for rejected in ([legacy], [legacy, native]):
+            with self.subTest(rejected=rejected), self.assertRaises(ValueError):
+                ci_owner_shards.shard_queue(rejected, task_weights=dict.fromkeys(rejected, 1))
+        for task in (legacy, native):
+            with self.subTest(task=task):
+                run, job, plan, log = task_group_fixture()
+                plan["tasks"][0] = task
+                observed = observe_task_cohort(
+                    run, [job], {"include": [plan]}, {job["id"]: log.replace(b"data:verify", task.encode())},
+                )["scenario"]
+                self.assertEqual(observed["taskMilliseconds"], {task: 1250, "web:verify": 2750})
+                report = cost_frontier(observed["tasks"], observed["taskMilliseconds"],
+                                       observed["fixedMilliseconds"])
+                self.assertEqual(report["taskMilliseconds"], observed["taskMilliseconds"])
+                self.assertEqual(report["candidates"][0]["matrix"]["include"][0]["tasks"],
+                                 ["web:verify", task])
+        for rejected in ([legacy, native], ["missing:verify"], [legacy, legacy]):
+            with self.subTest(rejected=rejected), self.assertRaises(ValueError):
+                cost_frontier(rejected, dict.fromkeys(rejected, 1), 0)
+
     def test_explicit_cost_scenario_changes_placement_not_obligations(self) -> None:
-        tasks = ["runtime:verify", "game:verify", "capital:verify"]
+        tasks = ["//services/runtime:verify", "//domains/game:verify", "//domains/finance:verify"]
         weights = dict(zip(tasks, (100, 900, 300)))
         result = ci_owner_shards.shard_queue(tasks, 2, task_weights=weights)
         self.assertEqual(result["include"], [
-            {"shard": 0, "tasks": ["game:verify"]},
-            {"shard": 1, "tasks": ["capital:verify", "runtime:verify"]},
+            {"shard": 0, "tasks": ["//domains/game:verify"]},
+            {"shard": 1, "tasks": ["//domains/finance:verify", "//services/runtime:verify"]},
         ])
         self.assertEqual(result, ci_owner_shards.shard_queue(
             list(reversed(tasks)) + ["formal:verify"], 2, task_weights=weights))
         for bad in ({}, {**weights, "formal:verify": 1},
-                    {**weights, "runtime:verify": True},
-                    {**weights, "runtime:verify": -1},
-                    {**weights, "runtime:verify": 0},
-                    {**weights, "runtime:verify": 1.0}):
+                    {**weights, "//services/runtime:verify": True},
+                    {**weights, "//services/runtime:verify": -1},
+                    {**weights, "//services/runtime:verify": 0},
+                    {**weights, "//services/runtime:verify": 1.0}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 ci_owner_shards.shard_queue(tasks, 2, task_weights=bad)
 
     def test_cost_frontier_known_dominance_and_empty_sentinel(self) -> None:
         from ci_owner_cost_frontier import cost_frontier
-        weights = {"runtime:verify": 285, "capital:verify": 89,
+        weights = {"runtime:verify": 285, "finance:verify": 89,
                    "harness:queue": 79, "host:queue": 54}
         report = cost_frontier(list(weights), weights, 93)
         self.assertEqual(report["frontierCaps"], [1, 2])
@@ -543,7 +773,7 @@ class ShardQueueTests(unittest.TestCase):
     def test_cost_frontier_independent_finite_oracle(self) -> None:
         from itertools import combinations_with_replacement, product
         from ci_owner_cost_frontier import cost_frontier
-        tasks = ["runtime:verify", "game:verify", "capital:verify", "host:queue"]
+        tasks = ["runtime:verify", "game:verify", "finance:verify", "host:queue"]
         # The independent optimum depends only on the cost multiset and lane
         # count: relabeling tasks bijects assignments, and fixed overhead adds
         # the same constant to every assignment. Keep every actual producer
@@ -584,6 +814,38 @@ class ShardQueueTests(unittest.TestCase):
                 expected = [m for a,b,m in points if not any(
                     x<=a and y<=b and (x<a or y<b) for x,y,_ in points)]
                 self.assertEqual(report["frontierCaps"], expected)
+
+    def test_production_queue_requires_an_actual_task_list(self) -> None:
+        for invalid in ("", {}, {"//domains/game:verify": 1}, None, True, [None]):
+            with self.subTest(tasks=invalid), self.assertRaises(ValueError):
+                ci_owner_shards.shard_queue(invalid)
+        self.assertEqual(ci_owner_shards.shard_queue([]), {"include": [{"shard": 0, "tasks": []}]})
+
+    def test_cost_cli_rejects_duplicate_fields_before_label_selection(self) -> None:
+        cli = Path(__file__).with_name("ci_owner_cost_frontier.py")
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "scenario.json"
+
+            def invoke(text):
+                source.write_text(text, encoding="utf-8")
+                return subprocess.run([sys.executable, str(cli), str(source)],
+                                      text=True, capture_output=True, timeout=10)
+
+            valid = ('{"tasks":["game:verify"],"taskMilliseconds":{"game:verify":238},'
+                     '"fixedMilliseconds":0}')
+            result = invoke(valid)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["taskMilliseconds"], {"game:verify": 238})
+            for invalid in (
+                '{"tasks":["//domains/game:verify","game:verify"],' + valid[1:],
+                valid.replace('"game:verify":238', '"game:verify":99,"game:verify":238'),
+                valid.replace('"fixedMilliseconds":0', '"fixedMilliseconds":1,"fixedMilliseconds":0'),
+            ):
+                with self.subTest(scenario=invalid):
+                    rejected = invoke(invalid)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertIn("duplicate", rejected.stderr)
+                    self.assertFalse(rejected.stdout)
 
     def test_cost_scenario_rejects_invalid_fixed_overhead(self) -> None:
         from ci_owner_cost_frontier import cost_frontier

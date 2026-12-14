@@ -84,12 +84,17 @@ class ReceiptFence:
         (self.state_root / "locks").mkdir(parents=True, exist_ok=True)
 
     def _receipt_view(
-        self, opdir: Path, receipt: dict[str, Any], *, replayed: bool
+        self,
+        opdir: Path,
+        receipt: dict[str, Any],
+        observed: dict[str, dict[str, Any]],
+        *,
+        replayed: bool,
     ) -> dict[str, Any]:
-        roles = {
-            role: operation_file_fact(_committed_output_path(opdir, rel, "receipt role"))
-            for role, rel in receipt["roles"].items()
-        }
+        # Project the exact byte observations already made under the operation
+        # lock. A second unvalidated read is not a stronger evidence claim.
+        # Each independent invocation still observes every committed output.
+        roles = {role: dict(observed[rel]) for role, rel in receipt["roles"].items()}
         return {
             "schemaVersion": 1,
             "kind": "ordivon.artifact-operation-result",
@@ -109,7 +114,7 @@ class ReceiptFence:
         operation_kind: str,
         operation_id: str,
         inputs: dict[str, Any],
-    ) -> None:
+    ) -> dict[str, dict[str, Any]]:
         if (
             not isinstance(receipt, dict)
             or type(receipt.get("schemaVersion")) is not int
@@ -133,6 +138,7 @@ class ReceiptFence:
             raise RuntimeError("committed receipt role/output binding mismatch")
         for role, relative in roles.items():
             _committed_output_path(opdir, relative, f"receipt role {role}")
+        observed: dict[str, dict[str, Any]] = {}
         for relative, expected in outputs.items():
             if not isinstance(expected, dict):
                 raise RuntimeError("committed receipt output is not a file fact")
@@ -143,6 +149,8 @@ class ReceiptFence:
                 or actual["size"] != expected.get("size")
             ):
                 raise RuntimeError(f"committed operation output drift: {relative}")
+            observed[relative] = actual
+        return observed
 
     def run(
         self,
@@ -165,8 +173,10 @@ class ReceiptFence:
                     receipt = load_json(receipt_path)
                 except (ValueError, UnicodeError, OSError) as error:
                     raise RuntimeError("committed operation receipt unreadable") from error
-                self._verify_receipt(final, receipt, operation_kind, operation_id, inputs)
-                return self._receipt_view(final, receipt, replayed=True)
+                observed = self._verify_receipt(
+                    final, receipt, operation_kind, operation_id, inputs
+                )
+                return self._receipt_view(final, receipt, observed, replayed=True)
 
             if final.exists():
                 shutil.rmtree(final)
@@ -174,6 +184,7 @@ class ReceiptFence:
             try:
                 roles, metadata = producer(final)
                 outputs: dict[str, Any] = {}
+                observed: dict[str, dict[str, Any]] = {}
                 normalized_roles: dict[str, str] = {}
                 for role, relative in roles.items():
                     if not isinstance(role, str) or not role:
@@ -181,12 +192,14 @@ class ReceiptFence:
                     output_path = _committed_output_path(
                         final, relative, f"operation output role {role}"
                     )
-                    relative_path = Path(relative)
-                    fact = operation_file_fact(output_path)
-                    normalized_roles[role] = relative_path.as_posix()
-                    outputs[relative_path.as_posix()] = {
-                        key: fact[key] for key in ("sha256", "size", "name")
-                    }
+                    relative_key = Path(relative).as_posix()
+                    normalized_roles[role] = relative_key
+                    if relative_key not in observed:
+                        fact = operation_file_fact(output_path)
+                        observed[relative_key] = fact
+                        outputs[relative_key] = {
+                            key: fact[key] for key in ("sha256", "size", "name")
+                        }
                 if not outputs:
                     raise RuntimeError("operation producer returned no outputs")
                 receipt = {
@@ -207,7 +220,7 @@ class ReceiptFence:
                     handle.flush()
                     os.fsync(handle.fileno())
                 os.replace(temporary, receipt_path)
-                return self._receipt_view(final, receipt, replayed=False)
+                return self._receipt_view(final, receipt, observed, replayed=False)
             except Exception:
                 shutil.rmtree(final, ignore_errors=True)
                 raise

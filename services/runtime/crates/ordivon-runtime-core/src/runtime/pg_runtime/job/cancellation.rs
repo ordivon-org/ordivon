@@ -35,18 +35,17 @@ impl PgRuntime {
             )
             .with_operation_id(&request.job_id));
         }
-        let cancel_outcome = db
-            .request_cancel_intent(&PgCancelIntent {
-                job_id: request.job_id.clone(),
-                observed_at_ms: now()?,
-                expected_source_sha256: self.config.source_sha256.clone(),
-            })
-            .map_err(pg)?;
+        db.request_cancel_intent(&PgCancelIntent {
+            job_id: request.job_id.clone(),
+            observed_at_ms: now()?,
+            expected_source_sha256: self.config.source_sha256.clone(),
+        })
+        .map_err(pg)?;
         // Post-commit control cannot become NOT_COMMITTED just because the
         // original Plan is damaged or readback/OS observation is unresolved.
         preserve_committed_job_identity(
             &request.job_id,
-            self.cancel_committed(principal, request, &mut db, cancel_outcome),
+            self.cancel_committed(principal, request, &mut db),
         )
     }
 
@@ -55,40 +54,33 @@ impl PgRuntime {
         principal: &str,
         request: &JobCancelRequest,
         db: &mut PgAdmissionStore,
-        cancel_outcome: PgCancelOutcome,
     ) -> RuntimeResult<JobObservation> {
-        if matches!(cancel_outcome, PgCancelOutcome::Existing(_)) {
-            // A terminal Job deliberately clears current_attempt_id; the
-            // existing PG cancel transaction performs no write in this case.
-            // Return the qualified historical Attempt projection instead of
-            // attempting native stop against a nonexistent current Attempt.
-            // Do not short-circuit an orphaned Job with held native capacity.
-            if let PgJobReadback::Observed(snapshot) = db
-                .observe_job_readonly(&request.job_id, &self.config.source_sha256)
-                .map_err(pg)?
-            {
-                if snapshot
-                    .resolution
-                    .as_deref()
-                    .is_some_and(|state| state != "orphaned")
-                {
-                    return self.project(
-                        db,
-                        &JobObserveRequest {
-                            schema_version: 1,
-                            job_id: request.job_id.clone(),
-                            wait_ms: 0,
-                            wait_until: JobObserveWaitUntil::Terminal,
-                            stdout_tail_bytes: 4096,
-                            stderr_tail_bytes: 4096,
-                            stdout_offset: None,
-                            stderr_offset: None,
-                        },
-                    );
-                }
-            }
-        }
-        let a = self.cancel_attempt_identity(db, &request.job_id)?;
+        let observation = JobObserveRequest {
+            schema_version: 1,
+            job_id: request.job_id.clone(),
+            wait_ms: 0,
+            wait_until: JobObserveWaitUntil::Terminal,
+            stdout_tail_bytes: 4096,
+            stderr_tail_bytes: 4096,
+            stdout_offset: None,
+            stderr_offset: None,
+        };
+        // A terminal writer may clear current_attempt_id before or after
+        // cancellation commits. No historical Attempt can authorize a stop.
+        // The same read-only projection distinguishes held from released.
+        let Some(a) = self.cancel_attempt_identity(db, &request.job_id)? else {
+            let value = self.project(db, &observation)?;
+            return if value.execution_terminal {
+                Ok(value)
+            } else {
+                Err(RuntimeError::new(
+                    RuntimeErrorCode::ReconciliationRequired,
+                    "cancel committed without a stable current Attempt",
+                    Some("currentAttemptId"),
+                    false,
+                ))
+            };
+        };
         if !a.state.is_terminal() {
             prepare_private_pg_attempt_bundle(Path::new(&a.bundle_path))?;
             #[cfg(not(windows))]
@@ -112,19 +104,7 @@ impl PgRuntime {
             self.publish_native_windows_stop(&a)?;
             if a.state == AttemptState::Accepted {
                 self.reconcile(db, &request.job_id)?;
-                return self.project(
-                    db,
-                    &JobObserveRequest {
-                        schema_version: 1,
-                        job_id: request.job_id.clone(),
-                        wait_ms: 0,
-                        wait_until: JobObserveWaitUntil::Terminal,
-                        stdout_tail_bytes: 4096,
-                        stderr_tail_bytes: 4096,
-                        stdout_offset: None,
-                        stderr_offset: None,
-                    },
-                );
+                return self.project(db, &observation);
             }
             #[cfg(not(windows))]
             {
@@ -152,18 +132,6 @@ impl PgRuntime {
                 }
             }
         }
-        self.observe(
-            principal,
-            &JobObserveRequest {
-                schema_version: 1,
-                job_id: request.job_id.clone(),
-                wait_ms: 0,
-                wait_until: JobObserveWaitUntil::Terminal,
-                stdout_tail_bytes: 4096,
-                stderr_tail_bytes: 4096,
-                stdout_offset: None,
-                stderr_offset: None,
-            },
-        )
+        self.observe(principal, &observation)
     }
 }

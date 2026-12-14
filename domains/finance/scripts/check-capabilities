@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mise_bin="${ORDIVON_CAPITAL_MISE:-$(command -v mise || true)}"
+market_python="${ORDIVON_CAPITAL_PYTHON:-$root/.venv/bin/python}"
+# Exact absolute carrier opt-in for pre-rollout qualification. Project default
+# keeps using its installed Python until every real consumer qualifies.
+if [[ "$market_python" != /* || ! -x "$market_python" ]]; then
+  echo "Capital capability interpreter must be an executable absolute path" >&2
+  exit 2
+fi
+
+cd "$root"
+if [[ -z "$mise_bin" || ! -x "$mise_bin" ]]; then
+  echo "mise unavailable; Ordivon Capital toolchain authority requires mise" >&2
+  exit 2
+fi
+"$mise_bin" exec -- uv sync --locked --group research --group test >/dev/null
+
+exec "$market_python" "$root/scripts/check_capabilities.py"

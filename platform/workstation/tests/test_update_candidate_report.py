@@ -5,11 +5,19 @@ import json
 from itertools import product
 from pathlib import Path
 
+import pytest
+
 MODULE_PATH = Path(__file__).resolve().parents[1] / "tools/update_candidate_report.py"
 spec = importlib.util.spec_from_file_location("update_candidate_report", MODULE_PATH)
 assert spec is not None and spec.loader is not None
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+
+
+@pytest.fixture(autouse=True)
+def isolate_offline_overrides(monkeypatch):
+    monkeypatch.delenv("MISE_OFFLINE", raising=False)
+    monkeypatch.delenv("UV_OFFLINE", raising=False)
 
 
 def test_native_read_only_command_set_and_explicit_unknowns():
@@ -318,10 +326,61 @@ def test_collect_includes_two_standalone_checks_without_changing_effects():
     assert report["effects"] == {"packagesUpgraded": 0, "containersRestarted": 0, "deploymentChanged": False}
 
 
-def test_operator_forced_offline_cannot_certify_latest_from_an_old_cache(monkeypatch):
+def test_operator_forced_uv_offline_cannot_certify_latest_from_an_old_cache(monkeypatch):
     monkeypatch.setenv("UV_OFFLINE", "1")
-    monkeypatch.setenv("MISE_OFFLINE", "true")
     def no_lookup(*args, **kwargs):
         raise AssertionError("a disabled remote registry is not a latest-version witness")
-    for check in (module.check_global_cargo_hack, module.check_uv_browser_use):
-        assert check("/tmp", no_lookup)["reason"] == "offline_lookup_disabled"
+    assert module.check_uv_browser_use("/tmp", no_lookup)["reason"] == "offline_lookup_disabled"
+
+
+def test_explicit_mise_offline_gate_is_shared_and_never_certifies_cache(tmp_path, monkeypatch):
+    scopes = [".", "data", "web"]
+    for scope in scopes[1:]:
+        (tmp_path / scope).mkdir()
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    for value, setting, reason in [
+        (" Yes ", {"returncode": 0, "stdout": "true\n"}, "offline_lookup_disabled"),
+        ("1", {"returncode": 0, "stdout": "true\n"}, "offline_lookup_disabled"),
+        ("invalid", {"returncode": 1, "stdout": ""}, "mise_offline_setting_unavailable"),
+        ("0", {"returncode": 0, "stdout": "?"}, "mise_offline_setting_unavailable"),
+        ("true", {"state": "unknown", "reason": "probe_timeout", "items": []}, "probe_timeout"),
+    ]:
+        monkeypatch.setenv("MISE_OFFLINE", value)
+        calls = []
+
+        def native(command, *, cwd, timeout):
+            if command[0] != "mise":
+                return {"state": "missing", "items": []}
+            calls.append(command)
+            assert command == ["mise", "settings", "get", "offline"]
+            return setting
+
+        checks = module.collect(str(tmp_path), probe=native, mise_scopes=scopes)["checks"]
+        assert len(calls) == 1
+        assert checks["globalCargoHack"]["reason"] == reason
+        report = checks["mise"]
+        assert report["state"] == "unknown" and report["items"] == []
+        assert report["scopesChecked"] == 0
+        assert report["scopesTotal"] == report["scopesUncovered"] == len(scopes)
+        assert report["scopes"] == [
+            {"scope": s, "state": "unknown", "items": [], "reason": reason} for s in scopes
+        ]
+
+
+def test_mise_default_empty_and_false_keep_native_scope_lookup(tmp_path, monkeypatch):
+    for value in (None, "", "0", " No "):
+        if value is None:
+            monkeypatch.delenv("MISE_OFFLINE", raising=False)
+        else:
+            monkeypatch.setenv("MISE_OFFLINE", value)
+        calls = []
+
+        def native(command, *, cwd, timeout):
+            calls.append(command)
+            return {"returncode": 0, "stdout": "false\n" if command[1] == "settings" else "{}"}
+
+        result = module.check_mise_scopes(str(tmp_path), ["."], native)
+        preflight = [["mise", "settings", "get", "offline"]] if value else []
+        assert calls == preflight + [["mise", "outdated", "--bump", "--json", "--local"]]
+        assert result["scopesChecked"] == 1 and result["scopesUncovered"] == 0
+        assert result["state"] == "current"

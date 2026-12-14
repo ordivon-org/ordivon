@@ -341,3 +341,44 @@ def test_windows_release_archive_failure_leaves_retryable_destination(tmp_path):
         publish(destination, "a" * 40, files, commitments, manifest)
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == checksum
     assert not list(tmp_path.glob(".winpg-stage-*"))
+
+
+def test_tagged_package_binds_owner_and_archive_as_distinct_attestation_subjects(tmp_path):
+    import hashlib
+    import json
+    from zipfile import ZipFile
+
+    import pytest
+
+    publish = runpy.run_path(str(ROOT / "scripts" / "prepare_windows_pg_release.py"))[
+        "publish_release_archive"
+    ]
+    repo, owner, tree = "1" * 40, "2" * 40, "3" * 40
+    raw = json.dumps({"source": {"commit": repo, "runtimeTree": tree}}, indent=2).encode() + b"\n"
+    files = {"runtime.exe": tmp_path / "input"}
+    files["runtime.exe"].write_bytes(b"fixture")
+    records = [{"path": "runtime.exe", "sha256": hashlib.sha256(b"fixture").hexdigest(), "size": 7}]
+    destination = tmp_path / "release"
+    for selection in ((owner, "4" * 40), (owner, None), (None, tree), ("invalid", tree)):
+        with pytest.raises(ValueError):
+            publish(destination, repo, files, records, raw, owner_commit=selection[0], owner_tree=selection[1])
+        assert not destination.exists()
+    archive, checksum = publish(
+        destination, repo, files, records, raw, owner_commit=owner, owner_tree=tree
+    )
+    with ZipFile(archive) as package:
+        assert package.namelist() == ["runtime.exe", "manifest.json"]
+        assert package.read("manifest.json") == raw
+    sidecar = destination / "candidate-manifest.json"
+    assert json.loads(sidecar.read_bytes()) == {
+        "schemaVersion": 1,
+        "kind": "ordivon.windows-pg-deployment-manifest",
+        "commit": owner,
+        "repositoryCommit": repo,
+        "runtimeTree": tree,
+        "windowsArchiveSha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        "windowsBuilderManifestSha256": hashlib.sha256(raw).hexdigest(),
+    }
+    assert (destination / "subjects.sha256").read_bytes() == (
+        f"{checksum}  {archive.name}\n{hashlib.sha256(sidecar.read_bytes()).hexdigest()}  {sidecar.name}\n"
+    ).encode()

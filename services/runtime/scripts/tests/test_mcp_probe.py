@@ -46,6 +46,60 @@ class _Response:
 
 
 class RuntimeProbeWireContractTests(unittest.TestCase):
+    def test_only_one_exact_reply_can_bind_a_workspace_result(self) -> None:
+        ok = {"structuredContent": {"workspaceId": "ws"}}
+        base = {"jsonrpc": "2.0", "id": 1, "result": ok}
+        rejection = {"code": "WORKSPACE_STATE_MISMATCH", "commitState": "not_committed"}
+
+        def invoke(body, *, sse=False, lifecycle="modern"):
+            response = _Response()
+            if sse:
+                response.headers = _Headers({"Content-Type": "text/event-stream"})
+                body = b'data: {"jsonrpc":"2.0","method":"notifications/progress"}\n\ndata: ' + body + b"\n\n"
+            client = McpClient("http://127.0.0.1:1/mcp", "test", "binding", lifecycle=lifecycle)
+            with mock.patch.object(response, "read", return_value=body), mock.patch(
+                "mcp_probe.urllib.request.urlopen", return_value=response
+            ):
+                return client.call_tool("workspace.get", {"workspaceId": "ws"})
+
+        invalid = [
+            dict(base, id=True), dict(base, id=1.0), dict(base, id="1"),
+            dict(base, id=2), dict(base, jsonrpc="1.0"),
+            dict(base, error=None), dict(base, error={"code": -32600}),
+            dict(base, result={"structuredContent": {"error": rejection}}),
+            dict(base, result={"isError": False, "structuredContent": {"error": rejection}}),
+            *(dict(base, result=dict(ok, isError=flag)) for flag in [None, 0, 1, "false"]),
+        ]
+        for sse in (True, False):
+            for lifecycle in ("modern", "legacy"):
+                for flag in ({}, {"isError": False}):
+                    wire = dict(base, result={**ok, **flag})
+                    self.assertEqual(invoke(json.dumps(wire).encode(), sse=sse, lifecycle=lifecycle),
+                                     ok["structuredContent"])
+            for body in [json.dumps(msg).encode() for msg in invalid] + [
+                b'{"jsonrpc":"2.0","id":2,"id":1,"result":{"structuredContent":{}}}',
+                b'{"jsonrpc":"2.0","id":1,"result":{"isError":true,"isError":false,"structuredContent":{}}}',
+            ]:
+                with self.subTest(sse=sse, body=body):
+                    with self.assertRaises(McpProbeError) as failure:
+                        invoke(body, sse=sse)
+                    self.assertNotIsInstance(failure.exception, McpToolError)
+
+    def test_ambiguous_sse_cannot_supply_a_native_rejection(self) -> None:
+        for partial in (b'{"result":{}}', b'{"error":{"code":-32600}}'):
+            stream = b'data: ' + partial + b'\n\ndata: {"jsonrpc":"2.0","id":1,"result":{}}\n\n'
+            with self.assertRaises(McpProbeError):
+                parse_mcp_response("text/event-stream", stream)
+
+        client = McpClient("http://127.0.0.1:1/mcp", "test", "binding")
+        mixed = {"isError": True, "structuredContent": {
+            "error": {"code": "WORKSPACE_STATE_MISMATCH"}, "removed": True,
+        }}
+        with mock.patch.object(client, "request", return_value=mixed):
+            with self.assertRaises(McpProbeError) as failure:
+                client.call_tool("workspace.close", {"workspaceId": "ws"})
+        self.assertNotIsInstance(failure.exception, McpToolError)
+
     def test_native_tool_error_preserves_structured_rejection(self) -> None:
         client = McpClient("http://127.0.0.1:1/mcp", "test", "typed-error")
         error = {
@@ -62,6 +116,7 @@ class RuntimeProbeWireContractTests(unittest.TestCase):
                 client.call_tool("workspace.close", {"workspaceId": "ws-clean"})
         self.assertEqual(result.exception.tool_name, "workspace.close")
         self.assertEqual(result.exception.error, error)
+        self.assertTrue(result.exception.error_envelope_complete)
         self.assertIsInstance(result.exception, McpProbeError)
 
     def test_sse_progress_multiline_payload_and_unicode_are_one_response(self) -> None:
@@ -314,6 +369,7 @@ class RuntimeProbeTransportTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(McpProbeError, "bounded response size"):
                 McpClient(url, "test-only", client_name="error-bound").request("tools/list")
+        self.assertTrue(error.closed)
 
     def test_sse_success_still_decodes_below_response_limit(self) -> None:
         class SseResponse:

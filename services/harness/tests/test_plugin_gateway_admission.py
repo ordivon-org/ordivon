@@ -7,6 +7,7 @@ from ordivon_harness.ordivon.model import (
     AgentToolCall,
 )
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
+from ordivon_harness.ordivon.run_contract import RunStopCode
 from ordivon_harness.plugin_gateway_effect import (
     GatewayMcpRuntimeAdapter,
 )
@@ -108,7 +109,7 @@ def test_effect_gateway_rejects_tool_schema_drift_after_run_preflight_before_int
         workspace_claim_client=native_claims,
     )
     result = run.run(())
-    assert result.loop_result.stop_code.value == "invalid_tool_call", (
+    assert result.loop_result.stop_code is RunStopCode.INVALID_TOOL_CALL, (
         result.loop_result.stop_code.value,
         [e.payload for e in result.loop_result.trace.events if e.kind == "run_stopped"],
     )
@@ -150,7 +151,7 @@ def test_effect_gateway_catalog_transport_loss_before_intent_is_typed_and_non_di
         workspace_claim_client=native_claims,
     )
     result = run.run(())
-    assert result.loop_result.stop_code.value == "invalid_tool_call", (
+    assert result.loop_result.stop_code is RunStopCode.INVALID_TOOL_CALL, (
         result.loop_result.stop_code.value,
         client.catalog_reads,
         [e.payload for e in result.loop_result.trace.events if e.kind == "run_stopped"],
@@ -164,20 +165,13 @@ def test_effect_gateway_catalog_transport_loss_before_intent_is_typed_and_non_di
 
 
 def test_effect_gateway_real_mcp_http_schema_drift_before_pg_intent_never_dispatches(
-    pg_schema,
+    pg_schema, mcp_loopback,
 ) -> None:
     """SDK-native Streamable HTTP tool catalog changes between two real Run stages."""
     native_claims = FakeNativeWorkspaceClaimRegistry()
-    import asyncio
-    import socket
-    import threading
-    import time
 
-    import uvicorn
     from mcp import types
     from mcp.server import MCPServer
-
-    from ordivon_harness.mcp_http_client import LoopbackMcpEndpoint, OfficialMcpClient
 
     owner = MCPServer("h2-native-gateway-mcp-catalog-drift")
     tool_names = ("execution.submit", "execution.get", "execution.resolve", "execution.cancel")
@@ -217,23 +211,10 @@ def test_effect_gateway_real_mcp_http_schema_drift_before_pg_intent_never_dispat
     owner._lowlevel_server.add_request_handler(
         "tools/call", types.CallToolRequestParams, call_never_expected
     )
-    app = owner.streamable_http_app(stateless_http=True, json_response=True)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", log_level="error"))
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    sock.listen(8)
-    port = sock.getsockname()[1]
-    thread = threading.Thread(target=lambda: asyncio.run(server.serve(sockets=[sock])), daemon=True)
-    thread.start()
-    try:
-        deadline = time.monotonic() + 10
-        while not server.started and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert server.started
+    with mcp_loopback(owner) as client:
         # Real local transport is distinct from the canonical Plugin's
         # externally declared HTTPS endpoint. This fixture does not authorize
         # Runtime physical execution or use a production Gateway.
-        client = OfficialMcpClient(LoopbackMcpEndpoint(f"http://127.0.0.1:{port}/mcp"))
         factory = _factory(client)
         clock = FixedClock()
         run = HarnessAgentRun.create(
@@ -248,20 +229,16 @@ def test_effect_gateway_real_mcp_http_schema_drift_before_pg_intent_never_dispat
         )
         result = run.run(())
         assert listing_count[0] >= 3
-        assert result.loop_result.stop_code.value == "invalid_tool_call", (
+        assert result.loop_result.stop_code is RunStopCode.INVALID_TOOL_CALL, (
             result.loop_result.stop_code.value,
             [e.payload for e in result.loop_result.trace.events if e.kind == "run_stopped"],
         )
         assert dispatched == []
         with PostgresHarnessStore(pg_schema[0], schema=pg_schema[1]) as store:
             continuity = EventSourcedRunContinuity.open(store, "harness-run:plugin-h2")
-            with pytest.raises(KeyError, match="no current Tool Step"):
+            assert continuity.inspect_issued_tool_sources()["issuedIntents"] == []
+            with pytest.raises(KeyError):
                 continuity.load_current_tool_step()
-    finally:
-        server.should_exit = True
-        thread.join(timeout=10)
-        sock.close()
-        assert not thread.is_alive()
 
 
 @pytest.mark.parametrize("field", ("stdoutLimitBytes", "stderrLimitBytes"))

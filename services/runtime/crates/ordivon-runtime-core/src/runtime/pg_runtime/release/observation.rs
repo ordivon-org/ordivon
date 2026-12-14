@@ -171,7 +171,16 @@ impl PgRuntime {
             attempt_state: observation.attempt_state,
             execution_terminal: observation.execution_terminal,
             execution_disposition: observation.execution_disposition,
-            delivery_disposition: observation.delivery_disposition,
+            // A ReleaseEffect has an independently verified installer result,
+            // not a Runner execution_result Artifact. The consistency check
+            // above already binds terminal receipt bytes and disposition to
+            // the exact committed PG Attempt. Do not require a fictitious
+            // Runner result or turn a conclusive failed release into success.
+            delivery_disposition: if observation.execution_terminal && receipt.terminal {
+                crate::runtime::types::RuntimeDeliveryDisposition::Committed
+            } else {
+                observation.delivery_disposition
+            },
             recovery_required: observation.recovery_required,
             semantic_completion_evaluated: false,
         })

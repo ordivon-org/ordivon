@@ -1,7 +1,7 @@
 [tools]
 powershell = "7.6.8"
 python = "3.15.1"
-uv = "latest"
+uv = "0.13.15"
 rust = { version = "1.99.1", components = "clippy,rustfmt" }
 
 # Upstream prebuilt Nextest, fetched directly from its official GitHub release.
@@ -14,6 +14,33 @@ version = "0.9.152"
 [tools."http:cargo-nextest".platforms]
 linux-x64 = { url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz", checksum = "sha256:d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a", size = 12393262 }
 windows-x64 = { url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-pc-windows-msvc.zip", checksum = "sha256:cc6bf4b6a7ac18e462cd6c9bae67e26921b888249c2988c6acabf3df387ed9d6", size = 7966280 }
+
+[tasks."formal:workspace-close-proposal"]
+run = """
+set -euo pipefail
+cargo nextest run --locked -p ordivon-runtime-mcp --no-default-features --features postgres-runtime --lib --run-ignored only --no-tests fail --retries 0 -E 'test(=server::pg_close_proposal::exact_close_matches_lean)'
+"""
+
+[tasks."formal:workspace-inspection"]
+run = """
+set -euo pipefail
+(cd ../../tools/formal && mise exec -- lean -DwarningAsError=true ../../services/runtime/formal/WorkspaceInspection.lean)
+python3 -B -m unittest discover -s scripts/tests -p test_pg_workspace_reclaim.py -k inspect -k test_recheck_elides -k test_short_circuit -k test_compact_selection
+"""
+
+[tasks."formal:input-completion"]
+run = """
+set -euo pipefail
+(cd ../../tools/formal && mise exec -- lean -DwarningAsError=true ../../services/runtime/formal/InputCompletion.lean)
+cargo nextest run --locked -p ordivon-runtime-mcp --no-default-features --features postgres-runtime --lib --no-tests fail --retries 0 -E 'test(=server::pg_runtime_contract_tests::pg_operation_contract_tests::missing_key_options_equal_exhaustive_replay)'
+"""
+
+[tasks."formal:artifact-read"]
+run = """
+set -euo pipefail
+(cd ../../tools/formal && mise exec -- lean -DwarningAsError=true ../../services/runtime/formal/ArtifactSelection.lean)
+cargo nextest run --locked -p ordivon-runtime-core --features postgres-registry-admission --lib --no-tests fail --retries 0 -E 'test(=runtime::pg_runtime::job::readback::artifact_summary_tests::qualified_manifest_selection_depends_on_cardinality_not_order)'
+"""
 
 [tasks."formal:kani:verify"]
 description = "Verify actual Rust PostgreSQL terminal and Attempt lifecycle properties with upstream Kani"
@@ -65,6 +92,11 @@ cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtim
 "cargo:kani-verifier" = { version = "latest", os = ["linux"], locked = true }
 
 [tasks.verify]
+sources = [
+  "../../.github/workflows/runtime-release.yml",
+]
+outputs = []
+cache = { enabled = false }
 run = """
 set -euo pipefail
 cargo fmt --check
@@ -88,7 +120,7 @@ case "${RUNTIME_TEST_PROFILE:-pg}" in
   pg)
     feature=postgres-registry-admission
     target=(--lib)
-    default_selector='test(nonterminal_native_transition_requires_reconciliation)'
+    default_selector='test(settlement_refines_the_product_of_lifecycle_custody_and_result)'
     ;;
   legacy)
     feature=transactional-runtime
@@ -233,12 +265,22 @@ description = "Run ignored native PG18 challengers; require explicit test DSN an
 run = "python3 scripts/pg_disposable_physical.py --physical"
 
 
+[tasks."test:postgres-registry:hosted"]
+description = "Run complete native PG inventory with an authorized isolated systemd witness"
+run = "python3 scripts/pg_disposable_physical.py --physical-hosted"
+
+[tasks."test:postgres-registry:operator-physical"]
+description = "Run existing native Operator tests using explicit socket-only test databases"
+run = "scripts/owner-environment test-reclaim-physical"
+
+
 [tasks."test:postgres-registry:disposable"]
 description = "Run native PG18 challenger tests in an isolated PostgreSQL instance; never inherit production DSN"
 run = "python scripts/pg_disposable_physical.py"
 
 
 [tasks."test:postgres-registry:quint"]
+tools."http:quint_evaluator" = { version = "0.8.0", url = "https://github.com/quint-co/quint/releases/download/evaluator/v0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz", checksum = "sha256:774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51", size = 981428 }
 description = "Optional dynamic Quint refinement using the existing isolated PG fixture; no repeated default suite"
 run = """
 set -euo pipefail
@@ -249,6 +291,7 @@ python3 scripts/pg_disposable_physical.py --quint
 
 
 [tasks."test:postgres-registry:quint-physical"]
+tools."http:quint_evaluator" = { version = "0.8.0", url = "https://github.com/quint-co/quint/releases/download/evaluator/v0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz", checksum = "sha256:774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51", size = 981428 }
 description = "Run only dynamic Quint refinement against an explicitly supplied PG18 test service"
 run = """
 set -euo pipefail
@@ -261,3 +304,6 @@ python3 scripts/pg_disposable_physical.py --quint-physical
 [tasks."test:postgres-registry:stage"]
 description = "Verify historical stage remains non-authoritative; require explicit stage DSN and exact witness"
 run = "python3 scripts/pg_disposable_physical.py --stage"
+
+[tasks.readback]
+run = "python -I -B scripts/pg_readback.py"

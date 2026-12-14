@@ -46,6 +46,7 @@ class TemporalAgentAutomationContractTests(unittest.TestCase):
                 "MaterializeWorkflow",
                 "AgentReconcileWorkflow",
                 "AgentContinueWorkflow",
+                "GitHubMergeWaitWorkflow",
             ],
         )
 

@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from .attention_contracts import AttentionDeltaResponse
 from .canonical_json import canonical_bytes
 from .errors import InvalidArgumentError
 
@@ -49,7 +50,9 @@ class _NavigationGroup:
             "eventCount": self.count,
         }
         if self.kind == "topic":
-            item["resumeAfterSequence"] = cursors.get(self.ref, 0)
+            position = cursors.get(self.ref, 0)
+            item["resumeAfterSequence"] = position
+            item["resumeCursor"] = {"topicRef": self.ref, "afterSequence": position}
         return item
 
 
@@ -66,10 +69,8 @@ def _accumulate(
 
 
 def project_reentry(
-    delta: dict[str, Any],
+    delta: AttentionDeltaResponse,
     *,
-    actor_ref: str,
-    after_sequence: int,
     cursors: Mapping[str, int],
     max_bytes: int,
 ) -> dict[str, Any]:
@@ -87,18 +88,18 @@ def project_reentry(
 
     def envelope(count: int) -> dict[str, Any]:
         trimmed = count < len(events)
+        position = int(events[count - 1]["changeSequence"]) if trimmed else delta["nextAfterSequence"]
         return {
             "schemaVersion": 1,
             "kind": "ordivon.host-attention-reentry-r1",
-            "actorRef": actor_ref,
-            "afterSequence": after_sequence,
+            "actorRef": delta["actorRef"],
+            "afterSequence": delta["afterSequence"],
             "snapshotHighSequence": delta["snapshotHighSequence"],
             "items": [],
             "rawEventCount": count,
             "hasMore": trimmed or delta["hasMore"],
-            "nextAfterSequence": (
-                int(events[count - 1]["changeSequence"]) if trimmed else delta["nextAfterSequence"]
-            ),
+            "nextAfterSequence": position,
+            "nextCursor": {"actorRef": delta["actorRef"], "afterSequence": position},
             "rankingApplied": False,
             "truthBoundary": "rebuildable re-entry navigation only; no score, priority, assignment, scheduling, or foreign truth ownership",
         }

@@ -13,7 +13,7 @@ for candidate in (ROOT / "src", ROOT / "scripts"):
         sys.path.insert(0, str(candidate))
 
 try:
-    import httpx
+    import httpx2
     from mcp.server import MCPServer  # noqa: F401
 except ImportError as exc:  # pragma: no cover - deployment environment gate
     raise unittest.SkipTest(f"Skills MCP runtime dependencies unavailable: {exc}")
@@ -136,6 +136,56 @@ class SkillsMcpSurfaceTests(unittest.TestCase):
         searched = asyncio.run(tools["skills.search"].fn(query="alpha"))
         alpha_search = [row for row in searched.structured_content["skills"] if row["name"] == "alpha"]
         self.assertEqual(len(alpha_search), 1)
+
+    def test_native_sdk_pagination_bounds_and_project_scope(self) -> None:
+        from unittest.mock import patch
+
+        from mcp import Client
+
+        td, _base, provider, _token = self.make_fixture()
+        self.addCleanup(td.cleanup)
+        server = build_server(provider)
+        cases = (
+            ("skills.list", {}, "cursor", 0, None),
+            ("skills.list", {}, "limit", 1, 100),
+            ("skills.search", {"query": "alpha"}, "limit", 1, 20),
+            ("skills.read", {"skillId": "user/alpha"}, "offset", 0, None),
+            ("skills.read", {"skillId": "user/alpha"}, "maxBytes", 1, 1048576),
+        )
+
+        async def scenario():
+            async with Client(server, raise_exceptions=False) as client:
+                tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+                for tool in tools.values():
+                    scope = tool.input_schema["properties"]["workspaceId"]
+                    assert "configured project scope" in str(scope).lower()
+                    assert "ephemeral Runtime Workspace ID" in str(scope)
+                for name, args, field, minimum, maximum in cases:
+                    spec = tools[name].input_schema["properties"][field]
+                    assert spec["minimum"] == minimum
+                    assert spec.get("maximum") == maximum
+                    invalid = [minimum - 1, True, float(minimum), str(minimum)]
+                    if maximum is not None:
+                        invalid.append(maximum + 1)
+                    with patch.object(provider, "get", side_effect=AssertionError("invalid request reached provider")) as get:
+                        for value in invalid:
+                            result = await client.call_tool(name, {**args, field: value})
+                            assert result.is_error, (name, field, value)
+                        get.assert_not_called()
+                    # Verify actual legal owner results, including default and boundary.
+                    values = [minimum, None]
+                    if maximum is not None:
+                        values.append(maximum)
+                    for value in values:
+                        payload = args if value is None else {**args, field: value}
+                        result = await client.call_tool(name, payload)
+                        assert not result.is_error, (name, field, value, result)
+                denied = await client.call_tool("skills.list", {"workspaceId": "unregistered-runtime"})
+                assert denied.is_error
+                scoped = await client.call_tool("skills.list", {"workspaceId": "fixture-project"})
+                assert not scoped.is_error
+
+        asyncio.run(scenario())
 
     def test_surface_is_exactly_four_read_only_tools(self) -> None:
         td, _base, provider, _token = self.make_fixture()
@@ -421,8 +471,8 @@ class SkillsMcpSurfaceTests(unittest.TestCase):
 
         async def exercise():
             async with app.app.router.lifespan_context(app.app):
-                transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8895") as client:
+                transport = httpx2.ASGITransport(app=app)
+                async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1:8895") as client:
                     unauth = await client.post(
                         "/mcp",
                         headers={
@@ -472,8 +522,8 @@ class SkillsMcpSurfaceTests(unittest.TestCase):
 
         async def exercise():
             async with app.app.router.lifespan_context(app.app):
-                transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8895") as client:
+                transport = httpx2.ASGITransport(app=app)
+                async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1:8895") as client:
                     return await client.post(
                         "/mcp",
                         headers={

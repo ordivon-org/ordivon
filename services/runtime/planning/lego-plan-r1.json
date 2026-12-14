@@ -10,7 +10,27 @@
       "services/runtime/docs/runtime.md",
       "services/runtime/docs/status.md",
       "services/runtime/docs/effect-kernel.md",
-      "services/runtime/docs/operations.md"
+      "services/runtime/docs/operations.md",
+      "planning/invariants-r1.json",
+      "planning/test-taxonomy-r1.json",
+      "crates/ordivon-runtime-core/src/runtime/workspace_state.rs",
+      "crates/ordivon-runtime-core/src/runtime/job_attempt_state.rs",
+      "crates/ordivon-runtime-core/src/runtime/reservation_state.rs",
+      "crates/ordivon-runtime-core/src/runtime/artifact_release_state/mod.rs",
+      "crates/ordivon-runtime-core/src/runtime/registry_storage.rs",
+      "crates/ordivon-runtime-core/src/runtime/authority_contract.rs",
+      "crates/ordivon-runtime-core/src/runtime/operation_circuit.rs",
+      "crates/ordivon-runtime-core/src/runtime/execution_provider.rs",
+      "crates/ordivon-runtime-core/src/runtime/platform/linux.rs",
+      "crates/ordivon-runtime-core/src/runtime/pg_runtime/windows_native.rs",
+      "crates/ordivon-runtime-core/src/runtime/control_primitives.rs",
+      "crates/ordivon-runtime-core/src/runtime/evidence/terminal/identity.rs",
+      "crates/ordivon-runtime-mcp/src/server/pg_catalog.rs",
+      "scripts/tests/test_pg_operator_release.py",
+      "crates/ordivon-runtime-mcp/src/server/tests/tool_catalog.rs",
+      "formal/RuntimeDispatchR1.trace-r1.json",
+      "crates/ordivon-runtime-core/src/runtime/engine.rs",
+      "crates/ordivon-runtime-core/src/pg_admission.rs"
     ]
   },
   "nodes": [
@@ -44,9 +64,15 @@
       "acceptance": [
         "A machine-readable invariant manifest exists and every invariant maps to at least one current test or an explicitly added contract test.",
         "The 23-tool public catalog, Tool schemas, Registry semantic version, and current release/rollback laws are frozen as refactor constraints unless a later slice explicitly changes them.",
-        "Execution Fabric R1 remains retired and is listed as a negative architecture constraint."
+        "Execution Fabric R1 remains retired and is listed as a negative architecture constraint.",
+        "A deliberate change to a public invariant updates the corresponding proof obligations and witnesses."
       ],
-      "nextAction": "Maintain the invariant manifest as a refactor fence; any deliberate public-law change must update its proofs explicitly."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "planning/invariants-r1.json"
+      }
     },
     {
       "id": "R01",
@@ -78,9 +104,15 @@
         "No semantic behavior change is required to complete the split.",
         "Focused verification fails closed when its selector matches zero tests; PASS requires at least one selected test and every selected test to pass.",
         "The focused verifier reuses pinned cargo-nextest through mise test:focused; Runtime does not add a second custom focused-test runner.",
-        "CI temporary Git and bare-remote fixtures explicitly disable asynchronous auto-gc/maintenance; the exact test checks both repository configs and the same-source deploy/reclaim CDC. This addresses fixture teardown race risk but does not replace owner environment or protected CI evidence."
+        "CI temporary Git and bare-remote fixtures explicitly disable asynchronous auto-gc/maintenance; the exact test checks both repository configs and the same-source deploy/reclaim CDC. This addresses fixture teardown race risk but does not replace owner environment or protected CI evidence.",
+        "R01-V1 remains the focused verification entry point. Further test partitioning addresses a specific consumer or feedback problem."
       ],
-      "nextAction": "Treat R01-V1 as the canonical focused verification LEGO; split additional tests only when a concrete consumer or feedback problem justifies it."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "planning/test-taxonomy-r1.json"
+      }
     },
     {
       "id": "R02",
@@ -107,9 +139,15 @@
       "acceptance": [
         "Workspace open/get/list/close behavior and replay remain byte-for-byte/schema compatible at the MCP boundary.",
         "sourceRevision/currentHeadRevision/sourceStateDigest invariants remain unchanged.",
-        "Workspace lifecycle tests no longer require unrelated Job/Provider internals except through declared interfaces."
+        "Workspace lifecycle tests no longer require unrelated Job/Provider internals except through declared interfaces.",
+        "Further extraction isolates duplicated Workspace laws while reusing the existing Git implementation."
       ],
-      "nextAction": "The first WorkspaceState contract slice is integrated (projection plus mutation/close guards); extract additional Workspace laws only where duplicate semantics remain, without duplicating Git mechanics."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/runtime/workspace_state.rs"
+      }
     },
     {
       "id": "R03",
@@ -140,7 +178,12 @@
         "Attempt generation and terminalization preserve current ambiguity/lost/orphaned behavior.",
         "Physical provider code depends on Job/Attempt contracts rather than engine internals."
       ],
-      "nextAction": "R03 is closed at the planned A1/A2 seam and R04 ReservationContract is integrated on the verified candidate; proceed to R05 ArtifactAndReleaseStateModule without reopening Job/Attempt ownership."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/runtime/job_attempt_state.rs"
+      }
     },
     {
       "id": "R04",
@@ -165,14 +208,20 @@
       "mustNotOwn": [
         "scheduling priority",
         "hidden queue",
-        "workflow timing"
+        "workflow timing",
+        "launch evidence reconciliation"
       ],
       "acceptance": [
         "Global limit remains a strict durable invariant across restart.",
         "Rejected admission remains commitState=not_started.",
         "No queue, priority scheduler, or second in-memory capacity truth is introduced."
       ],
-      "nextAction": "R04 is closed. Proceed to R05 ArtifactAndReleaseStateModule; keep queue, priority, scheduling, and launch-evidence reconciliation outside ReservationContract."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/runtime/reservation_state.rs"
+      }
     },
     {
       "id": "R05",
@@ -186,7 +235,7 @@
         "docs/runtime.md",
         "docs/effect-kernel.md",
         "docs/operations.md",
-        "crates/ordivon-runtime-core/src/runtime/artifact_release_state.rs",
+        "crates/ordivon-runtime-core/src/runtime/artifact_release_state/mod.rs",
         "commit:2954b576fc06a9cbe2646d0a7a9adf216729b182",
         "core qualification job-01a0ce0a-9ceb-77d2-b9e0-ff7ba85b37e9 PASS: 269 runnable core tests PASS with 36 opt-in ignored; platform owner boundary 2/2 PASS",
         "owner verification job-01a0ce0e-7915-78d2-9a79-fcdb8d324756 PASS: cargo fmt, owner environment, all-features clippy, transactional Runtime 292 PASS with 36 opt-in ignored, MCP 66/66 PASS, auth 10/10 PASS, extended reference-model 1/1 PASS, documentation contract valid; terminal-evidence sha256:384885d11bb3b43656fc722fc6e6a3f4cef70f0bdea7d0e0df0da82a16de5dba",
@@ -204,7 +253,12 @@
         "release.apply/release.get remain the only graduated structured external effect in Runtime.",
         "No generic EffectAdapter, effect registry, or caller-supplied effect class is introduced."
       ],
-      "nextAction": "R05 is closed. Proceed to R06 RegistryStorageBoundary; preserve Artifact/result and Runtime self-release as distinct operation-specific semantics and do not introduce a generic Effect framework."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/runtime/artifact_release_state/mod.rs"
+      }
     },
     {
       "id": "R06",
@@ -240,7 +294,12 @@
         "Performance-only indexes remain reconstructible and outside semantic migrations.",
         "State modules can be unit-tested against a narrow transactional storage contract."
       ],
-      "nextAction": "R06 is closed. Proceed to R07 AuthorityContract, then R08 OperationCircuitCompiler; keep Registry limited to transactional persistence, migration, query/decoding and reconstructible indexes rather than semantic ownership."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/runtime/registry_storage.rs"
+      }
     },
     {
       "id": "R07",
@@ -255,7 +314,8 @@
         "crates/ordivon-runtime-core/src/runtime/authority_contract.rs plus runtime/engine/admission.rs integration",
         "existing-Job replay resolves before AuthorityContract compilation/current authority reinterpretation",
         "public MCP Tool surface unchanged; Registry semantic schema remains v6; Runtime does not mint Security/provider/domain grants",
-        "current-main runtime:verify PASS job-01a0cf0f-a02a-76b3-8cc0-59f2e5abd896: fmt + owner-environment test + clippy + transactional Runtime + extended Registry reference model + owner-boundary + docs"
+        "current-main runtime:verify PASS job-01a0cf0f-a02a-76b3-8cc0-59f2e5abd896: fmt + owner-environment test + clippy + transactional Runtime + extended Registry reference model + owner-boundary + docs",
+        "crates/ordivon-runtime-core/src/runtime/authority_contract.rs"
       ],
       "dependencies": [
         "R00",
@@ -271,7 +331,12 @@
         "Runtime consumes and enforces authority; it does not invent provider/domain permission.",
         "Replay resolves existing Jobs before current authority/policy reinterpretation exactly as today."
       ],
-      "nextAction": "R07 is closed. Proceed to R08 OperationCircuitCompiler with one existing execution family first; prove exact parity and fail-closed behavior before migrating the remaining families."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/runtime/authority_contract.rs"
+      }
     },
     {
       "id": "R08",
@@ -292,7 +357,8 @@
         "credential-bound trusted preserves operator-owned encrypted credential snapshot/materialization and Job-owned ciphertext lifecycle; public requests remain opaque authority/name references with no secret digests or paths",
         "post-integration exact-commit Runtime owner qualification PASS job-01a0d323-f7ca-7351-8f5c-1d01b4877ca6 on 897e504916fca4078847005a4b78198042b1c01b, including Registry reference-model property, Windows deployer, MCP/auth, owner-boundary and documentation gates",
         "public MCP Tool schemas, Registry schema v6, request identity, provider authority, materialization authority and domain/Security semantic ownership unchanged",
-        "runtime self-release remains a separate reconciliable effect and is intentionally not compiled as an effect-opaque execution circuit"
+        "runtime self-release remains a separate reconciliable effect and is intentionally not compiled as an effect-opaque execution circuit",
+        "crates/ordivon-runtime-core/src/runtime/operation_circuit.rs"
       ],
       "dependencies": [
         "R03",
@@ -307,9 +373,15 @@
       "acceptance": [
         "All execution Tools map to the same compiler with explicit LEGO selections rather than bespoke admission paths.",
         "Legacy all-explicit request identity remains replay-compatible.",
-        "Compiled plans contain only enforceable facts; metadata without enforcement does not enter operation identity."
+        "Compiled plans contain only enforceable facts; metadata without enforcement does not enter operation identity.",
+        "Provider extraction preserves the static SPI assumptions and guarantees for each execution family."
       ],
-      "nextAction": "R08 is closed. Proceed to R09 ExecutionProviderSPI by freezing minimal assume/guarantee obligations before extracting either Linux or Windows provider mechanics."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/runtime/operation_circuit.rs"
+      }
     },
     {
       "id": "R09",
@@ -325,7 +397,8 @@
         "R1 guarantees fail closed on weakening of committed provider identity, physical Attempt ownership, terminal observation, process-tree cancellation, crash/restart reconciliation, or scoped evidence",
         "Linux and Windows provider probes satisfy the same obligations with distinct owner/observation/evidence types; no false OS-mechanism equivalence",
         "full Runtime owner qualification PASS job-01a0d34d-18e1-7140-b577-c34c0c660b4a",
-        "no public Tool/Registry schema change and no dynamic provider registry, marketplace, plugin discovery, cross-node router, or semantic effect authority"
+        "no public Tool/Registry schema change and no dynamic provider registry, marketplace, plugin discovery, cross-node router, or semantic effect authority",
+        "crates/ordivon-runtime-core/src/runtime/execution_provider.rs"
       ],
       "dependencies": [
         "R08"
@@ -340,7 +413,12 @@
         "Provider replacement cannot strengthen caller assumptions or weaken process ownership, evidence, cancellation, or reconciliation guarantees.",
         "No dynamic plugin registry is required for R1."
       ],
-      "nextAction": "R09 is qualified. Integrate under current-main fencing, then proceed to R10 LocalLinuxProvider extraction and exact-candidate real-system systemd/cgroup acceptance."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/runtime/execution_provider.rs"
+      }
     },
     {
       "id": "R10",
@@ -352,7 +430,8 @@
       "sharedRefs": [],
       "evidence": [
         "docs/runtime.md",
-        "docs/operations.md"
+        "docs/operations.md",
+        "crates/ordivon-runtime-core/src/runtime/platform/linux.rs"
       ],
       "dependencies": [
         "R09"
@@ -364,9 +443,15 @@
       "acceptance": [
         "trusted_local and contained_local retain current semantics and evidence scopes.",
         "systemd/cgroup real-system acceptance passes for the exact candidate commit.",
-        "Host Dependency and executable path continuity claims retain runtime_host_namespace_path_witness limitations."
+        "Host Dependency and executable path continuity claims retain runtime_host_namespace_path_witness limitations.",
+        "The Linux adapter preserves the Runner wire contract."
       ],
-      "nextAction": "R10 is next after R09 integration: extract the existing Linux physical realization behind the static SPI without changing Runner wire contract, then prove exact-candidate local acceptance."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/runtime/platform/linux.rs"
+      }
     },
     {
       "id": "R11",
@@ -379,7 +464,8 @@
       "evidence": [
         "docs/runtime.md",
         "docs/status.md",
-        "docs/operations.md"
+        "docs/operations.md",
+        "crates/ordivon-runtime-core/src/runtime/pg_runtime/windows_native.rs"
       ],
       "dependencies": [
         "R09"
@@ -391,9 +477,15 @@
       "acceptance": [
         "Native Windows remains WSL-independent.",
         "limited/elevated ordinary execution and limited-only input-bound execution retain current admission rules.",
-        "Windows real-system acceptance passes before provider extraction is accepted."
+        "Windows real-system acceptance passes before provider extraction is accepted.",
+        "Linux evidence for the shared SPI obligations precedes Windows extraction. Windows acceptance still requires its own native evidence."
       ],
-      "nextAction": "Extract Windows provider only after SPI obligations are proven with Linux."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/runtime/pg_runtime/windows_native.rs"
+      }
     },
     {
       "id": "R12",
@@ -405,7 +497,8 @@
       "sharedRefs": [],
       "evidence": [
         "docs/effect-kernel.md",
-        "docs/operations.md"
+        "docs/operations.md",
+        "crates/ordivon-runtime-core/src/runtime/control_primitives.rs"
       ],
       "dependencies": [
         "R06",
@@ -419,9 +512,15 @@
       "acceptance": [
         "Release, Workspace close and lifecycle/cache paths can reuse primitives while preserving operation-specific state/evidence.",
         "No second durable lifecycle is introduced alongside Job/Attempt unless a concrete owner proves it necessary.",
-        "Control primitives remain pure/mechanical enough to test independently."
+        "Control primitives remain pure/mechanical enough to test independently.",
+        "Fence, revalidation and compare-and-swap retain their operation-specific preconditions across release and lifecycle operations."
       ],
-      "nextAction": "Start with Fence/Revalidate/CAS because they already recur across release and lifecycle operations."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/runtime/control_primitives.rs"
+      }
     },
     {
       "id": "R13",
@@ -436,7 +535,8 @@
         "docs/effect-kernel.md",
         "scripts/agent_evidence_admission.py",
         "scripts/tests/test_agent_evidence_admission.py",
-        "docs/guides/agent-runtime.md"
+        "docs/guides/agent-runtime.md",
+        "crates/ordivon-runtime-core/src/runtime/evidence/terminal/identity.rs"
       ],
       "dependencies": [
         "R08",
@@ -450,9 +550,15 @@
       "acceptance": [
         "Provider, executable, Host Dependency and terminal evidence can project through the model without losing current fields.",
         "Every positive continuity claim names its exact scope and limitation.",
-        "Historical evidence remains readable; no migration is required merely to introduce the internal model."
+        "Historical evidence remains readable; no migration is required merely to introduce the internal model.",
+        "Before serialization changes, map each existing evidence record to its claim, scope, witness and limitations."
       ],
-      "nextAction": "Map current evidence records into a claim matrix before changing serialization."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/runtime/evidence/terminal/identity.rs"
+      }
     },
     {
       "id": "R14",
@@ -465,7 +571,8 @@
       "evidence": [
         "README.md",
         "crates/ordivon-runtime-mcp/src/server/tools.rs",
-        "crates/ordivon-runtime-mcp/src/server/contract.rs"
+        "crates/ordivon-runtime-mcp/src/server/contract.rs",
+        "crates/ordivon-runtime-mcp/src/server/pg_catalog.rs"
       ],
       "dependencies": [
         "R07",
@@ -479,9 +586,15 @@
       "acceptance": [
         "Tool catalog digest is unchanged for structural-only waves.",
         "Tools contain schema/adaptation logic, not duplicate admission or provider semantics.",
-        "Connector/client catalog refresh is required only when a deliberate public contract change occurs."
+        "Connector/client catalog refresh is required only when a deliberate public contract change occurs.",
+        "Prove end-to-end schema and catalog parity for one execution Tool before extending the migration."
       ],
-      "nextAction": "Migrate one execution Tool end-to-end, then prove schema/catalog identity before the remaining Tools."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-mcp/src/server/pg_catalog.rs"
+      }
     },
     {
       "id": "R15",
@@ -499,7 +612,8 @@
         "scripts/restore.py",
         "scripts/tests/test_operational_scripts.py",
         "scripts/backup.py",
-        "scripts/snapshot_fds.py"
+        "scripts/snapshot_fds.py",
+        "scripts/tests/test_pg_operator_release.py"
       ],
       "dependencies": [
         "R12",
@@ -518,9 +632,15 @@
         "On Linux, Runtime restore opens every snapshot path component relative to a previously opened directory descriptor using O_NOFOLLOW; renaming a validated parent into an external symlink cannot silently substitute an external source inode during copy. A staged-manifest recheck still binds published bytes. Linux fd-root pinning is not a cross-platform or shared-writer filesystem snapshot proof.",
         "Runtime restore publication is an expected-absent ownership transition, not ordinary os.replace: if another process creates an empty destination directory after preflight, publication MUST fail without overwriting that directory or committing an unowned restore. On Linux use native renameat2(RENAME_NOREPLACE), on Windows use native os.rename no-overwrite semantics, otherwise fail closed.",
         "Runtime SQLite backup and restored-registry validation must preserve the exact filesystem filename through SQLite read-only URI construction; literal #, ?, and % path bytes cannot become URI fragment/query/percent escape. A valid but different database is a false acceptance even if its integrity_check returns ok. Use stdlib Path.as_uri() for encoded physical path and native consumer-driven counterexamples.",
-        "Runtime snapshot backup and restore share one native Linux pinned_source_entry path-identity kernel: every parent and final file is opened via directory FDs with O_NOFOLLOW, and copy reads the pinned inode from /proc/self/fd. The copy-stage parent-symlink replacement with byte-equal outside content must preserve the original source inode. Non-Linux historical fallback cannot claim the Linux invariant."
+        "Runtime snapshot backup and restore share one native Linux pinned_source_entry path-identity kernel: every parent and final file is opened via directory FDs with O_NOFOLLOW, and copy reads the pinned inode from /proc/self/fd. The copy-stage parent-symlink replacement with byte-equal outside content must preserve the original source inode. Non-Linux historical fallback cannot claim the Linux invariant.",
+        "Verify receipt, fence and status projection parity before changing CLI orchestration."
       ],
-      "nextAction": "Extract pure receipt/fence/status projection helpers first; leave CLI orchestration intact until parity is proven."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "scripts/tests/test_pg_operator_release.py"
+      }
     },
     {
       "id": "R16",
@@ -533,7 +653,8 @@
       "evidence": [
         "docs/status.md",
         "docs/compatibility.md",
-        "docs/releases.md"
+        "docs/releases.md",
+        "crates/ordivon-runtime-mcp/src/server/tests/tool_catalog.rs"
       ],
       "dependencies": [
         "R00",
@@ -545,9 +666,15 @@
       "acceptance": [
         "Stable and evolvable surfaces are explicitly enumerated.",
         "Deprecation/migration/rollback rules exist for Tool, Registry and evidence evolution.",
-        "A provider implementation can evolve without redefining Workspace/Job/Attempt semantics."
+        "A provider implementation can evolve without redefining Workspace/Job/Attempt semantics.",
+        "A 1.0 stability claim requires evidence for the internal contracts it exposes."
       ],
-      "nextAction": "Draft the envelope only after internal seams are proven; do not declare 1.0 early."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-mcp/src/server/tests/tool_catalog.rs"
+      }
     },
     {
       "id": "R17",
@@ -559,7 +686,8 @@
       "sharedRefs": [],
       "evidence": [
         "scripts/local-acceptance",
-        "scripts/windows-job-launcher-acceptance.py"
+        "scripts/windows-job-launcher-acceptance.py",
+        "formal/RuntimeDispatchR1.trace-r1.json"
       ],
       "dependencies": [
         "R10",
@@ -576,9 +704,15 @@
         "Linux real-system acceptance binds exact candidate commit and binary digests.",
         "Windows native acceptance proves process-tree ownership and reconstruction for provider changes.",
         "Fault cases cover response loss, provider drift, path drift, cancellation races, crash/restart reconciliation, release rollback and Workspace close CAS.",
-        "No ambiguity case is converted into success or blind redispatch."
+        "No ambiguity case is converted into success or blind redispatch.",
+        "Each structural change identifies the affected seams, their falsifying cases and exact-candidate evidence."
       ],
-      "nextAction": "Maintain a seam-specific falsification matrix and require exact evidence for each structural wave."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "formal/RuntimeDispatchR1.trace-r1.json"
+      }
     },
     {
       "id": "R18",
@@ -609,9 +743,15 @@
       "acceptance": [
         "engine.rs, registry.rs and MCP tools no longer contain materially different hidden authorities.",
         "Old compatibility shims are deleted only with replay/migration evidence.",
-        "Source complexity decreases without adding a generic Fabric, effect framework or provider registry."
+        "Source complexity decreases without adding a generic Fabric, effect framework or provider registry.",
+        "Each extraction records the removed responsibilities and the net change in code size."
       ],
-      "nextAction": "Measure deleted responsibilities and code after each extraction; closure is deletion, not another abstraction layer."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/runtime/engine.rs"
+      }
     },
     {
       "id": "R19",
@@ -625,7 +765,8 @@
         "crates/ordivon-runtime-core/src/pg_admission.rs",
         "scripts/tests/test_pg_physical_verification_contract.py",
         "mise.toml#test:postgres-registry:physical",
-        "mise.toml#test:postgres-registry:stage"
+        "mise.toml#test:postgres-registry:stage",
+        "scripts/pg_disposable_physical.py"
       ],
       "dependencies": [
         "R03",
@@ -638,7 +779,8 @@
         "dispatch/bind-running lifecycle",
         "full query/list/inspection surface",
         "repair/recovery/release/Workspace-close parity",
-        "migration promotion"
+        "migration promotion",
+        "dual writers"
       ],
       "replacementCoverage": [
         {
@@ -698,16 +840,22 @@
       ],
       "acceptance": [
         "Regular source/unit verification reports PG physical cases as ignored rather than silently PASS when no DSN is supplied.",
-        "Dedicated physical qualification fails closed when ORDIVON_PG_TEST_DSN is absent and executes all ten pg18_* tests when present.",
+        "Dedicated physical qualification requires ORDIVON_PG_TEST_DSN, the complete compiled PG18 test inventory for this lane and every required physical witness from the formal trace.",
         "The historical stage non-authority test is a separate obligation requiring ORDIVON_PG_STAGE_TEST_DSN; lack of stage evidence never becomes PASS.",
-        "Only operations listed SOURCE_IMPLEMENTED_PHYSICAL_PG18_QUALIFICATION_REQUIRED are eligible for an exact-source physical PASS; UNKNOWN/blocked operations prevent Engine cutover and this node never gains installed authority from source metadata."
+        "Only operations listed SOURCE_IMPLEMENTED_PHYSICAL_PG18_QUALIFICATION_REQUIRED are eligible for an exact-source physical PASS; UNKNOWN/blocked operations prevent Engine cutover and this node never gains installed authority from source metadata.",
+        "Each extension identifies its Engine Registry consumer and requires native SQLite versus PostgreSQL differential evidence and a physical PostgreSQL witness."
       ],
       "formalObligations": [
         "Kani terminal-transition proof and PG18 physical tests cover only the declared bounded operations; they do not establish full Registry contextual refinement.",
         "RW12 must prove remaining consumer operations and one-writer installed cutover before R19 may refine R06 for production."
       ],
       "qualification": "SOURCE_IMPLEMENTED_PARTIAL_PG_CHALLENGER_PHYSICAL_AND_INSTALLED_CURRENTNESS_EXTERNAL",
-      "nextAction": "Extend only the next actual Engine Registry consumer operation under native SQLite-vs-PG differential/physical evidence; do not add a generic backend switch or dual writer."
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "crates/ordivon-runtime-core/src/pg_admission.rs"
+      }
     }
   ],
   "edges": [

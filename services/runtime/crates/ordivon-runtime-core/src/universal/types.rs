@@ -20,7 +20,8 @@ mod workspace_content;
 pub use workspace_content::{
     CompactWorkspaceReadResult, CompactWorkspaceSliceResult, WorkspaceContentMetadata,
     WorkspaceContentReadResult, WorkspaceContentRequest, WorkspaceFileMetadata,
-    WorkspaceFileReadResult, WorkspaceFileRequest, WorkspaceReadRequest, WorkspaceReadSliceRequest,
+    WorkspaceFileReadResult, WorkspaceFileRequest, WorkspaceImageHeaderEvidence,
+    WorkspaceImageMediaType, WorkspaceReadRequest, WorkspaceReadSliceRequest,
 };
 pub(crate) use workspace_content::{
     WorkspaceReadResult, WorkspaceReadSliceResult, WorkspaceWriteRequest, WorkspaceWriteResult,
@@ -65,6 +66,56 @@ fn require_schema(version: u32) -> Result<(), UniversalExecError> {
     Ok(())
 }
 
+fn require_workspace_max_bytes(max_bytes: u64) -> Result<(), UniversalExecError> {
+    if !(1..=MAX_WORKSPACE_IO_BYTES).contains(&max_bytes) {
+        return Err(invalid(
+            format!("maxBytes must be in 1..={MAX_WORKSPACE_IO_BYTES}"),
+            "maxBytes",
+        ));
+    }
+    Ok(())
+}
+
 fn valid_digest(value: &str) -> bool {
     parse_sha256_digest(value).is_some()
+}
+
+#[test]
+fn workspace_max_bytes_matches_the_inclusive_wire_range() {
+    use serde_json::{json, Value};
+
+    fn check<T: serde::de::DeserializeOwned>(
+        mut input: Value,
+        validate: fn(&T) -> Result<(), UniversalExecError>,
+    ) {
+        for (n, accepted) in [
+            (0, false),
+            (1, true),
+            (MAX_WORKSPACE_IO_BYTES, true),
+            (MAX_WORKSPACE_IO_BYTES + 1, false),
+            (u64::MAX, false),
+        ] {
+            input["maxBytes"] = json!(n);
+            let request: T = serde_json::from_value(input.clone()).unwrap();
+            let result = validate(&request);
+            if accepted {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().field.as_deref(), Some("maxBytes"));
+            }
+        }
+    }
+
+    let mut input = json!({"schemaVersion": 1, "workspaceId": "ws-read"});
+    check(input.clone(), WorkspaceDiffRequest::validate_shape);
+    let mut page = input.clone();
+    page["limit"] = json!(1);
+    check(page, WorkspaceChangePageRequest::validate_shape);
+
+    input["relativePath"] = json!("src/lib.rs");
+    check(input.clone(), WorkspaceReadRequest::validate_shape);
+    check(input.clone(), WorkspaceReadSliceRequest::validate_shape);
+    input["expectedDigest"] = json!(format!("sha256:{}", "0".repeat(64)));
+    check(input.clone(), WorkspaceContentRequest::validate_shape);
+    check(input, WorkspaceFileRequest::validate_shape);
 }

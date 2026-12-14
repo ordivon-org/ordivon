@@ -40,8 +40,7 @@ class AgentAutomationJcsStandardTests(unittest.TestCase):
 
     def test_release_worker_dependencies_follow_candidate_freeze(self) -> None:
         observed = temporal_agent_automation_deploy.expected_runtime_versions()
-        packages = ("temporalio", "rfc8785", "mcp", "httpx")
-        prior = {name: observed[name] for name in packages}
+        prior = observed
         updated = {**prior, "temporalio": "99.0.0"}
         with tempfile.TemporaryDirectory() as directory:
             release = Path(directory)

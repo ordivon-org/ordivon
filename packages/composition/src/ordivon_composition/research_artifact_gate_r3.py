@@ -23,6 +23,7 @@ from ordivon_composition import (
 from ordivon_composition.cross_domain_binding_r3 import resolve_repo_file, validate_binding
 
 from .cognitive_circuit_r1 import _load_json as _load
+from .verification_obligation_r1 import _immutable_git_manifest
 
 
 def _evidence_ref(prefix: str, value: dict[str, Any]) -> str:
@@ -112,23 +113,80 @@ def build_gate_result(
     return result
 
 
+def build_source_bound_gate_result(
+    manifest: dict[str, Any],
+    repo_root: Path,
+    source_commit: str,
+    binding_path: Path,
+) -> dict[str, Any]:
+    """Recompute the bounded gate from one immutable Git cut.
+
+    Exact source provenance does not authenticate the historical carrier
+    receipt, certify an installed verifier, or establish publication closure.
+    """
+    binding, binding_source = _immutable_git_manifest(repo_root, source_commit, binding_path)
+    validate_binding(binding)
+    section = binding["researchArtifact"]
+    profile, profile_source = _immutable_git_manifest(
+        repo_root, source_commit, Path(section["profilePath"])
+    )
+    dogfood, dogfood_source = _immutable_git_manifest(
+        repo_root, source_commit, Path(section["dogfoodPath"])
+    )
+    result = build_gate_result(manifest, binding, profile, dogfood)
+    result["evidenceRefs"].extend(
+        [
+            f"git-source-cut:{source_commit}",
+            _evidence_ref("binding-source", binding_source),
+            _evidence_ref("research-profile-source", profile_source),
+            _evidence_ref("artifact-dogfood-source", dogfood_source),
+        ]
+    )
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("manifest", type=Path)
     parser.add_argument("binding", type=Path)
     parser.add_argument("--repo-root", type=Path, required=True)
+    parser.add_argument(
+        "--evidence-sourcecut",
+        help="Exact Git commit for repo-relative binding and referenced evidence inputs",
+    )
+    parser.add_argument(
+        "--check-current-result",
+        type=Path,
+        help="Require an existing result to equal the freshly recomputed source-bound report",
+    )
     args = parser.parse_args()
+    if args.check_current_result is not None and args.evidence_sourcecut is None:
+        parser.error("--check-current-result requires --evidence-sourcecut")
     try:
         manifest = _load(args.manifest)
-        binding = _load(args.binding)
-        validate_binding(binding)
-        section = binding["researchArtifact"]
-        result = build_gate_result(
-            manifest,
-            binding,
-            _load(resolve_repo_file(args.repo_root, section["profilePath"])),
-            _load(resolve_repo_file(args.repo_root, section["dogfoodPath"])),
-        )
+        if args.evidence_sourcecut is not None:
+            result = build_source_bound_gate_result(
+                manifest,
+                args.repo_root,
+                args.evidence_sourcecut,
+                args.binding,
+            )
+            if args.check_current_result is not None and canonical_digest(
+                _load(args.check_current_result)
+            ) != canonical_digest(result):
+                raise CircuitContractError(
+                    "reported gate result differs from current exact source-bound result"
+                )
+        else:
+            binding = _load(args.binding)
+            validate_binding(binding)
+            section = binding["researchArtifact"]
+            result = build_gate_result(
+                manifest,
+                binding,
+                _load(resolve_repo_file(args.repo_root, section["profilePath"])),
+                _load(resolve_repo_file(args.repo_root, section["dogfoodPath"])),
+            )
     except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
         raise SystemExit(f"research-artifact gate R3 failed: {exc}") from exc
     print(json.dumps(result, indent=2, sort_keys=True))

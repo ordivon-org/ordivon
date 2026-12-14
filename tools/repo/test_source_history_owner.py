@@ -157,6 +157,46 @@ class SourceHistoryOwnerTests(unittest.TestCase):
                     record["consumerQualification"], "UNKNOWN_REQUIRES_OWNER_CDC"
                 )
 
+    def test_explicit_history_and_native_directory_do_not_share_a_runner_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            git(repo, "init", "-q")
+            git(repo, "config", "user.name", "Ordivon Test")
+            git(repo, "config", "user.email", "test@example.invalid")
+            manifest = repo / "tools/repo/owners.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(
+                CANONICAL_OWNER_HEADER + '[[owners]]\nname = "legacy"\nroot = "apps/probe/"\n'
+                'verify_task = "legacy:verify"\n'
+            )
+            source = repo / "apps/probe/source.py"
+            source.parent.mkdir(parents=True)
+            source.write_text("value = 1\n")
+            runner = repo / "mise.toml"
+            runner.write_text(
+                'monorepo_root = true\n[monorepo]\nconfig_roots = ["apps/*"]\n'
+                '[tasks."legacy:verify"]\ndir = "apps/probe"\nrun = "false"\n'
+            )
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "declared")
+            old = git(repo, "rev-parse", "HEAD")
+            manifest.write_text(CANONICAL_OWNER_HEADER)
+            git(repo, "commit", "-qam", "native")
+            current = git(repo, "rev-parse", "HEAD")
+            runner.write_text(runner.read_text().replace("legacy:verify", "renamed:verify"))
+            git(repo, "commit", "-qam", "renamed")
+            renamed = git(repo, "rev-parse", "HEAD")
+            for cut, name, task in (
+                (old, "legacy", "legacy:verify"),
+                (current, "//apps/probe", "legacy:verify"),
+                (renamed, "//apps/probe", "renamed:verify"),
+            ):
+                with self.subTest(cut=cut):
+                    project, = source_history_legos.source_owners(repo, cut)
+                    self.assertEqual((project.name, project.task), (name, task))
+            with self.assertRaisesRegex(ValueError, "unknown Owner"):
+                source_history_legos.owner_slice(history(repo, old, renamed), "legacy")
+
     def test_owner_type_universe_is_bound_to_right_source_not_worktree(self):
         with tempfile.TemporaryDirectory(prefix="ordivon-history-owners-") as temp:
             root = Path(temp)

@@ -69,17 +69,19 @@ impl PgRuntime {
         if node.pressure_decision(&spec.resources).is_err() {
             return Ok(false);
         }
-        let rows=tx.query("SELECT x.attempt_id,x.resources_json,x.workspace_access_json,j.workspace_id FROM job_allocations x JOIN attempts a ON a.attempt_id=x.attempt_id JOIN jobs j ON j.job_id=a.job_id WHERE x.state='active'",&[]).map_err(io)?;
+        let rows = tx
+            .query(PgAdmissionStore::ACTIVE_ALLOCATIONS_SQL, &[])
+            .map_err(io)?;
         let mut cpu = 0_u64;
         let mut unspent_memory = 0_u64;
         let mut unspent_pids = 0_u64;
         for row in rows {
-            let resources: ResourceRequest = decode(&row.get::<_, String>(1))?;
-            let access: WorkspaceAccess = decode(&row.get::<_, String>(2))?;
+            let resources: ResourceRequest = decode(&row.get::<_, String>("resources_json"))?;
+            let access: WorkspaceAccess = decode(&row.get::<_, String>("workspace_access_json"))?;
             if resources.gpu_conflicts(&spec.resources) {
                 return Ok(false);
             }
-            if row.get::<_, String>(3) == plan.workspace_id
+            if row.get::<_, String>("workspace_id") == plan.workspace_id
                 && access.conflicts(&spec.workspace_access)
             {
                 return Ok(false);
@@ -87,17 +89,14 @@ impl PgRuntime {
             cpu = cpu.saturating_add(u64::from(resources.cpu_millis));
             #[cfg(not(windows))]
             let (memory, pids) = {
-                let attempt: String = row.get(0);
+                let attempt: String = row.get("attempt_id");
                 let group = Path::new("/sys/fs/cgroup/system.slice")
                     .join(format!("ordivon-pg-{attempt}.service"));
                 unspent_native_allocation(&group, &resources)
                     .map_err(|e| e.with_operation_id(&a.job_id))?
             };
-            // Until a qualified JobObject usage read is available, reserve the
-            // whole existing request; conservative double-counting is not
-            // an assertion of zero Windows usage or a new capacity authority.
             #[cfg(windows)]
-            let (memory, pids) = (resources.memory_bytes, u64::from(resources.pids));
+            let (memory, pids) = super::native_capacity::unspent_windows_allocation(&resources);
             unspent_memory = unspent_memory.saturating_add(memory);
             unspent_pids = unspent_pids.saturating_add(pids);
         }

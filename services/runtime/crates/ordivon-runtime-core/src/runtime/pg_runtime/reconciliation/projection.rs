@@ -2,10 +2,9 @@
 //! Projection itself never admits or reissues native effects.
 
 use super::{
-    active_log_window, error, io, needs_recovery_observation, output_projection_relative_path, pg,
-    pg_delivery_disposition, pg_read_error, universal, verified_terminal_log_window,
-    JobObservation, JobObserveRequest, PgAdmissionStore, PgJobReadback, PgJobSnapshot, PgRuntime,
-    RuntimeError, RuntimeErrorCode, RuntimeResult,
+    active_log_window, error, io, output_projection_relative_path, pg_read_error, universal,
+    verified_terminal_log_window, JobObservation, JobObserveRequest, PgAdmissionStore,
+    PgJobSnapshot, PgRuntime, PgSettlement, RuntimeResult,
 };
 use serde_json::json;
 use std::path::Path;
@@ -70,39 +69,51 @@ impl PgRuntime {
             .read_only(true)
             .start()
             .map_err(pg_read_error)?;
-        let snapshot = match PgAdmissionStore::observe_job_snapshot(
-            &mut tx,
-            &request.job_id,
-            &self.config.source_sha256,
-        )
-        .map_err(pg)?
-        {
-            PgJobReadback::Observed(s) => s,
-            PgJobReadback::Inconclusive => {
-                return Err(RuntimeError::new(
-                    RuntimeErrorCode::ReconciliationRequired,
-                    "committed PG Job lacks coherent exact lifecycle evidence",
-                    Some("jobId"),
-                    false,
-                )
-                .with_operation_id(&request.job_id))
-            }
-        };
+        let snapshot = self.qualified_snapshot(&mut tx, &request.job_id)?;
         let (a, p, operation, exit) = self.readback_attempt(&mut tx, &snapshot)?;
-        let terminal = snapshot.resolution.is_some();
-        let rows=tx.query("SELECT artifact_id,kind,digest,byte_length,truncated,relative_path FROM artifacts WHERE job_id=$1 ORDER BY artifact_id", &[&request.job_id]).map_err(pg_read_error)?;
-        // SQL projection is coherent; native stream I/O remains outside the transaction.
+        // The same qualified repeatable-read cut as the Job and Attempt.
+        // Never infer a cause from an exit status, or read another Attempt.
+        let reason: Option<String> = if let Some(resolution) = snapshot.resolution.as_deref() {
+            tx.query_one(
+                "SELECT CASE WHEN count(*)=1 AND count(*) FILTER (WHERE origin='SYSTEM_DERIVED' AND new_state=$3)=1 THEN min(NULLIF(reason_code,'')) END FROM job_events WHERE job_id=$1 AND attempt_id=$2 AND event_type='JOB_TERMINAL'",
+                &[&snapshot.job_id, &snapshot.attempt_id, &resolution],
+            ).map_err(pg_read_error)?.get(0)
+        } else {
+            None
+        };
+        let rows = tx
+            .query(
+                "SELECT artifact_id,kind,digest,byte_length,truncated,relative_path,attempt_id
+               FROM artifacts WHERE job_id=$1 ORDER BY artifact_id",
+                &[&request.job_id],
+            )
+            .map_err(pg_read_error)?;
         tx.commit().map_err(pg_read_error)?;
-        let artifacts=rows.iter().map(|r|json!({"artifactId":r.get::<_,String>(0),"attemptId":a.attempt_id,"kind":r.get::<_,String>(1),"digest":r.get::<_,String>(2),"retainedBytes":r.get::<_,i64>(3),"truncated":r.get::<_,bool>(4)})).collect::<Vec<_>>();
-        // Preserve the existing projection for historical terminal variants.
-        // An OS-only LOST reconciliation is the new explicit exception:
-        // it has a committed native-stop Artifact, not a Runner result.json.
-        let result_available = terminal
-            && rows
-                .iter()
-                .any(|row| row.get::<_, String>(1) == "execution_result");
-        let delivery = pg_delivery_disposition(snapshot.resolution.as_deref(), result_available);
-        let mut value = json!({"jobId":request.job_id,"operationDigest":operation,"status":snapshot.resolution.clone().unwrap_or(snapshot.attempt_state.clone()),"desiredState":snapshot.desired_state,"attemptId":a.attempt_id,"attemptState":snapshot.attempt_state,"terminationIntent":snapshot.termination_intent,"exitCode":exit,"executionTerminal":terminal,"executionDisposition":snapshot.resolution,"deliveryDisposition":delivery,"effectiveLimits":{"timeoutMs":p.timeout_ms,"stdoutLimitBytes":p.stdout_limit_bytes,"stderrLimitBytes":p.stderr_limit_bytes},"recoveryRequired":needs_recovery_observation(a.state, terminal),"semanticCompletionEvaluated":false,"resultAvailable":result_available,"artifactsAvailable":!artifacts.is_empty(),"artifactInventoryCount":rows.len(),"artifacts":artifacts});
+        // The inventory is Job-wide. Result delivery and output files are
+        // scoped to the selected Attempt, never a historical bundle.
+        let artifacts = rows
+            .iter()
+            .map(|r| {
+                json!({
+                    "artifactId":r.get::<_,&str>(0), "attemptId":r.get::<_,&str>(6),
+                    "kind":r.get::<_,&str>(1), "digest":r.get::<_,&str>(2),
+                    "retainedBytes":r.get::<_,i64>(3), "truncated":r.get::<_,bool>(4)
+                })
+            })
+            .collect::<Vec<_>>();
+        let current = |row: &&postgres::Row| row.get::<_, &str>(6) == a.attempt_id;
+        let mut results = rows
+            .iter()
+            .filter(current)
+            .filter(|r| r.get::<_, &str>(1) == "execution_result");
+        let first = results.next();
+        let complete = first
+            .filter(|r| !r.get::<_, bool>(4))
+            .map(|r| r.get::<_, &str>(2));
+        let count = i64::from(first.is_some()) + i64::from(results.next().is_some());
+        let settlement = PgSettlement::qualify(&snapshot, count, complete);
+        let terminal = settlement.resolution().is_some();
+        let mut value = json!({"jobId":request.job_id,"operationDigest":operation,"status":snapshot.resolution.clone().unwrap_or(snapshot.attempt_state.clone()),"desiredState":snapshot.desired_state,"attemptId":a.attempt_id,"attemptState":snapshot.attempt_state,"terminationIntent":snapshot.termination_intent,"exitCode":exit,"executionTerminal":terminal,"executionDisposition":settlement.resolution(),"executionReasonCode":reason,"deliveryDisposition":settlement.delivery(),"effectiveLimits":{"timeoutMs":p.timeout_ms,"stdoutLimitBytes":p.stdout_limit_bytes,"stderrLimitBytes":p.stderr_limit_bytes},"recoveryRequired":settlement.recovery_required(),"semanticCompletionEvaluated":false,"resultAvailable":settlement.result_available(),"artifactsAvailable":!artifacts.is_empty(),"artifactInventoryCount":rows.len(),"artifacts":artifacts});
         for (kind, limit, offset) in [
             ("stdout", request.stdout_tail_bytes, request.stdout_offset),
             ("stderr", request.stderr_tail_bytes, request.stderr_offset),
@@ -110,11 +121,15 @@ impl PgRuntime {
             // Lost/orphaned or other no-Artifact terminal outcomes have no
             // committed stream bytes. Do not fail observation merely because
             // a log is absent, and never project unregistered terminal bytes.
-            if terminal && !rows.iter().any(|row| row.get::<_, String>(1) == kind) {
-                continue;
-            }
             let registered = if terminal {
-                rows.iter().find(|row| row.get::<_, String>(1) == kind)
+                let Some(row) = rows
+                    .iter()
+                    .filter(current)
+                    .find(|r| r.get::<_, &str>(1) == kind)
+                else {
+                    continue;
+                };
+                Some(row)
             } else {
                 None
             };

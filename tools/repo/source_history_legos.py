@@ -11,33 +11,19 @@ import argparse
 import collections
 from collections.abc import Iterator
 import json
-import os
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import TypeGuard
 
 if __package__:
-    from .affected_owners import Owner, parse_owners
+    from .affected_owners import Owner, parse_owners, verification_projects
+    from .source_content_facets import _source_git_env, current_tree
 else:
-    from affected_owners import Owner, parse_owners
+    from affected_owners import Owner, parse_owners, verification_projects
+    from source_content_facets import _source_git_env, current_tree
 
 HEADER = "__ORDIVON_HISTORY_RECORD__"
-
-
-def _source_git_env() -> dict[str, str]:
-    # .git/info/grafts alters Git ancestry even with --no-replace-objects.
-    # Bind source-history reads to the literal commit DAG, never this local overlay.
-    # The CLI accepts an explicit --repo. An inherited GIT_DIR or object
-    # directory from an Agent's parent process must not redirect native Git
-    # away from that repository or spoof the source/consumer DAG.
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith("GIT_")}
-    env["GIT_GRAFT_FILE"] = os.devnull
-    # A source-history projection is observational: a promisor/partial clone
-    # must fail closed on missing objects instead of fetching them implicitly.
-    env["GIT_NO_LAZY_FETCH"] = "1"
-    return env
 
 
 def git(repo: Path, *args: str) -> str:
@@ -51,10 +37,11 @@ def git(repo: Path, *args: str) -> str:
 
 
 def source_owners(repo: Path, canonical_revision: str) -> tuple[Owner, ...]:
-    """Read the canonical typed Owner manifest from the exact source cut."""
+    """Bind declared and discovered verification roots to the same exact source cut."""
     exact_manifest = git(repo, "--no-replace-objects", "show", canonical_revision + ":tools/repo/owners.toml")
     # Git text uses surrogateescape for filenames; the manifest itself is UTF-8.
-    return parse_owners(exact_manifest.encode("utf-8", errors="surrogateescape").decode("utf-8"))
+    declared = parse_owners(exact_manifest.encode("utf-8", errors="surrogateescape").decode("utf-8"))
+    return verification_projects(repo, canonical_revision, owners=declared)
 
 
 def owner_regions(registered: tuple[Owner, ...]) -> list[tuple[str, str]]:
@@ -64,58 +51,6 @@ def owner_regions(registered: tuple[Owner, ...]) -> list[tuple[str, str]]:
 
 def owners(repo: Path, canonical_revision: str) -> list[tuple[str, str]]:
     return owner_regions(source_owners(repo, canonical_revision))
-
-
-def current_tree(
-    repo: Path, revision: str, *, prefix: str | None = None,
-    paths: tuple[str, ...] | None = None,
-) -> dict[str, str]:
-    if paths is not None and prefix is not None:
-        raise ValueError("exact member paths and directory prefix are exclusive")
-    # A bounded literal pathspec is a projection, not a namespace query.
-    # Retain the complete-tree fallback for noncanonical or oversized input.
-    scoped = paths is not None and bool(paths) and all(
-        "\0" not in path and path == "/".join(Path(path).parts)
-        and not path.startswith("/") and ".." not in Path(path).parts
-        for path in paths
-    ) and sum(len(os.fsencode(path)) + 1 for path in paths) <= 32768
-    command = ["git", "--no-replace-objects", "--literal-pathspecs", "-C", str(repo),
-               "ls-tree", "-z", "--full-tree"]
-    raw = subprocess.check_output(
-        [*command, "-r", revision, *(["--", *paths] if scoped else
-                                  ["--", prefix] if prefix is not None else [])],
-        env=_source_git_env(),
-    )
-    result = _tree_members(raw)
-    if paths is not None:
-        return {path: result[path] for path in paths if path in result}
-    if prefix is not None:
-        # Git can return the gitlink itself for a directory pathspec.
-        # An empty result can mean absence OR a non-directory ancestor.
-        parts = prefix[:-1].split("/")
-        ancestors = ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
-        boundary = result or _tree_members(subprocess.check_output(
-            [*command, revision, "--", *ancestors], env=_source_git_env(),
-        ))
-        for ancestor in ancestors:
-            if ancestor in boundary:
-                raise ValueError(f"query crosses a non-directory source boundary: {ancestor}")
-    return result
-
-
-def _tree_members(raw: bytes) -> dict[str, str]:
-    result = {}
-    for entry in raw.split(b"\x00"):
-        if not entry:
-            continue
-        metadata, name = entry.split(b"\t", 1)
-        mode, kind, oid = metadata.decode("ascii").split()
-        if kind in ("blob", "commit"):
-            result[name.decode("utf-8", errors="surrogateescape")] = (
-                mode + ":" + kind + ":" + oid
-            )
-    return result
-
 
 
 def _exact_git_trees(
@@ -341,7 +276,12 @@ def source_membership_deltas(
             containing_members=observed[parent] if parent is not None else None,
         )
 
-    for prefix in prefixes:
+    # Query enclosing scopes first so native tree reads do not depend on
+    # the caller's enumeration order. Return deltas in the original order.
+    order = list(enumerate(prefixes))
+    if all(_canonical_source_prefix(prefix) for prefix in prefixes):
+        order.sort(key=lambda item: len(item[1]))
+    for index, prefix in order:
         before = observe(previous_cut, before_tree, prefix, before_members)
         before_scope = before_scopes.get(prefix[:-1])
         after_scope = after_scopes.get(prefix[:-1])
@@ -355,10 +295,10 @@ def source_membership_deltas(
         after_members[prefix] = after["members"]
         if scope_ref is None:
             scope_ref = _source_scope_ref(repo)
-        result.append(_source_membership_delta_from_facts(
+        result.append((index, _source_membership_delta_from_facts(
             previous_cut, current_cut, prefix, scope_ref, before, after,
-        ))
-    return result
+        )))
+    return [delta for _, delta in sorted(result)]
 
 
 def _source_scope_ref(repo: Path) -> str:

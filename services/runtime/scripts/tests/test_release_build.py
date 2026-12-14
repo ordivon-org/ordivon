@@ -615,38 +615,55 @@ class ReleaseBuildTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 'if [ "${1:-}" = --version ]; then printf "cargo 1.95.0 (test)\nrelease: 1.95.0\n"; exit 0; fi\n'
                 + cargo_fixture_target_setup(root)
-                + "printf 'built\n' > \"$target/release/runtime\"\n"
+                + 'touch "$fixture_root/build-invoked"\n'
+                "printf 'built\n' > \"$target/release/runtime\"\n"
                 'chmod 755 "$target/release/runtime"\n'
                 "printf 'changed\n' > README.md\n",
             )
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "scripts/ordivon-runtime-deploy",
-                    "prepare",
-                    "--source-repo",
-                    str(repo),
-                    "--commit",
-                    commit,
-                    "--candidate-dir",
-                    str(candidate),
-                    "--candidate-manifest",
-                    str(manifest),
-                    "--cargo",
-                    str(cargo),
-                    "--binary",
-                    "runtime",
-                ],
-                cwd=REPO,
-                check=False,
-                text=True,
-                capture_output=True,
-            )
+
+            def prepare(destination: Path) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [
+                        sys.executable,
+                        "scripts/ordivon-runtime-deploy",
+                        "prepare",
+                        "--source-repo",
+                        str(repo),
+                        "--commit",
+                        commit,
+                        "--candidate-dir",
+                        str(destination),
+                        "--candidate-manifest",
+                        str(manifest),
+                        "--cargo",
+                        str(cargo),
+                        "--binary",
+                        "runtime",
+                    ],
+                    cwd=REPO,
+                    check=False,
+                    text=True,
+                    capture_output=True,
+                )
+
+            # An existing unbound artifact is rejected before invoking Cargo.
+            conflict = prepare(candidate)
+            self.assertEqual(conflict.returncode, 1)
+            self.assertIn("artifacts already exist without the requested manifest", conflict.stderr)
+            self.assertFalse((root / "build-invoked").exists())
+            self.assertFalse(manifest.exists())
+            self.assertEqual((candidate / "runtime").read_text(), "previous-candidate\n")
+
+            # A fresh destination reaches the independent detached-source check.
+            fresh = root / "fresh/release"
+            result = prepare(fresh)
             self.assertEqual(result.returncode, 1)
             self.assertIn("build changed the detached release source", result.stderr)
+            self.assertTrue((root / "build-invoked").is_file())
             self.assertFalse(manifest.exists())
             self.assertEqual((candidate / "runtime").read_text(), "previous-candidate\n")
             self.assertEqual({path.name for path in candidate.parent.iterdir()}, {"release"})
+            self.assertEqual(list(fresh.parent.iterdir()), [])
 
 
 if __name__ == "__main__":

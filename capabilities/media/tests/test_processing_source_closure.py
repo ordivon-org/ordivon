@@ -45,22 +45,22 @@ class ProcessingSourceClosureTests(unittest.TestCase):
             args["expectedInputDigest"] = "sha256:" + hashlib.sha256(self.input.read_bytes()).hexdigest()
         return execute_surface_action("studio_processing_probe_plan", {**args, **overrides}, root=self.root)
 
-    def test_wrapper_and_toolchain_drift_change_selected_source_not_entry_digest(self):
+    def test_toolchain_drift_changes_selected_source_not_entry_digest(self):
         row = self.discover()
         initial = self.compile(row)
         self.assertEqual(initial["sourceClosureBinding"]["status"], "caller-selected")
         expected_paths = {
-            "processing/bin/probe-timed-text.sh", "processing/bin/ttconv-pinned.sh",
+            "processing/bin/probe-timed-text.sh",
             "processing/profiles/timed-text-runtime-introduction-en.json", "mise.toml", ".python-version",
             "src/ordivon_studio/strict_json.py", "processing/bin/native-input.sh",
         }
         self.assertEqual({item["path"] for item in row["sourceDependencies"]}, expected_paths)
         native = {item["path"]: item["expectedDigest"] for item in initial["execution"]["hostDependencies"]}
-        self.assertEqual(len(native), 8)
+        self.assertEqual(len(native), 7)
         for item in row["sourceDependencies"]:
             path = self.root / item["path"]
             self.assertEqual(native[str(path.resolve())], "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest())
-        for relative in ("processing/bin/ttconv-pinned.sh", "mise.toml", ".python-version", "src/ordivon_studio/strict_json.py", "processing/bin/native-input.sh"):
+        for relative in ("mise.toml", ".python-version", "src/ordivon_studio/strict_json.py", "processing/bin/native-input.sh"):
             with self.subTest(relative=relative):
                 old = self.discover()
                 path = self.root / relative
@@ -77,11 +77,11 @@ class ProcessingSourceClosureTests(unittest.TestCase):
 
     def test_missing_dependency_is_visible_but_not_admissible(self):
         before = self.discover()
-        (self.root / "processing/bin/ttconv-pinned.sh").unlink()
+        (self.root / "mise.toml").unlink()
         after = self.discover()
         self.assertIsNone(after["sourceClosureDigest"])
         self.assertTrue(after["adapterPresent"])
-        self.assertIn({"path": "processing/bin/ttconv-pinned.sh", "digest": None}, after["sourceDependencies"])
+        self.assertIn({"path": "mise.toml", "digest": None}, after["sourceDependencies"])
         for select in (True, False):
             with self.assertRaisesRegex(ValueError, "source closure unavailable"):
                 self.compile(before, select=select)
@@ -90,15 +90,15 @@ class ProcessingSourceClosureTests(unittest.TestCase):
         row = self.discover()
         old = self.compile(row, select=False)
         self.assertEqual(old["sourceClosureBinding"]["status"], "observed-at-compilation")
-        self.assertEqual(len(old["execution"]["hostDependencies"]), 8)
+        self.assertEqual(len(old["execution"]["hostDependencies"]), 7)
         unbound = self.compile(row, select=False, bind_input=False)
         self.assertNotIn("hostDependencies", unbound["execution"])
         source_only = self.compile(row, bind_input=False)
-        self.assertEqual(len(source_only["execution"]["hostDependencies"]), 7)
+        self.assertEqual(len(source_only["execution"]["hostDependencies"]), 6)
         self.assertNotIn("inputByteBinding", source_only)
 
     def test_closure_is_relocatable_and_scope_is_specific(self):
-        for kind, count in (("av", 5), ("audio", 4), ("otio", 5), ("timed-text", 7)):
+        for kind, count in (("av", 5), ("audio", 4), ("otio", 5), ("timed-text", 6)):
             with self.subTest(kind=kind):
                 row = self.discover(kind)
                 original = next(p for p in processing_profiles(ROOT)["profiles"]

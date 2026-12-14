@@ -10,17 +10,18 @@ from ..contracts import (
     CapabilityDescriptor,
     CapabilityInquiryProjection,
     CapabilityProjection,
-    CapabilityResolution,
     CapabilityRoute,
     CapabilitySearchProjection,
     OwnerDescriptor,
     SystemDescription,
+    status_arguments,
 )
 from ..logic.capability_projection import (
-    candidate_routes_for_search,
+    SearchTerms,
     project_capability_search,
     project_execution_capability,
     project_native_release_capability,
+    rank_capabilities,
 )
 from ..logic.execution_refs import GatewayError
 from ..logic.host_tool_contracts import host_read_transport_route
@@ -32,8 +33,7 @@ from ..logic.readiness_confirmation import (
 )
 from ..logic.readiness_inquiry import project_readiness_inquiry
 from ..logic.runtime_status import valid_runtime_status_envelope, valid_runtime_target_inventory
-from .owner_observation import OwnerStatusObserver
-from .research import resolve_research_capability
+from .owner_observation import OwnerStatusObserver, OwnerStatusResult
 
 _OWNER_ROLES = {
     "runtime.linux": "physical execution owner",
@@ -41,12 +41,11 @@ _OWNER_ROLES = {
     "runtime.harness": "issuer-fenced execution profile of the Linux Runtime owner",
     "host": "external semantic continuity owner",
     "skills": "procedural Skill discovery and exact binding owner",
-    "research.composition": "non-authoritative Research composition metadata",
 }
 
 
 class CapabilityCatalog:
-    """Read-only capability discovery and composition resolution over natural owners.
+    """Read-only capability discovery over natural owners.
 
     This catalog observes owners but never owns their execution, state or completion.
     The GatewayService API is a compatibility façade over this boundary.
@@ -60,6 +59,7 @@ class CapabilityCatalog:
     ) -> None:
         self._caller = caller
         self._routes = routes
+        self._search_terms = tuple(SearchTerms.from_route(r) for r in routes.values())
         self._projection_timeout_seconds = projection_timeout_seconds
         # Hash only the immutable route contract, not transient observation errors,
         # identity-bearing endpoint configuration, or Owner status.
@@ -82,17 +82,13 @@ class CapabilityCatalog:
                 owner_id=owner_id,
                 role=role,
                 configured=(
-                    True
-                    if owner_id == "research.composition"
-                    else (
-                        _configured(self._caller, "host")
-                        or (
-                            host_read_transport_route(self._caller) == "host.read"
-                            and _configured(self._caller, "host.read")
-                        )
-                        if owner_id == "host"
-                        else _configured(self._caller, owner_id)
+                    _configured(self._caller, "host")
+                    or (
+                        host_read_transport_route(self._caller) == "host.read"
+                        and _configured(self._caller, "host.read")
                     )
+                    if owner_id == "host"
+                    else _configured(self._caller, owner_id)
                 ),
             )
             for owner_id, role in _OWNER_ROLES.items()
@@ -113,10 +109,13 @@ class CapabilityCatalog:
                 raise GatewayError(f"unknown capability: {capability}")
             selected = [route]
         else:
-            selected = [self._routes[key] for key in sorted(self._routes)]
-        return await self._describe_routes(selected)
+            selected = list(self._routes.values())
+        projection, _, _ = await self._observe_routes(selected)
+        return projection
 
-    async def _describe_routes(self, selected: list[CapabilityRoute]) -> CapabilityProjection:
+    async def _observe_routes(
+        self, selected: list[CapabilityRoute]
+    ) -> tuple[CapabilityProjection, dict[str, OwnerStatusResult], str]:
         # A search can restrict observations to matching routes before any I/O.
         # Normalize order independently from search ranking for stable digests.
         selected = sorted(selected, key=lambda route: route.capability)
@@ -149,15 +148,16 @@ class CapabilityCatalog:
         if any(route.capability == "artifact.runtime" for route in selected):
             runtime_owners.update(("runtime.linux", "runtime.windows"))
         host_probe = None
-        host_status_route = host_read_transport_route(self._caller)
+        needs_host = any(route.capability == "continuity.external" for route in selected)
+        host_status_route = host_read_transport_route(self._caller) if needs_host else "host"
         async with asyncio.TaskGroup() as probes:
             for owner_id in sorted(runtime_owners):
                 probes.create_task(runtime_description(owner_id))
-            if any(route.capability == "continuity.external" for route in selected) and _configured(
-                self._caller, host_status_route
-            ):
+            if needs_host and _configured(self._caller, host_status_route):
                 host_probe = probes.create_task(
-                    observer.observe(host_status_route, "host.status", {"detail": "summary"})
+                    observer.observe(
+                        host_status_route, "host.status", status_arguments("host.status")
+                    )
                 )
 
         values: list[CapabilityDescriptor] = []
@@ -180,26 +180,6 @@ class CapabilityCatalog:
                         configuration_error=_configuration_error(self._caller, route.owner_id)
                         if not owner_configured
                         else None,
-                    )
-                )
-                continue
-
-            if route.category == "research":
-                values.append(
-                    CapabilityDescriptor(
-                        capability=route.capability,
-                        owner_id=route.owner_id,
-                        category=route.category,
-                        configured=True,
-                        # Local Research metadata is queryable/resolvable; this
-                        # does not establish live provider readiness.
-                        available=False,
-                        context_mode=route.context_mode,  # type: ignore[arg-type]
-                        observation_error=(
-                            "Research composition route only; live provider readiness "
-                            "UNKNOWN. Use capability.resolve for advisory selection."
-                        ),
-                        truth_boundary=route.truth_boundary,
                     )
                 )
                 continue
@@ -303,48 +283,12 @@ class CapabilityCatalog:
                 )
             )
 
-        # The one request-scoped observation cache is also the input to a
-        # falsifiable inquiry: do not rerun Owner calls or replace UNKNOWN with
-        # a guessed negative. Store distinct per-Owner evidence on each result.
-        observed_owner_status = dict(observer.runtime_cache)
+        observations = dict(observer.runtime_cache)
         if host_probe is not None:
-            observed_owner_status["host"] = host_probe.result()
-        owner_configs = {
-            owner_id: (
-                _configured(self._caller, owner_id),
-                _configuration_error(self._caller, owner_id),
-            )
-            for owner_id in (
-                "runtime.linux",
-                "runtime.windows",
-                "runtime.harness",
-                "host",
-                "host.read",
-                "skills",
-            )
-        }
-        # "host" is a natural Owner; "host.read" is merely an optional
-        # transport alias, not a new semantic truth or Security Principal.
-        owner_configs["host.write"] = owner_configs["host"]
-        if host_status_route == "host.read":
-            owner_configs["host"] = owner_configs["host.read"]
-        enriched: list[CapabilityDescriptor] = []
-        for value in values:
-            route = self._routes.get(value.capability)
-            if route is None:
-                enriched.append(value)
-                continue
-            descriptor = value.model_copy(
-                update={"description": route.description, "tags": list(route.tags)}
-            )
-            descriptor._readiness_inquiry = project_readiness_inquiry(
-                descriptor,
-                route,
-                owner_configurations=owner_configs,
-                owner_observations=observed_owner_status,
-            )
-            enriched.append(descriptor)
-        values = enriched
+            observations["host"] = host_probe.result()
+        for descriptor, route in zip(values, selected, strict=True):
+            descriptor.description = route.description
+            descriptor.tags = list(route.tags)
 
         payload = [value.model_dump(mode="json") for value in values]
         digest = (
@@ -358,11 +302,12 @@ class CapabilityCatalog:
                 ).encode("utf-8")
             ).hexdigest()
         )
-        return CapabilityProjection(
+        projection = CapabilityProjection(
             projection_digest=digest,
             route_digest=self._route_digest,
             capabilities=values,
         )
+        return projection, observations, host_status_route
 
     async def capability_inquire(
         self, *, capability: str, verify_read_only: bool = False
@@ -375,11 +320,27 @@ class CapabilityCatalog:
             raise GatewayError(f"unknown capability: {capability}")
 
         async def once() -> CapabilityInquiryProjection:
-            projection = await self.capability_describe(capability)
+            projection, observations, host_transport = await self._observe_routes([route])
             descriptor = projection.capabilities[0]
-            inquiry = descriptor._readiness_inquiry
-            if inquiry is None:
-                raise GatewayError("Gateway readiness inquiry was not assembled")
+            # Only explicit inquiries need witnesses and suggested follow-up checks.
+            configs = {
+                owner: (_configured(self._caller, owner), _configuration_error(self._caller, owner))
+                for owner in status_probe_owners(route.category, route.owner_id)
+            }
+            if "host" in configs:
+                configs["host.write"] = configs["host"]
+                if host_transport == "host.read":
+                    configs["host"] = (
+                        _configured(self._caller, host_transport),
+                        _configuration_error(self._caller, host_transport),
+                    )
+            inquiry = project_readiness_inquiry(
+                descriptor,
+                route,
+                owner_configurations=configs,
+                owner_observations=observations,
+                host_transport=host_transport,
+            )
             return CapabilityInquiryProjection(
                 capability=descriptor.capability,
                 owner_id=descriptor.owner_id,
@@ -451,33 +412,14 @@ class CapabilityCatalog:
         # A miss (or a Research-only match) cannot be delayed by unrelated
         # Windows/Host observations. Filtering on real availability still occurs
         # AFTER observing every matching route, so UNKNOWN is never guessed FALSE.
-        candidates = candidate_routes_for_search(
-            self._routes,
-            query=query,
-            category=category,
-            owner_id=owner_id,
+        ranking = rank_capabilities(
+            self._search_terms, query=query, category=category, owner_id=owner_id
         )
-        projection = await self._describe_routes(candidates)
+        projection, _, _ = await self._observe_routes([self._routes[name] for name in ranking])
         return project_capability_search(
             projection,
             query=query,
-            category=category,
-            owner_id=owner_id,
+            ranking=ranking,
             limit=limit,
             include_unavailable=include_unavailable,
-        )
-
-    async def capability_resolve(
-        self,
-        *,
-        capability: str,
-        workspace_id: str | None = None,
-        agent_id: str | None = None,
-    ) -> CapabilityResolution:
-        return await resolve_research_capability(
-            self._caller,
-            self._routes,
-            capability=capability,
-            workspace_id=workspace_id,
-            agent_id=agent_id,
         )

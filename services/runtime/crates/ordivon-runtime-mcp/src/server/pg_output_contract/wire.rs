@@ -9,6 +9,8 @@ pub(super) enum PgJobSchedulingState {
     Pending,
     Allocated,
     Released,
+    HeldOrphaned,
+    Reserved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -60,6 +62,15 @@ pub(super) struct PgJobSchedulingReadback {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn held_orphaned_roundtrips_without_fabricating_an_allocation() {
+        for state in ["held_orphaned", "reserved"] {
+            let view = json!({"state":state,"request": ResourceScheduling::<ordivon_runtime_core::resource_scheduling::ResourceRequest>::default()});
+            let typed = serde_json::from_value::<PgJobSchedulingReadback>(view.clone()).unwrap();
+            assert_eq!(serde_json::to_value(typed).unwrap(), view);
+        }
+    }
 
     #[test]
     fn exact_scheduler_issue_observation_remains_optional_and_typed() {

@@ -17,8 +17,17 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
+from typing import Literal, TypedDict
+
+if __package__:
+    from .selector_source_contract import matches_source_path, source_partition
+else:
+    if __name__ == "__main__" and sys.flags.safe_path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from selector_source_contract import matches_source_path, source_partition
 
 
 def _source_git_env(*, local_only: bool = False) -> dict[str, str]:
@@ -53,8 +62,8 @@ def exact_commit(repo: Path, oid: str, *, local_only: bool = False) -> str:
     return oid
 
 
-def tree(repo: Path, commit: str, *, local_only: bool = False) -> list[dict]:
-    raw = git(repo, "ls-tree", "-r", "-z", commit, local_only=local_only)
+def tree(repo: Path, commit: str, *, local_only: bool = False, include_trees: bool = False) -> list[dict]:
+    raw = git(repo, "ls-tree", "-rt" if include_trees else "-r", "-z", commit, local_only=local_only)
     entries = []
     for item in raw.split(b"\0"):
         if not item:
@@ -74,37 +83,15 @@ def read_json(repo: Path, commit: str, path: str) -> dict:
 
 
 def read_policy(repo: Path, commit: str) -> dict:
+    if __package__:
+        from .affected_owners import verification_manifest
+    else:
+        from affected_owners import verification_manifest
+
     data = tomllib.loads(git(repo, "show", f"{commit}:tools/repo/owners.toml").decode())
     if data.get("truth_role") != "repository-mechanics-only-not-domain-authority":
         raise ValueError("incorrect repository source-only role")
-    return data
-
-
-def is_match(path: str, rule: str) -> bool:
-    return path.startswith(rule) if rule.endswith("/") else path == rule
-
-
-def source_matches(path: str, policy: dict) -> list[tuple[str, str]]:
-    hit = [("ROOT", o["name"]) for o in policy.get("owners", [])
-           if path.startswith(o["root"])]
-    # Owner roots are strictly unique physical partitions. A source region
-    # may overlap an owner rule, but never grants additional verification rights.
-    if len(hit) > 1:
-        raise ValueError(f"overlapping registered owner roots for {path}")
-    if hit:
-        return hit
-    return [("REGION", region["name"])
-            for region in policy.get("source_regions", [])
-            if any(is_match(path, rule) for rule in region["paths"])
-            and not any(is_match(path, rule) for rule in region.get("exclude", []))]
-
-
-def source_partition(path: str, policy: dict) -> dict:
-    found = source_matches(path, policy)
-    return {"standing": "CLASSIFIED" if len(found) == 1 else
-            "UNASSIGNED" if not found else "AMBIGUOUS",
-            "classification": f"{found[0][0]}:{found[0][1]}" if len(found) == 1 else None,
-            "matches": [f"{kind}:{name}" for kind, name in found]}
+    return verification_manifest(repo, commit, data)
 
 
 def entrypoint_kind(path: str) -> str | None:
@@ -131,9 +118,164 @@ FIELDS = {
 }
 
 
+class BlobRead(TypedDict):
+    path: str
+    blob: str
+    effects: list[Literal["read"]]
+    argv: list[str]
+
+
+_REGULAR_BLOB = re.compile(r"100(?:644|755):blob:[0-9a-f]{40}")
+
+
+def _blob_read(entries: dict[str, str], path: str) -> BlobRead:
+    identity = entries.get(path, "")
+    if not _REGULAR_BLOB.fullmatch(identity):
+        raise ValueError(f"expected regular Git source: {path}")
+    blob = identity.rsplit(":", 1)[1]
+    return {"path": path, "blob": blob, "effects": ["read"],
+            "argv": ["git", "--no-replace-objects", "--no-lazy-fetch",
+                     "--no-optional-locks", "cat-file", "blob", blob]}
+
+
+class EvidenceRead(TypedDict):
+    pointer: str
+    read: BlobRead
+
+
+class UnresolvedEvidence(TypedDict):
+    pointer: str
+    reason: Literal["NON_LIST", "NON_LITERAL", "UNSAFE_COMPONENT", "NOT_IN_TREE",
+                    "AMBIGUOUS_ROOT", "NONREGULAR"]
+
+
+def _evidence_reads(entries: dict[str, str], base: str, node: dict,
+                    pointer: str) -> tuple[list[EvidenceRead], list[UnresolvedEvidence]]:
+    """Observe explicit references. A unique source is neither an action nor consumer proof."""
+    reads: list[EvidenceRead] = []
+    unresolved: list[UnresolvedEvidence] = []
+    for field in (*FIELDS["EVIDENCE"], *FIELDS["CONSUMER"]):
+        if field not in node:
+            continue
+        values = node[field]
+        if not isinstance(values, list):
+            unresolved.append({"pointer": f"{pointer}/{field}", "reason": "NON_LIST"})
+            continue
+        for i, ref in enumerate(values):
+            at = f"{pointer}/{field}/{i}"
+            if isinstance(ref, dict) and "path" in ref:
+                at += "/path"
+                ref = ref["path"]
+            if not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9._/+@-]*", ref):
+                unresolved.append({"pointer": at, "reason": "NON_LITERAL"})
+                continue
+            if any(part in {"", ".", ".."} for part in ref.split("/")):
+                unresolved.append({"pointer": at, "reason": "UNSAFE_COMPONENT"})
+                continue
+            # A tree, symlink or gitlink at either spelling must count before
+            # filtering for regular files. Identical blobs can have distinct paths.
+            matches = {p for p in (ref, base + "/" + ref) if p in entries}
+            if not matches:
+                unresolved.append({"pointer": at, "reason": "NOT_IN_TREE"})
+            elif len(matches) > 1:
+                unresolved.append({"pointer": at, "reason": "AMBIGUOUS_ROOT"})
+            else:
+                target, = matches
+                if not _REGULAR_BLOB.fullmatch(entries[target]):
+                    unresolved.append({"pointer": at, "reason": "NONREGULAR"})
+                else:
+                    reads.append({"pointer": at, "read": _blob_read(entries, target)})
+    return reads, unresolved
+
+
+def _next_read(entries: dict[str, str], path: str, plan: dict, node: dict) -> BlobRead | None:
+    """Only a typed source read may select an object. No shell, task or authority."""
+    action = node.get("nextAction")
+    if action is None or isinstance(action, str):
+        return None
+    owner, _, name = path.rpartition("/planning/")
+    version = plan.get("schemaVersion")
+    if (not owner or name != "lego-plan-r1.json" or type(version) is not int or version != 1
+            or not isinstance(action, dict) or set(action) != {"effects", "path"} or action["effects"] != ["read"]):
+        raise ValueError(f"{path}#{node['id']}: unsupported nextAction")
+    ref = action["path"]
+    if (not isinstance(ref, str) or ref != ref.strip() or "\\" in ref or ":" in ref
+            or any(part in {"", ".", ".."} for part in ref.split("/"))
+            or any(ord(c) < 32 for c in ref)):
+        raise ValueError(f"{path}#{node['id']}: expected canonical owner-relative path")
+    target = f"{owner}/{ref}"
+    project = plan.get("project")
+    evidence = project.get("sourceEvidence") if isinstance(project, dict) else None
+    if (not isinstance(evidence, list) or ref.startswith(owner + "/")
+            or evidence.count(ref) + evidence.count(target) != 1):
+        raise ValueError(f"{path}#{node['id']}: expected one sourceEvidence binding for {target}")
+    local = node.get("evidence")
+    if not isinstance(local, list) or (ref not in local and target not in local):
+        raise ValueError(f"{path}#{node['id']}: target is outside node evidence")
+    return _blob_read(entries, target)
+
+
+def _plan_paths(paths: set[str]) -> list[str]:
+    return sorted(p for p in paths if p.endswith(".json")
+                  and "lego-plan" in p.rsplit("/", 1)[-1].lower())
+
+
+def _plan_nodes(path: str, nodes: list) -> dict[str, dict]:
+    local_ids = {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            raise ValueError(f"{path}: a node is not a JSON object")
+        local = node.get("id")
+        if not isinstance(local, str) or not local:
+            raise ValueError(f"{path}: node ID is missing or empty")
+        if local in local_ids:
+            raise ValueError(f"{path}: duplicate local node ID {local}")
+        local_ids[local] = node
+    return local_ids
+
+
+def node_query(repo: Path, source: str, ref: str | None) -> dict:
+    exact_commit(repo, source, local_only=True)
+    entries = {e["path"]: e["sourceIdentity"]
+               for e in tree(repo, source, local_only=True, include_trees=True)}
+    paths = {p for p, identity in entries.items() if not identity.startswith("040000:")}
+    if ref is not None:
+        paths.intersection_update({ref.partition("#")[0]})
+    nodes = []
+    for path in _plan_paths(paths):
+        observation = _blob_read(entries, path)
+        raw = git(repo, "cat-file", "blob", observation["blob"], local_only=True)
+        obj = _strict_json(raw.decode("utf-8"), path)
+        if not isinstance(obj, dict) or "#" in path:
+            raise ValueError(f"invalid plan: {path}")
+        if not isinstance(obj.get("nodes"), list):
+            continue
+        if obj.get("kind") != "ordivon.project-lego-plan":
+            raise ValueError(f"unexpected plan kind: {path}")
+        for i, (local, node) in enumerate(_plan_nodes(path, obj["nodes"]).items()):
+            if "#" in local or local != local.strip():
+                raise ValueError(f"{path}: ambiguous local ID")
+            pointer = f"/nodes/{i}"
+            base, _, _ = path.rpartition("/planning/")
+            reads, gaps = _evidence_reads(entries, base, node, pointer)
+            state = node.get("state")
+            nodes.append({"nodeRef": f"{path}#{local}", "pointer": pointer,
+                          "declaredState": state if isinstance(state, str) else None,
+                          "evidenceReads": reads, "unresolvedEvidence": gaps,
+                          "localId": local, "observation": observation,
+                          "nextAction": _next_read(entries, path, obj, node)})
+    result = {"sourceCut": source, "shell": False, "removeEnvironmentPrefixes": ["GIT_"],
+              "execution": "NOT_RUN", "authorityGranted": False}
+    if ref is None:
+        return {**result, "nodes": nodes}
+    hits = [row for row in nodes if row["nodeRef"] == ref]
+    if len(hits) != 1:
+        raise ValueError("expected a unique plan path#localId at the requested source cut")
+    return {**result, "node": hits[0]}
+
+
 def plans(repo: Path, source: str, source_paths: set[str]) -> dict:
-    selected = sorted(p for p in source_paths if p.endswith(".json")
-                      and "lego-plan" in p.rsplit("/", 1)[-1].lower())
+    selected = _plan_paths(source_paths)
     rows = []
     edge_rows = []
     opaque = []
@@ -143,16 +285,8 @@ def plans(repo: Path, source: str, source_paths: set[str]) -> dict:
         if not isinstance(nodes, list):
             opaque.append({"plan": path, "standing": "NON_NODE_PLAN_SHAPE", "kind": obj.get("kind")})
             continue
-        local_ids = set()
-        for node in nodes:
-            if not isinstance(node, dict):
-                raise ValueError(f"{path}: a node is not a JSON object")
-            local = node.get("id")
-            if not isinstance(local, str) or not local:
-                raise ValueError(f"{path}: node ID is missing or empty")
-            if local in local_ids:
-                raise ValueError(f"{path}: duplicate local node ID {local}")
-            local_ids.add(local)
+        local_ids = _plan_nodes(path, nodes)
+        for local, node in local_ids.items():
             shape = ("RESPONSIBILITY_NODE" if all(k in node for k in ("kind", "responsibility"))
                      else "OTHER_NODE_SHAPE")
             present = {k: declared_values(node, v) for k, v in FIELDS.items()}
@@ -204,7 +338,7 @@ def classification(repo: Path, source: str, proposed: str | None = None) -> dict
             (len(rule), x, rule)
             for x in placement.get("mappings", [])
             for rule in x.get("sourcePaths", [])
-            if is_match(path, rule)
+            if matches_source_path(path, rule)
         ]
         # Structure R2 deliberately has broad and narrow nested source rules.
         # Longest-prefix precedence is a projection policy, not evidence that
@@ -403,9 +537,9 @@ def active_source_cells(
             name = zone[len("REGION:"):]
             found = [rule for row in policy.get("source_regions", [])
                      if row["name"] == name
-                     and not any(is_match(path, excluded)
+                     and not any(matches_source_path(path, excluded)
                                  for excluded in row.get("exclude", []))
-                     for rule in row["paths"] if is_match(path, rule)]
+                     for rule in row["paths"] if matches_source_path(path, rule)]
             if len(found) != 1:
                 raise ValueError("physical region source path does not match")
             return found[0] if found[0].endswith("/") else ""
@@ -617,7 +751,7 @@ def derived_problem_legos(
     mapping_witnesses: dict[tuple[str, str], list[dict]] = collections.defaultdict(list)
     for path in inventory["sourcePaths"]:
         matches = [(len(rule), item, rule) for item in maps
-                   for rule in item.get("sourcePaths", []) if is_match(path["path"], rule)]
+                   for rule in item.get("sourcePaths", []) if matches_source_path(path["path"], rule)]
         longest = max((x[0] for x in matches), default=0)
         selected = [(item, rule) for length, item, rule in matches if length == longest]
         for m, rule in selected:
@@ -742,13 +876,17 @@ def derived_problem_legos(
 
 
 def _load_strict_authority_observation_json(path: Path) -> object:
+    return _strict_json(path.read_text(encoding="utf-8"), "authority observation")
+
+
+def _strict_json(raw: str, subject: str) -> object:
     """Reject ambiguous raw JSON before evidence identity or source-cut checks.
 
     stdlib json.loads otherwise silently overwrites duplicate object members and
     admits nonstandard NaN/Infinity constants, even in ignored envelope fields.
     """
     def reject_constant(value: str) -> object:
-        raise ValueError(f"non-standard JSON constant in authority observation: {value}")
+        raise ValueError(f"non-standard JSON constant in {subject}: {value}")
 
     def finite_float(token: str) -> float:
         # 1e309 is legal JSON syntax but Python decodes it to Infinity without
@@ -757,19 +895,19 @@ def _load_strict_authority_observation_json(path: Path) -> object:
 
         value = float(token)
         if not math.isfinite(value):
-            raise ValueError("non-standard nonfinite authority observation JSON number")
+            raise ValueError(f"non-standard nonfinite {subject} JSON number")
         return value
 
     def unique_members(pairs: list[tuple[str, object]]) -> dict:
         result: dict[str, object] = {}
         for key, value in pairs:
             if key in result:
-                raise ValueError(f"duplicate authority observation JSON field: {key}")
+                raise ValueError(f"duplicate {subject} JSON field: {key}")
             result[key] = value
         return result
 
     return json.loads(
-        path.read_text(encoding="utf-8"),
+        raw,
         parse_constant=reject_constant, parse_float=finite_float,
         object_pairs_hook=unique_members,
     )
@@ -1214,6 +1352,13 @@ def _python_module_path(
     return ".".join(parts), root
 
 
+def is_python_source(row: dict) -> bool:
+    """Only regular Git paths can supply or consume static Python import hints."""
+    return row["path"].endswith(".py") and row["sourceIdentity"].startswith(
+        ("100644:blob:", "100755:blob:")
+    )
+
+
 def static_python_import_frontier(repo: Path, source: str,
                                   focus_prefix: str | None = None) -> dict:
     """Exact-Git AST import hints. Never proves actual import/call/consumer closure."""
@@ -1233,20 +1378,18 @@ def _static_python_import_frontiers(repo: Path, source: str, focus_prefixes) -> 
     py = [row for row in tree(repo, source) if row["path"].endswith(".py")]
     by_module: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
     by_path = {}
-    package_inits = {row["path"] for row in py
-                     if row["path"].endswith("/__init__.py")
-                     and row["sourceIdentity"].startswith(
-                         ("100644:blob:", "100755:blob:"))}
-    for row in py:
-        candidate = _python_module_path(row["path"], package_inits)
+    # Keep nonregular paths for skippedPaths, never for module resolution.
+    regular = {row["path"]: row["sourceIdentity"].split(":")[-1]
+               for row in py if is_python_source(row)}
+    package_inits = {path for path in regular if path.endswith("/__init__.py")}
+    for path in regular:
+        candidate = _python_module_path(path, package_inits)
         if candidate:
-            by_path[row["path"]] = candidate
-            by_module[candidate[0]].append((row["path"], candidate[1]))
+            by_path[path] = candidate
+            by_module[candidate[0]].append((path, candidate[1]))
     # Single Git batch ensures we never follow symlinks, inspect mutable
     # checkout contents or import the inspected module.
-    valid = [x for x in py if x["sourceIdentity"].startswith(
-        ("100644:blob:", "100755:blob:"))]
-    oids = sorted({row["sourceIdentity"].split(":")[-1] for row in valid})
+    oids = sorted(set(regular.values()))
     proc = subprocess.run(
         ["git", "--no-replace-objects", "-C", str(repo), "cat-file", "--batch"],
         input="".join(oid + "\n" for oid in oids).encode("ascii"),
@@ -1275,8 +1418,8 @@ def _static_python_import_frontiers(repo: Path, source: str, focus_prefixes) -> 
     skipped = []
     for row in py:
         path = row["path"]
-        oid = row["sourceIdentity"].split(":")[-1]
-        if oid not in by_oid:
+        oid = regular.get(path)
+        if oid is None or oid not in by_oid:
             skipped.append({"path": path, "reason": "NONREGULAR_OR_TOO_LARGE_GIT_BLOB"})
             continue
         try:
@@ -2040,7 +2183,21 @@ def main() -> int:
     parser.add_argument("--cell-max-depth", type=int, default=6)
     parser.add_argument("--lookup-path", action="append", default=[],
                         help="small exact-Git source/path query; repeat for multiple files")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--node-index", action="store_true",
+                           help="list pinned Git reads for declared nodes")
+    selection.add_argument("--node-ref", help="one pinned node read by exact plan path#localId")
     args = parser.parse_args()
+    if args.node_index or args.node_ref is not None:
+        if any(value != parser.get_default(key) for key, value in vars(args).items()
+               if key not in {"source_cut", "repo", "node_index", "node_ref"}):
+            parser.error("node reads are separate from other projections")
+        try:
+            result = node_query(args.repo, args.source_cut, args.node_ref)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, sort_keys=True))
+        return 0
     if args.scope_census:
         if (args.problem_legos or args.reference_path or args.inverse_doc_prefix
                 or args.inverse_doc_after is not None or args.inverse_doc_limit != 48

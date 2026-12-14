@@ -69,7 +69,14 @@ impl Model {
                     return Reply::Blocked;
                 }
                 self.terminal = Some(state);
-                self.events.push(("PROCESS_EXITED", 100));
+                self.events.push((
+                    if state == "orphaned" {
+                        "RESERVATION_HELD_ORPHANED"
+                    } else {
+                        "PROCESS_EXITED"
+                    },
+                    100,
+                ));
                 self.events.push(("JOB_TERMINAL", 100));
                 Reply::Committed
             }
@@ -146,7 +153,7 @@ fn concurrent_history_oracle_rejects_two_terminal_winners_and_stale_cas() {
     assert!(!valid.is_empty());
     assert!(valid.iter().all(|m| m.events
         == [
-            ("PROCESS_EXITED", 100),
+            ("RESERVATION_HELD_ORPHANED", 100),
             ("JOB_TERMINAL", 100),
             ("STOP_REQUESTED", 10)
         ]));
@@ -265,6 +272,14 @@ fn check(
         snapshot.finished_at_ms,
         model.terminal.map(|_| input.created_at_ms + 100)
     );
+    let active = scratch
+        .admin
+        .query(PgAdmissionStore::ACTIVE_ALLOCATIONS_SQL, &[])
+        .unwrap();
+    assert_eq!(
+        active.len(),
+        usize::from(matches!(model.terminal, None | Some("orphaned")))
+    );
     let rows = scratch.admin.query(
         "SELECT event_sequence,event_type,observed_at_ms FROM job_events WHERE job_id=$1 ORDER BY event_sequence",
         &[&input.job_id],
@@ -294,34 +309,25 @@ fn observed_events(scratch: &mut Scratch, input: &PgAdmissionInput) -> Vec<(Stri
     ).unwrap().iter().map(|r| (r.get(0), r.get::<_, i64>(1) - input.created_at_ms)).collect()
 }
 
-fn race<const N: usize>(dsn: &str, ops: [Op; N]) -> (usize, usize) {
-    let mut scratch = Scratch::new(dsn);
-    scratch.qualify();
-    let input = payload("history-key", "history-job", "history-ws", 1);
-    let mut reader = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
-    let mut setup = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
-    assert_eq!(
-        setup.admit(&input).unwrap(),
-        PgAdmissionOutcome::Created(input.job_id.clone())
-    );
-    check(&mut scratch, &mut reader, &input, &Model::default());
-
-    let mut workers: Vec<_> = ops
-        .into_iter()
-        .map(|op| {
-            let mut store = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
-            store
-                .client
-                .batch_execute("SET statement_timeout='15s'")
-                .unwrap();
-            let pid: i32 = store
-                .client
-                .query_one("SELECT pg_backend_pid()", &[])
-                .unwrap()
-                .get(0);
-            (op, store, pid)
-        })
-        .collect();
+pub(super) fn overlapping_writers<const N: usize, O: Send + 'static, R: Send + 'static>(
+    scratch: &mut Scratch,
+    dsn: &str,
+    ops: [O; N],
+    operation: impl FnOnce(&mut PgAdmissionStore, O) -> R + Clone + Send + 'static,
+) -> (i64, [R; N]) {
+    let workers = ops.map(|op| {
+        let mut store = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
+        store
+            .client
+            .batch_execute("SET statement_timeout='15s'")
+            .unwrap();
+        let pid: i32 = store
+            .client
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        (op, store, pid)
+    });
     let pids: Vec<i32> = workers.iter().map(|(_, _, pid)| *pid).collect();
     // Positive database barrier, not sleep-based scheduling. The actual
     // production transactions acquire this same advisory xact lock.
@@ -329,13 +335,10 @@ fn race<const N: usize>(dsn: &str, ops: [Op; N]) -> (usize, usize) {
         .admin
         .query_one("SELECT pg_advisory_lock($1)", &[&LOCK])
         .unwrap();
-    let handles: Vec<_> = workers
-        .drain(..)
-        .map(|(op, mut store, _)| {
-            let input = input.clone();
-            thread::spawn(move || invoke(&mut store, &input, op))
-        })
-        .collect();
+    let handles = workers.map(|(op, mut store, _)| {
+        let operation = operation.clone();
+        thread::spawn(move || operation(&mut store, op))
+    });
     let deadline = Instant::now() + Duration::from_secs(5);
     let overlap = loop {
         let count: i64 = scratch.admin.query_one(
@@ -356,16 +359,32 @@ fn race<const N: usize>(dsn: &str, ops: [Op; N]) -> (usize, usize) {
         .query_one("SELECT pg_advisory_unlock($1)", &[&LOCK])
         .unwrap()
         .get(0);
-    let replies: Vec<Reply> = handles
-        .into_iter()
-        .map(|handle| handle.join().unwrap())
-        .collect();
+    let replies = handles.map(|handle| handle.join().unwrap());
     assert!(
         overlap && unlocked,
         "all {N} actual writer transactions must overlap at the PG lock"
     );
+    (before, replies)
+}
+
+fn race<const N: usize>(dsn: &str, ops: [Op; N]) -> (usize, usize) {
+    let mut scratch = Scratch::new(dsn);
+    scratch.qualify();
+    let input = payload("history-key", "history-job", "history-ws", 1);
+    let mut reader = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
+    let mut setup = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
+    assert_eq!(
+        setup.admit(&input).unwrap(),
+        PgAdmissionOutcome::Created(input.job_id.clone())
+    );
+    allocate_fixture(&mut scratch, &input);
+    check(&mut scratch, &mut reader, &input, &Model::default());
+
+    let proposal = input.clone();
+    let (before, replies) = overlapping_writers(&mut scratch, dsn, ops, move |store, op| {
+        invoke(store, &proposal, op)
+    });
     assert_eq!(before, 3, "no committed effect before release of barrier");
-    let replies: [Reply; N] = replies.try_into().expect("one reply per actor");
     assert!(
         replies.contains(&Reply::Committed) || replies.contains(&Reply::Recorded),
         "at least one original operation must commit"

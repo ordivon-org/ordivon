@@ -2,8 +2,10 @@
 -- Install in the same private, qualified Runtime schema under the existing
 -- admission fence. A new witness version is required at cutover; pre-upgrade
 -- count/latest observations are not interchangeable with persistent generation.
--- Grant the qualified writer SELECT/INSERT/UPDATE on this projection before
--- admitting new Jobs. Do not grant DELETE/TRUNCATE on the projection.
+-- The schema owner must bind the existing qualified writer in the same
+-- session with set_config('ordivon.activity_writer_role', role, false).
+-- Grant projection DML atomically with the backfill and trigger installation.
+-- Do not create a role, qualify a writer, or grant DELETE/TRUNCATE here.
 BEGIN;
 DO $$ BEGIN
  IF current_schema() IS NULL OR current_schema() IN ('public','information_schema')
@@ -13,6 +15,20 @@ DO $$ BEGIN
 END $$;
 SELECT pg_advisory_xact_lock(79245017);
 LOCK TABLE jobs IN SHARE ROW EXCLUSIVE MODE;
+-- Validate the explicit existing writer before publishing any schema changes.
+DO $$
+DECLARE
+ writer_name text := current_setting('ordivon.activity_writer_role', true);
+ writer_oid oid;
+BEGIN
+ SELECT oid INTO writer_oid FROM pg_roles WHERE rolname::text = writer_name;
+ IF writer_oid IS NULL
+    OR NOT has_schema_privilege(writer_oid,current_schema(),'USAGE')
+    OR NOT has_table_privilege(writer_oid,'jobs'::regclass,'SELECT')
+    OR NOT has_table_privilege(writer_oid,'jobs'::regclass,'INSERT') THEN
+   RAISE EXCEPTION 'Existing Runtime activity writer role must be explicitly bound';
+ END IF;
+END $$;
 CREATE TABLE workspace_job_activity(
  workspace_id text PRIMARY KEY,
  generation bigint NOT NULL CHECK(generation > 0),
@@ -74,4 +90,10 @@ END $$;
 CREATE TRIGGER runtime_job_birth_immutable
  BEFORE UPDATE OF job_id,workspace_id,created_at_ms ON jobs
  FOR EACH ROW EXECUTE FUNCTION runtime_job_birth_immutable();
+-- Grant only the projection privileges needed by the existing Job trigger.
+-- The operator retains role selection and physical writer qualification.
+DO $$ BEGIN
+ EXECUTE format('GRANT SELECT,INSERT,UPDATE ON TABLE %I.workspace_job_activity TO %I',
+                current_schema(),current_setting('ordivon.activity_writer_role'));
+END $$;
 COMMIT;

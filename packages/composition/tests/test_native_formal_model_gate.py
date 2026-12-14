@@ -92,13 +92,19 @@ def test_formal_toolchain_uses_runtime_verified_public_admission():
     assert 'export ORDIVON_TLA_TOOLS_JAR="$("$runtime_root/scripts/tla-formal" ensure)"' in formal
     repo = ROOT.parents[1]
     policy = tomllib.loads((repo / "tools/repo/dependency_contracts.toml").read_text())
-    assert any(
-        row["from_owner"] == "composition"
-        and row["to_owner"] == "runtime"
-        and row["source_glob"] == "packages/composition/mise.toml"
-        and row["kind"] == "PUBLIC_PINNED_FORMAL_TOOLCHAIN"
+    project = ROOT.relative_to(repo).as_posix()
+    (edge,) = (
+        row
         for row in policy["seams"]
+        if row["source_glob"] == project + "/mise.toml"
+        and row["kind"] == "PUBLIC_PINNED_FORMAL_TOOLCHAIN"
     )
+    fragment = edge["allowed_fragment"]
+    assert f'runtime_root="$(realpath {fragment})"' in formal.splitlines()
+    provider = (ROOT / fragment).resolve(strict=True)
+    assert provider == repo / "services" / "runtime"
+    assert edge["from_owner"] == "//" + project
+    assert edge["to_owner"] == "//" + provider.relative_to(repo).as_posix()
 
 
 def test_same_work_wrong_source_cut_reachable_and_rejected():

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -47,9 +48,7 @@ def collect_snapshot(
             observations.extend(collector())
         except Exception as error:  # provider failure is evidence; do not erase other observations
             failures.append({"provider": provider, "errorType": type(error).__name__, "message": str(error)[:500]})
-    counts: dict[str, int] = {}
-    for item in observations:
-        counts[item["provider"]] = counts.get(item["provider"], 0) + 1
+    counts = dict(Counter(item["provider"] for item in observations))
     payload = {
         "schemaVersion": 1,
         "kind": SNAPSHOT_KIND,

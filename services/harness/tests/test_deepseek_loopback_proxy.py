@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import os
+import ssl
 import unittest
 from unittest.mock import patch
+
+import certifi
 
 from ordivon_harness.ordivon import deepseek
 
@@ -96,7 +99,7 @@ class DeepSeekLoopbackProxyTests(unittest.TestCase):
             )
 
     def test_httpx_handle_binds_only_validated_proxy_and_preserves_request(self) -> None:
-        with patch.object(deepseek.httpx, "AsyncClient", _AsyncClient):
+        with patch.object(deepseek.httpx2, "AsyncClient", _AsyncClient):
             handle = deepseek._HttpxPostHandle(
                 "https://api.deepseek.com/chat/completions",
                 headers={
@@ -114,6 +117,15 @@ class DeepSeekLoopbackProxyTests(unittest.TestCase):
         client = _AsyncClient.instances[0]
         self.assertEqual(client.kwargs["proxy"], "http://127.0.0.1:19081")
         self.assertFalse(client.kwargs["trust_env"])
+        context = client.kwargs["verify"]
+        expected = ssl.create_default_context(cafile=certifi.where())
+        self.assertIsInstance(context, ssl.SSLContext)
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertEqual(
+            set(context.get_ca_certs(binary_form=True)),
+            set(expected.get_ca_certs(binary_form=True)),
+        )
         self.assertFalse(client.kwargs["follow_redirects"])
         self.assertTrue(client.kwargs["http1"])
         self.assertFalse(client.kwargs["http2"])
@@ -126,7 +138,7 @@ class DeepSeekLoopbackProxyTests(unittest.TestCase):
         self.assertEqual(body, b"{}")
 
     def test_direct_httpx_path_has_no_proxy(self) -> None:
-        with patch.object(deepseek.httpx, "AsyncClient", _AsyncClient):
+        with patch.object(deepseek.httpx2, "AsyncClient", _AsyncClient):
             handle = deepseek._HttpxPostHandle(
                 "https://api.deepseek.com/chat/completions",
                 headers={},

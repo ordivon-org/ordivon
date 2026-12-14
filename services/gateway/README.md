@@ -551,12 +551,11 @@ For tools installed on a node, see the [Workstation live inventory]
 use the [Capability Catalog](../../catalogs/capabilities/README.md) and
 relevant Agent Skill. None changes Gateway routing or execution authority.
 
-Research route discovery differs from executable provider discovery: its
-configured=true means that the local composition resolver exists, while
-available=false and an UNKNOWN observation explicitly mean that no live
-scientific tool/provider readiness has been proved. Research remains queryable
-through default capability.search and resolvable via capability.resolve;
-includeUnavailable=false must not treat advisory routes as live-ready tools.
+Research procedure selection uses the existing native Skills Owner
+(`skills.call` with `search` / `resolve` / `read`) and actual Study-local CLI
+and tools. These are advisory binding or physical execution evidence, not
+scientific acceptance or publication authorization. Gateway has no separate
+Research route table or composition resolver.
 The existing search contract deliberately retains entries with an observation
 error (UNKNOWN) even under includeUnavailable=false; consumers MUST inspect
 each returned descriptor's available and observation_error fields rather than
@@ -597,6 +596,28 @@ Request authorization stays in Gateway/Host/Security at runtime. For a real
 identity, route or policy migration, validate the affected consumers through
 the existing Owner and Security interfaces. Do not read another service's
 private credential store. No extra deployment role or policy engine is needed.
+
+**Optional offline check of two already-authorized policy observations.** The normal
+post-restart check above is unchanged. If your authorized acceptance client already
+observed one expected permit and one expected refusal using the PDP's
+`X-Ordivon-Policy-Standing: v1`, pipe their captures (allow first) to:
+
+```sh
+python3 packaging/check_running_release.py --check-policy-pair \
+  "$EXPECTED_REGO_SHA256" "$EXPECTED_ALLOW_INPUT_SHA256" "$EXPECTED_DENY_INPUT_SHA256" "$MAX_AGE_SECONDS"
+```
+
+Supply the three `sha256:<hex>` expectations from the reviewed policy and intended
+canary wire bytes, independently of the captures. Standard input is a JSON array
+of two records, each with exactly `requestId`, `requestBodyB64` (the actual sent
+UTF-8 JSON bytes, **not** reserialized JSON), `responseStatus`, `responseRequestId`
+(the echoed HTTP header) and `responseBody` (the returned JSON object). Do not pass
+HTTP headers, tokens or private policy data. The check does not contact the PDP,
+issue a permit or attest capture origin. Exit 0 means only that the supplied
+observations match the declared canaries and age window, in one instance with one
+policy and data commitment. Exit 3 means the pair was not established, not that an
+operator was denied. Neither outcome changes the ordinary release-readiness result.
+
 
 ## Linux PG Runtime business delivery (official MCP SDK)
 

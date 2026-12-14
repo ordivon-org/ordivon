@@ -13,120 +13,120 @@ scan_mode = "active-source-and-manifest-dependency-seams"
 # They do not transfer truth ownership and do not authorize arbitrary access to the target owner.
 
 [[seams]]
-from_owner = "harness"
-to_owner = "security"
+from_owner = "//services/harness"
+to_owner = "//platform/security"
 source_glob = "services/harness/scripts/agent_automation_release.py"
 allowed_fragment = "platform/security"
 kind = "PUBLIC_OWNER_LOCATOR"
 contract_ref = "docs/migration/acceptance/HARNESS_SECURITY_OWNER_CONSUMER_CUTOVER_ACCEPTANCE_20260921.md"
 
 [[seams]]
-from_owner = "harness"
-to_owner = "security"
+from_owner = "//services/harness"
+to_owner = "//platform/security"
 source_glob = "services/harness/scripts/browser_security_*.py"
 allowed_fragment = "platform/security"
 kind = "PUBLIC_OWNER_LOCATOR"
 contract_ref = "docs/migration/acceptance/HARNESS_SECURITY_OWNER_CONSUMER_CUTOVER_ACCEPTANCE_20260921.md"
 
 [[seams]]
-from_owner = "harness"
-to_owner = "security"
+from_owner = "//services/harness"
+to_owner = "//platform/security"
 source_glob = "services/harness/scripts/browserless_image_promotion.py"
 allowed_fragment = "platform/security"
 kind = "PUBLIC_OWNER_LOCATOR"
 contract_ref = "docs/migration/acceptance/HARNESS_SECURITY_OWNER_CONSUMER_CUTOVER_ACCEPTANCE_20260921.md"
 
 [[seams]]
-from_owner = "harness"
-to_owner = "security"
+from_owner = "//services/harness"
+to_owner = "//platform/security"
 source_glob = "services/harness/tests/test_security_owner_locator.py"
 allowed_fragment = "platform/security"
 kind = "TEST_ONLY_OWNER_LOCATOR"
 contract_ref = "docs/migration/acceptance/HARNESS_SECURITY_OWNER_CONSUMER_CUTOVER_ACCEPTANCE_20260921.md"
 
 [[seams]]
-from_owner = "web"
-to_owner = "security"
+from_owner = "//apps/web"
+to_owner = "//platform/security"
 source_glob = "apps/web/src/security-agent-verifier.ts"
 allowed_fragment = "platform/security/contracts/agent-request-verifier-v1/"
 kind = "PUBLIC_SOURCE_CONTRACT"
 contract_ref = "platform/security/contracts/agent-request-verifier-v1/README.md"
 
 [[seams]]
-from_owner = "web"
-to_owner = "security"
+from_owner = "//apps/web"
+to_owner = "//platform/security"
 source_glob = "apps/web/src/agent-authority.ts"
 allowed_fragment = "platform/security/contracts/agent-admission-v1/"
 kind = "PUBLIC_SOURCE_CONTRACT"
 contract_ref = "platform/security/contracts/agent-admission-v1/README.md"
 
 [[seams]]
-from_owner = "web"
-to_owner = "security"
+from_owner = "//apps/web"
+to_owner = "//platform/security"
 source_glob = "apps/web/agent-native-e2e.sh"
 allowed_fragment = "platform/security"
 kind = "E2E_OWNER_LOCATOR"
 contract_ref = "apps/web/README.md"
 
 [[seams]]
-from_owner = "media"
-to_owner = "artifact"
+from_owner = "//capabilities/media"
+to_owner = "//capabilities/artifact"
 source_glob = "capabilities/media/src/ordivon_studio/agent_surface.py"
 allowed_fragment = "capabilities/artifact"
 kind = "READ_ONLY_OWNER_PROJECTION"
 contract_ref = "capabilities/media/docs/creative-capability-core.md"
 
 [[seams]]
-from_owner = "media"
-to_owner = "artifact"
+from_owner = "//capabilities/media"
+to_owner = "//capabilities/artifact"
 source_glob = "capabilities/media/tests/test_creative_index.py"
 allowed_fragment = "capabilities/artifact"
 kind = "TEST_ONLY_OWNER_PROJECTION"
 contract_ref = "capabilities/media/docs/creative-capability-core.md"
 
 [[seams]]
-from_owner = "workstation"
-to_owner = "distribution"
+from_owner = "//platform/workstation"
+to_owner = "//capabilities/distribution"
 source_glob = "platform/workstation/scripts/accept-n8n-distribution-adapter-smoke.sh"
 allowed_fragment = "capabilities/distribution/evidence/"
 kind = "ACCEPTANCE_EVIDENCE_BINDING"
 contract_ref = "platform/workstation/docs/N8N_DISTRIBUTION_ADAPTER_SMOKE.md"
 
 [[seams]]
-from_owner = "workstation"
-to_owner = "distribution"
+from_owner = "//platform/workstation"
+to_owner = "//capabilities/distribution"
 source_glob = "platform/workstation/tests/test_distribution_adapter_source_binding.py"
 allowed_fragment = "capabilities/distribution/evidence/"
 kind = "TEST_ONLY_EVIDENCE_BINDING"
 contract_ref = "platform/workstation/docs/N8N_DISTRIBUTION_ADAPTER_SMOKE.md"
 
 [[seams]]
-from_owner = "workstation"
-to_owner = "game"
+from_owner = "//platform/workstation"
+to_owner = "//domains/game"
 source_glob = "platform/workstation/tests/test_workstation_consequences.py"
 allowed_fragment = "domains/game"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 contract_ref = "platform/workstation/README.md"
 
 [[seams]]
-from_owner = "workstation"
-to_owner = "media"
+from_owner = "//platform/workstation"
+to_owner = "//capabilities/media"
 source_glob = "platform/workstation/tests/test_workstation_consequences.py"
 allowed_fragment = "capabilities/media"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 contract_ref = "platform/workstation/README.md"
 
 [[seams]]
-from_owner = "web"
-to_owner = "security"
+from_owner = "//apps/web"
+to_owner = "//platform/security"
 source_glob = "apps/web/package.json"
 allowed_fragment = "platform/security/contracts/agent-request-verifier-v1"
 kind = "PUBLIC_PACKAGE_DEPENDENCY"
 contract_ref = "platform/security/contracts/agent-request-verifier-v1/README.md"
 
 [[seams]]
-from_owner = "web"
-to_owner = "security"
+from_owner = "//apps/web"
+to_owner = "//platform/security"
 source_glob = "apps/web/test/verification-entry.test.ts"
 allowed_fragment = "platform/security/contracts/agent-request-verifier-v1"
 kind = "TEST_ONLY_ENVIRONMENT_BINDING"
@@ -137,24 +137,24 @@ contract_ref = "platform/security/contracts/agent-request-verifier-v1/README.md"
 # This is test-only: no production dependency, alternative Store, or
 # delegation of physical authority to the Gateway or Harness.
 [[seams]]
-from_owner = "gateway"
-to_owner = "harness"
+from_owner = "//services/gateway"
+to_owner = "//services/harness"
 source_glob = "services/gateway/tests/test_pg_real_runtime_owner.py"
 allowed_fragment = "ordivon_harness.agent_plugin"
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
 contract_ref = "services/harness/rust-migration/consumer-acceptance/real_native_pg_temporal_boundary.md"
 
 [[seams]]
-from_owner = "gateway"
-to_owner = "harness"
+from_owner = "//services/gateway"
+to_owner = "//services/harness"
 source_glob = "services/gateway/tests/test_pg_real_runtime_owner.py"
 allowed_fragment = "ordivon_harness.plugin_gateway_effect"
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
 contract_ref = "services/harness/rust-migration/consumer-acceptance/real_native_pg_temporal_boundary.md"
 
 [[seams]]
-from_owner = "gateway"
-to_owner = "harness"
+from_owner = "//services/gateway"
+to_owner = "//services/harness"
 source_glob = "services/gateway/tests/test_pg_real_runtime_owner.py"
 allowed_fragment = "ordivon_harness.runtime_port"
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
@@ -162,8 +162,8 @@ contract_ref = "services/harness/rust-migration/consumer-acceptance/real_native_
 
 # Harness consumes only Runtime's SHA-verified public upstream checker.
 [[seams]]
-from_owner = "harness"
-to_owner = "runtime"
+from_owner = "//services/harness"
+to_owner = "//services/runtime"
 source_glob = "services/harness/mise.toml"
 allowed_fragment = "../../services/runtime"
 kind = "PUBLIC_PINNED_FORMAL_TOOLCHAIN"
@@ -171,8 +171,8 @@ contract_ref = "services/runtime/formal/README.md"
 
 # Public digest-verified upstream Formal toolchain; not Runtime Job/Attempt state.
 [[seams]]
-from_owner = "composition"
-to_owner = "runtime"
+from_owner = "//packages/composition"
+to_owner = "//services/runtime"
 source_glob = "packages/composition/mise.toml"
 allowed_fragment = "../../services/runtime"
 kind = "PUBLIC_PINNED_FORMAL_TOOLCHAIN"
@@ -182,8 +182,8 @@ contract_ref = "services/runtime/formal/README.md"
 # P0 bounded source contract: Composition tests derive owner source paths from
 # Runtime's existing trace manifest, not a parallel cross-owner path registry.
 [[seams]]
-from_owner = "composition"
-to_owner = "runtime"
+from_owner = "//packages/composition"
+to_owner = "//services/runtime"
 source_glob = "packages/composition/tests/test_verification_obligation_r1.py"
 allowed_fragment = "services/runtime/formal/RuntimeDispatchR1.trace-r1.json"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
@@ -191,8 +191,8 @@ contract_ref = "services/runtime/formal/RuntimeDispatchR1.trace-r1.json"
 
 
 [[seams]]
-from_owner = "artifact"
-to_owner = "authority-catalog"
+from_owner = "//capabilities/artifact"
+to_owner = "//catalogs/authorities"
 source_glob = "capabilities/artifact/tests/test_artifact_publication_carrier_r1.py"
 allowed_fragment = "catalogs/authorities/venues/"
 kind = "TEST_ONLY_OWNER_LOCATOR"
@@ -202,109 +202,181 @@ contract_ref = "docs/architecture/RESEARCH_PUBLICATION_CLOSURE_R1.md"
 # Authority, execution, admission and Domain acceptance stay in the originating Owners.
 
 [[seams]]
-from_owner = "capability-catalog"
-to_owner = "artifact"
+from_owner = "//catalogs/capabilities"
+to_owner = "//capabilities/artifact"
 source_glob = "catalogs/capabilities/ele/studies.py"
 allowed_fragment = "capabilities/artifact/docs/"
 kind = "RESEARCH_SOURCE_PROJECTION"
 contract_ref = "catalogs/capabilities/ele/README.md"
 
 [[seams]]
-from_owner = "capability-catalog"
-to_owner = "preservation"
+from_owner = "//catalogs/capabilities"
+to_owner = "//capabilities/preservation"
 source_glob = "catalogs/capabilities/ele/studies.py"
 allowed_fragment = "capabilities/preservation/docs/"
 kind = "RESEARCH_SOURCE_PROJECTION"
 contract_ref = "catalogs/capabilities/ele/README.md"
 
 [[seams]]
-from_owner = "capability-catalog"
-to_owner = "capital"
+from_owner = "//catalogs/capabilities"
+to_owner = "//domains/finance"
 source_glob = "catalogs/capabilities/ele/studies.py"
-allowed_fragment = "domains/capital/docs/"
+allowed_fragment = "domains/finance/docs/"
 kind = "RESEARCH_SOURCE_PROJECTION"
 contract_ref = "catalogs/capabilities/ele/README.md"
 
 [[seams]]
-from_owner = "capability-catalog"
-to_owner = "network"
+from_owner = "//catalogs/capabilities"
+to_owner = "//platform/network"
 source_glob = "catalogs/capabilities/ele/studies.py"
 allowed_fragment = "platform/network/docs/"
 kind = "RESEARCH_SOURCE_PROJECTION"
 contract_ref = "catalogs/capabilities/ele/README.md"
 
 [[seams]]
-from_owner = "capability-catalog"
-to_owner = "harness"
+from_owner = "//catalogs/capabilities"
+to_owner = "//services/harness"
 source_glob = "catalogs/capabilities/ele/studies.py"
 allowed_fragment = "services/harness/docs/"
 kind = "RESEARCH_SOURCE_PROJECTION"
 contract_ref = "catalogs/capabilities/ele/README.md"
 
 [[seams]]
-from_owner = "capability-catalog"
-to_owner = "media"
+from_owner = "//catalogs/capabilities"
+to_owner = "//capabilities/media"
 source_glob = "catalogs/capabilities/ele/studies.py"
 allowed_fragment = "capabilities/media/research/"
 kind = "RESEARCH_SOURCE_PROJECTION"
 contract_ref = "catalogs/capabilities/ele/README.md"
 
-# Data's native compatibility test consumes Capital's actual ODPS product
-# SourceCut; Capital product changes require this Data verification consumer.
-# Test-only directed dependency, never Capital source/write authority transfer.
 [[seams]]
-from_owner = "data"
-to_owner = "capital"
+from_owner = "//domains/finance"
+to_owner = "//platform/network"
+source_glob = "domains/finance/tests/test_finance_packaging.py"
+allowed_fragment = "platform/network/consumers/finance/config/"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "domains/finance/scripts/install-finance-agent"
+
+[[seams]]
+from_owner = "//domains/finance"
+to_owner = "//platform/network"
+source_glob = "domains/finance/tests/test_finance_packaging.py"
+allowed_fragment = "platform/network/consumers/finance/systemd/"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "domains/finance/scripts/install-finance-agent"
+
+[[seams]]
+from_owner = "//domains/finance"
+to_owner = "//platform/network"
+source_glob = "domains/finance/tests/test_finance_packaging.py"
+allowed_fragment = "platform/network/consumers/finance/Taskfile.yml"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "domains/finance/scripts/install-finance-agent"
+
+[[seams]]
+from_owner = "//domains/finance"
+to_owner = "//platform/network"
+source_glob = "domains/finance/tests/test_finance_packaging.py"
+allowed_fragment = "platform/network/consumers/finance/ready.sh"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "domains/finance/scripts/install-finance-agent"
+
+[[seams]]
+from_owner = "//domains/finance"
+to_owner = "//platform/network"
+source_glob = "domains/finance/tests/test_finance_packaging.py"
+allowed_fragment = "platform/network/scripts/native-sourcecut.py"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "domains/finance/scripts/install-finance-agent"
+
+[[seams]]
+from_owner = "//domains/finance"
+to_owner = "//platform/network"
+source_glob = "domains/finance/tests/test_finance_packaging.py"
+allowed_fragment = "platform/network/mise.toml"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "domains/finance/scripts/install-finance-agent"
+
+# Data's native compatibility test consumes Finance's actual ODPS product
+# SourceCut; Finance product changes require this Data verification consumer.
+# Test-only directed dependency, never Finance source/write authority transfer.
+[[seams]]
+from_owner = "//packages/data"
+to_owner = "//domains/finance"
 source_glob = "packages/data/tests/test_odps_projection.py"
-allowed_fragment = "domains/capital/"
+allowed_fragment = "domains/finance/"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 contract_ref = "packages/data/docs/FORMAL_VERIFICATION.md"
 
-# The first concrete Finance outcome contract consumes an actual Capital CLI
+# The first concrete Finance outcome contract consumes an actual Finance CLI
 # source in a Composition test only; no generic finance gate authority transfer.
 [[seams]]
-from_owner = "composition"
-to_owner = "capital"
+from_owner = "//packages/composition"
+to_owner = "//domains/finance"
 source_glob = "packages/composition/tests/test_finance_contractual_execution_consumer.py"
-allowed_fragment = "domains/capital/scripts/strategic_contribution_brief.py"
+allowed_fragment = "domains/finance/scripts/strategic_contribution_brief.py"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "packages/composition/docs/FINANCE_CONTRACTUAL_EXECUTION_SPEC_R1.md"
 
 [[seams]]
-from_owner = "composition"
-to_owner = "capital"
+from_owner = "//packages/composition"
+to_owner = "//domains/finance"
 source_glob = "packages/composition/tests/test_finance_contractual_execution_consumer.py"
-allowed_fragment = "domains/capital/src/ordivon_capital/portfolio/strategic_contribution.py"
+allowed_fragment = "domains/finance/src/ordivon_capital/portfolio/strategic_contribution.py"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "packages/composition/docs/FINANCE_CONTRACTUAL_EXECUTION_SPEC_R1.md"
 
 [[seams]]
-from_owner = "composition"
-to_owner = "capital"
+from_owner = "//packages/composition"
+to_owner = "//domains/finance"
 source_glob = "packages/composition/tests/test_finance_contractual_execution_consumer.py"
-allowed_fragment = "domains/capital/examples/strategic_contribution_r1.json"
+allowed_fragment = "domains/finance/examples/strategic_contribution_r1.json"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "packages/composition/docs/FINANCE_CONTRACTUAL_EXECUTION_SPEC_R1.md"
+
+[[seams]]
+from_owner = "//packages/composition"
+to_owner = "//domains/finance"
+source_glob = "packages/composition/tests/test_finance_registration_consumer.py"
+allowed_fragment = "domains/finance/scripts/verify-registration-model.py"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "domains/finance/formal/RegistrationClaimR1.smt2"
+
+[[seams]]
+from_owner = "//packages/composition"
+to_owner = "//domains/finance"
+source_glob = "packages/composition/tests/test_finance_registration_consumer.py"
+allowed_fragment = "domains/finance/src/ordivon_capital/research/registration_protocol.py"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "domains/finance/formal/RegistrationClaimR1.smt2"
 
 # Finance's freeze/assess research protocol is consumed in one bounded
 # Composition test, without a reverse business dependency or broker authority.
 [[seams]]
-from_owner = "composition"
-to_owner = "capital"
+from_owner = "//packages/composition"
+to_owner = "//domains/finance"
 source_glob = "packages/composition/tests/test_finance_research_frozen_consumer.py"
-allowed_fragment = "domains/capital/scripts/finance_lego.py"
+allowed_fragment = "domains/finance/scripts/finance_lego.py"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "packages/composition/docs/FINANCE_CONTRACTUAL_EXECUTION_SPEC_R1.md"
 
 [[seams]]
-from_owner = "composition"
-to_owner = "capital"
+from_owner = "//packages/composition"
+to_owner = "//domains/finance"
 source_glob = "packages/composition/tests/test_finance_research_frozen_consumer.py"
-allowed_fragment = "domains/capital/src/ordivon_capital/research/experiment_protocol.py"
+allowed_fragment = "domains/finance/src/ordivon_capital/research/experiment_protocol.py"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "packages/composition/docs/FINANCE_CONTRACTUAL_EXECUTION_SPEC_R1.md"
@@ -314,8 +386,8 @@ contract_ref = "packages/composition/docs/FINANCE_CONTRACTUAL_EXECUTION_SPEC_R1.
 # surface as a test-only source contract. This grants no runtime API, policy
 # authority or private Python dependency to Security.
 [[seams]]
-from_owner = "security"
-to_owner = "gateway"
+from_owner = "//platform/security"
+to_owner = "//services/gateway"
 source_glob = "platform/security/services/gateway-authzen/tests/test_gateway_host_delegation.py"
 allowed_fragment = "services/gateway/enforcement-surface.json"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
@@ -328,8 +400,8 @@ contract_ref = "services/gateway/enforcement-surface.json"
 # does not install/import Security as a Gateway production dependency, grant
 # cross-Owner policy authority, or move credentials between service units.
 [[seams]]
-from_owner = "gateway"
-to_owner = "security"
+from_owner = "//services/gateway"
+to_owner = "//platform/security"
 source_glob = "services/gateway/tests/test_host_read_authorization.py"
 allowed_fragment = "platform/security/services/gateway-authzen"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
@@ -339,8 +411,8 @@ contract_ref = "platform/security/services/gateway-authzen/README.md"
 # The Gateway's test-owned OPA consumer resolves the Security Owner's
 # existing pinned native toolchain, not a mutable default mise shim.
 [[seams]]
-from_owner = "gateway"
-to_owner = "security"
+from_owner = "//services/gateway"
+to_owner = "//platform/security"
 source_glob = "services/gateway/tests/test_host_read_authorization.py"
 allowed_fragment = "platform/security/mise.toml"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
@@ -352,48 +424,48 @@ contract_ref = "platform/security/mise.toml"
 # dependency, issuer authority, database access or privileged role transfer.
 
 [[seams]]
-from_owner = "runtime"
-to_owner = "harness"
+from_owner = "//services/runtime"
+to_owner = "//services/harness"
 source_glob = "services/runtime/crates/ordivon-runtime-core/src/pg_admission/"
 allowed_fragment = "root.join(\"services/harness/tests/original_pg_issuer_native_fixture.py\")"
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
 contract_ref = "services/harness/tests/original_pg_issuer_native_fixture.py"
 
 [[seams]]
-from_owner = "runtime"
-to_owner = "harness"
+from_owner = "//services/runtime"
+to_owner = "//services/harness"
 source_glob = "services/runtime/crates/ordivon-runtime-core/src/pg_admission/"
 allowed_fragment = "root.join(\"services/harness/src\")"
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
 contract_ref = "services/harness/tests/original_pg_issuer_native_fixture.py"
 
 [[seams]]
-from_owner = "runtime"
-to_owner = "harness"
+from_owner = "//services/runtime"
+to_owner = "//services/harness"
 source_glob = "services/runtime/crates/ordivon-runtime-core/src/pg_admission/"
 allowed_fragment = "root.join(\"services/harness\")"
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
 contract_ref = "services/harness/tests/original_pg_issuer_native_fixture.py"
 
 [[seams]]
-from_owner = "runtime"
-to_owner = "harness"
+from_owner = "//services/runtime"
+to_owner = "//services/harness"
 source_glob = "services/runtime/crates/ordivon-runtime-mcp/tests/pg_vertical.rs"
 allowed_fragment = "repo_root.join(\"services/harness/tests/original_pg_issuer_native_fixture.py\")"
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
 contract_ref = "services/harness/tests/original_pg_issuer_native_fixture.py"
 
 [[seams]]
-from_owner = "runtime"
-to_owner = "harness"
+from_owner = "//services/runtime"
+to_owner = "//services/harness"
 source_glob = "services/runtime/crates/ordivon-runtime-mcp/tests/pg_vertical.rs"
 allowed_fragment = "repo_root.join(\"services/harness/src\")"
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
 contract_ref = "services/harness/tests/original_pg_issuer_native_fixture.py"
 
 [[seams]]
-from_owner = "runtime"
-to_owner = "harness"
+from_owner = "//services/runtime"
+to_owner = "//services/harness"
 source_glob = "services/runtime/crates/ordivon-runtime-mcp/tests/pg_vertical.rs"
 allowed_fragment = "repo_root.join(\"services/harness\")"
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
@@ -402,8 +474,8 @@ contract_ref = "services/harness/tests/original_pg_issuer_native_fixture.py"
 # Media's native equipment-binding compatibility test invokes precisely one
 # Workstation provider source, not a production owner dependency.
 [[seams]]
-from_owner = "media"
-to_owner = "workstation"
+from_owner = "//capabilities/media"
+to_owner = "//platform/workstation"
 source_glob = "capabilities/media/tests/test_equipment_binding_admission.py"
 allowed_fragment = "platform/workstation/workstation/equipment_binding.py"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
@@ -413,21 +485,130 @@ contract_ref = "capabilities/media/planning/media-equipment-binding-admission-r1
 # Skills' existing handoff parity test observes one Host-owned wire bound.
 # This is a test-only source contract, not a production dependency or grant.
 [[seams]]
-from_owner = "skills"
-to_owner = "host"
+from_owner = "//extensions/chatgpt-skills-mcp"
+to_owner = "//services/host"
 source_glob = "extensions/chatgpt-skills-mcp/tests/test_task_space_obligation_handoff.py"
 allowed_fragment = "services/host/src/ordivon_host_v2/postgres_bounds.py"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "services/host/src/ordivon_host_v2/postgres_bounds.py"
 
-# Gateway's opt-in native HTTP fixture starts the actual Security test PDP.
-# This is a test-only consumer of the same adapter, not a grant or production dependency.
 [[seams]]
-from_owner = "gateway"
-to_owner = "security"
-source_glob = "services/gateway/tests/finance_observer_native_round.py"
-allowed_fragment = "platform/security/services/gateway-authzen/"
+from_owner = "//packages/composition"
+to_owner = "//services/runtime"
+source_glob = "packages/composition/tests/test_interface_readback.py"
+allowed_fragment = "services/runtime/scripts/pg_readback.py"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
-contract_ref = "platform/security/services/gateway-authzen/README.md"
+contract_ref = "packages/composition/src/ordivon_composition/schemas/interface-readback-v1.schema.json"
+
+[[seams]]
+from_owner = "//packages/composition"
+to_owner = "//platform/workstation"
+source_glob = "packages/composition/tests/test_interface_readback.py"
+allowed_fragment = "platform/workstation/inventory/dependency_readback.py"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "packages/composition/src/ordivon_composition/schemas/interface-readback-v1.schema.json"
+
+# Episode consumes Composition's canonical digest and exact repository-file binding.
+
+[[seams]]
+from_owner = "//studies/experimental-episodes/episode-store"
+to_owner = "//packages/composition"
+source_glob = "studies/experimental-episodes/episode-store/pyproject.toml"
+allowed_fragment = "../../../packages/composition"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "packages/composition/pyproject.toml"
+
+[[seams]]
+from_owner = "//studies/experimental-episodes/episode-store"
+to_owner = "//packages/composition"
+source_glob = "studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/analysis.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "studies/experimental-episodes/episode-store/tests/test_canonical_digest_authority.py"
+
+[[seams]]
+from_owner = "//studies/experimental-episodes/episode-store"
+to_owner = "//packages/composition"
+source_glob = "studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/ingest.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "studies/experimental-episodes/episode-store/tests/test_canonical_digest_authority.py"
+
+[[seams]]
+from_owner = "//studies/experimental-episodes/episode-store"
+to_owner = "//packages/composition"
+source_glob = "studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/r5c_backfill.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "studies/experimental-episodes/episode-store/tests/test_canonical_digest_authority.py"
+
+[[seams]]
+from_owner = "//studies/experimental-episodes/episode-store"
+to_owner = "//packages/composition"
+source_glob = "studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/r5c_projection.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "studies/experimental-episodes/episode-store/tests/test_canonical_digest_authority.py"
+
+[[seams]]
+from_owner = "//studies/experimental-episodes/episode-store"
+to_owner = "//packages/composition"
+source_glob = "studies/experimental-episodes/episode-store/tests/test_canonical_digest_authority.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "studies/experimental-episodes/episode-store/tests/test_canonical_digest_authority.py"
+
+[[seams]]
+from_owner = "//studies/experimental-episodes/episode-store"
+to_owner = "//packages/composition"
+source_glob = "studies/experimental-episodes/episode-store/tests/test_data_product_contract.py"
+allowed_fragment = "ordivon_composition.cross_domain_binding_r3"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "studies/experimental-episodes/episode-store/tests/test_data_product_contract.py"
+
+[[seams]]
+from_owner = "//platform/network"
+to_owner = "//services/runtime"
+source_glob = "platform/network/tests/control-plane-source-bindings.json"
+allowed_fragment = "services/runtime/packaging/systemd/ordivon-runtime.service"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "platform/network/formal/control_plane_independence.py"
+
+[[seams]]
+from_owner = "//platform/network"
+to_owner = "//services/host"
+source_glob = "platform/network/tests/control-plane-source-bindings.json"
+allowed_fragment = "services/host/packaging/systemd/ordivon-host-v2.service"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "platform/network/formal/control_plane_independence.py"
+
+[[seams]]
+from_owner = "//platform/network"
+to_owner = "//services/gateway"
+source_glob = "platform/network/tests/control-plane-source-bindings.json"
+allowed_fragment = "services/gateway/systemd/ordivon-gateway.service"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "platform/network/formal/control_plane_independence.py"
+
+[[seams]]
+from_owner = "//catalogs/authorities"
+to_owner = "//packages/composition"
+source_glob = "catalogs/authorities/pyproject.toml"
+allowed_fragment = "packages/composition"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "catalogs/authorities/scripts/check_authority_catalog_r1.py"
+
+[[seams]]
+from_owner = "//platform/workstation"
+to_owner = "//services/runtime"
+source_glob = "platform/workstation/ansible/postgresql-backup.yml"
+allowed_fragment = "services/runtime/crates/ordivon-runtime-core/sql/pg_workspace_activity_generation_r1.sql"
+kind = "NATIVE_MIGRATION_CONSUMER"
+contract_ref = "services/runtime/docs/operations.md"

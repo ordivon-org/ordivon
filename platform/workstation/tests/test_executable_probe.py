@@ -123,7 +123,7 @@ def test_scoped_mise_failure_is_not_a_missing_installation_verdict() -> None:
         with patch.object(probe.subprocess, "run", side_effect=TimeoutExpired("mise", 5)):
             assert probe.observe(["z3"], mise_scope=True)["commands"][0]["mise"]["resolution"] == "resolver_error"
     with patch.object(probe.shutil, "which", return_value=None):
-        rows = probe.observe(["z3"] * 17, mise_scope=True)["commands"]
+        rows = probe.observe([f"tool{i}" for i in range(17)], mise_scope=True)["commands"]
     assert rows[-1]["mise"]["resolution"] == "lookup_budget_exhausted"
 
 
@@ -144,6 +144,8 @@ def test_mise_inventory_distinguishes_off_path_installation() -> None:
         "state": "observed",
         "installedVersions": {"pnpm": ["12.16.1"], "lean": ["4.35.0"]},
         "unmatchedNames": ["unlikely-tool"],
+        "unresolvedProviders": {"unlikely-tool": "unresolved"},
+        "activeVersions": {"pnpm": None, "lean": None},
         "providerKeys": {"pnpm": "pnpm", "lean": "github:leanprover/lean4"},
     }
     assert run.call_args_list[0].args[0] == [
@@ -168,12 +170,68 @@ def test_mise_inventory_failure_is_unknown_not_absence() -> None:
 def test_mise_scope_resolves_even_when_system_tool_is_on_path(tmp_path) -> None:
     from subprocess import CompletedProcess
 
+    system = tmp_path / "system"
     binary = tmp_path / "python"
     binary.write_text("fixture")
     binary.chmod(0o755)
-    with patch.object(probe.shutil, "which", side_effect=lambda name, path: "/usr/bin/" + name), patch.object(
+    with patch.object(probe.shutil, "which", side_effect=lambda name, path: str(system / name)), patch.object(
         probe.subprocess, "run", return_value=CompletedProcess([], 0, str(binary), "")
     ):
         row = probe.observe(["python"], mise_scope=True)["commands"][0]
-    assert row["executablePath"] == "/usr/bin/python"
+    assert row["executablePath"] == str(system / "python")
     assert row["mise"]["executablePath"] == str(binary)
+
+
+def test_repeated_names_preserve_order_without_starving_a_later_tool(tmp_path) -> None:
+    from subprocess import CompletedProcess
+
+    tool = tmp_path / "lean"
+    tool.touch(mode=0o755)
+    names = ["git"] * 16 + ["lean", "git", "lean"]
+
+    def which(argv, **kwargs):
+        if argv[-1] == "lean":
+            return CompletedProcess(argv, 0, str(tool))
+        return CompletedProcess(argv, 1, "")
+
+    with (
+        patch.object(probe.shutil, "which", return_value="/usr/bin/mise"),
+        patch.object(probe.subprocess, "run", side_effect=which) as run,
+    ):
+        rows = probe.observe(names, mise_scope=True)["commands"]
+    assert [r["name"] for r in rows] == names
+    assert rows[16]["mise"]["executablePath"] == str(tool)
+    assert rows[0] == rows[-2] and rows[16] == rows[-1]
+    assert run.call_count == 2
+
+
+def test_alias_budget_is_distinct_and_active_versions_come_from_inventory() -> None:
+    from subprocess import CompletedProcess, TimeoutExpired
+
+    records = """{"github:leanprover/lean4":[
+        {"version":"4.35","installed":true,"active":true},
+        {"version":"4.36","installed":true,"active":false}],
+        "uv":[{"version":"1","installed":true,"active":false}]}"""
+
+    def answer(argv, **kwargs):
+        if argv[1] == "ls":
+            return CompletedProcess(argv, 0, records)
+        if argv[2] == "slow":
+            raise TimeoutExpired("mise", 5)
+        if argv[2] == "lean":
+            return CompletedProcess(argv, 0, "github:leanprover/lean4")
+        return CompletedProcess(argv, 1, "")
+
+    names = ["slow"] * 16 + ["lean", "lean"] + [f"x{i}" for i in range(15)] + ["uv"]
+    with (
+        patch.object(probe.shutil, "which", return_value="/usr/bin/mise"),
+        patch.object(probe.subprocess, "run", side_effect=answer) as run,
+    ):
+        result = probe.observe_mise_installed(names)
+    assert result["installedVersions"] == {"lean": ["4.35", "4.36"], "uv": ["1"]}
+    assert result["activeVersions"] == {"lean": ["4.35"], "uv": []}
+    assert result["unresolvedProviders"]["slow"] == "resolver_error"
+    assert result["unresolvedProviders"]["x13"] == "unresolved"
+    assert result["unresolvedProviders"]["x14"] == "lookup_budget_exhausted"
+    assert result["unmatchedNames"] == ["slow"] + [f"x{i}" for i in range(15)]
+    assert run.call_count == 17

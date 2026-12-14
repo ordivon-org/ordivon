@@ -1,4 +1,4 @@
-//! Native Linux resource observation for PostgreSQL scheduling.
+//! Native resource observation for PostgreSQL scheduling.
 //! Missing controller evidence remains UNKNOWN, never fabricated free capacity.
 use super::{RuntimeError, RuntimeErrorCode, RuntimeResult};
 use crate::resource_scheduling::ResourceRequest;
@@ -12,6 +12,14 @@ pub(super) fn native_resource_error(message: impl std::fmt::Display) -> RuntimeE
         Some("scheduling.resources"),
         true,
     )
+}
+
+/// No attempt-bound Windows usage witness yet. Charge the full PG request in
+/// both preflight and the transaction, even if native availability already
+/// reflects some usage. Never substitute a peak or process-wide observation.
+#[cfg(windows)]
+pub(super) fn unspent_windows_allocation(request: &ResourceRequest) -> (u64, u64) {
+    (request.memory_bytes, u64::from(request.pids))
 }
 
 /// A *missing unit directory* is an unstarted (or removed) cgroup and thus

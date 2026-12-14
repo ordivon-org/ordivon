@@ -55,6 +55,16 @@ jobs:
             throw 'The exact native Windows regression did not pass'
           }
 
+      - name: Build PostgreSQL and legacy MCP carriers with separate feature sets
+        working-directory: services/runtime
+        shell: pwsh
+        run: |
+          cargo build --locked --target x86_64-pc-windows-msvc -p ordivon-runtime-mcp --no-default-features --features postgres-runtime --bin ordivon-runtime-pg
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --target x86_64-pc-windows-msvc -p ordivon-runtime-mcp --no-default-features --features legacy-runtime --bin ordivon-runtime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- Cargo.lock
+
       - name: Verify native Windows ReleaseEffect platform and shared receipt reader
         working-directory: services/runtime
         shell: pwsh

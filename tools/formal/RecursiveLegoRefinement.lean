@@ -924,6 +924,67 @@ theorem impact_monotone_in_declared_edges {α : Type}
   | successor a b _ hab ih =>
       exact ImpactReach.successor a b ih (hedge a b hab)
 
+-- A newly selected project with no downstream seams contributes only
+-- itself. More generally the added roots may already be forward closed.
+theorem impact_add_closed_roots {α : Type}
+    (edge : α → α → Prop) (roots added : α → Prop)
+    (closed : ∀ x y, added x → edge x y → added y) (x : α) :
+    ImpactReach edge (fun y => roots y ∨ added y) x ↔
+      ImpactReach edge roots x ∨ added x := by
+  constructor
+  · apply impact_least_forward_closed edge _ (fun y => ImpactReach edge roots y ∨ added y)
+    · intro y hy
+      exact hy.imp_left (ImpactReach.origin y)
+    · intro y z hy h
+      exact hy.imp (fun r => ImpactReach.successor y z r h) (fun a => closed y z a h)
+  · intro hx
+    cases hx with
+    | inl r =>
+      exact impact_least_forward_closed edge roots _
+        (fun y h => ImpactReach.origin y (.inl h))
+        (fun y z h e => ImpactReach.successor y z h e) x r
+    | inr a => exact ImpactReach.origin x (.inr a)
+
+-- Moving from a legacy task label to a native project path must transport
+-- the selected roots, all dependency edges and the separately added tests.
+-- Only production edges participate in the closure.
+theorem impact_relabel {α β : Type} (f : α → β)
+    (covers : ∀ y, ∃ x, f x = y)
+    (edge : α → α → Prop) (edge' : β → β → Prop)
+    (roots tests : α → Prop) (roots' tests' : β → Prop)
+    (hr : ∀ x, roots x ↔ roots' (f x))
+    (he : ∀ x y, edge x y ↔ edge' (f x) (f y))
+    (ht : ∀ x, tests x ↔ tests' (f x)) (x : α) :
+    (ImpactReach edge roots x ∨ tests x) ↔
+      (ImpactReach edge' roots' (f x) ∨ tests' (f x)) := by
+  have forward := impact_least_forward_closed edge roots
+    (fun a => ImpactReach edge' roots' (f a))
+    (fun a h => ImpactReach.origin _ ((hr a).mp h))
+    (fun a b h e => ImpactReach.successor _ _ h ((he a b).mp e))
+  have back : ∀ y, ImpactReach edge' roots' y → ∀ a, f a = y → ImpactReach edge roots a := by
+    apply impact_least_forward_closed
+    · intro y h a eq
+      exact ImpactReach.origin _ ((hr a).mpr (eq.symm ▸ h))
+    · intro y z ih e b eq
+      obtain ⟨a, ha⟩ := covers y
+      exact ImpactReach.successor a b (ih a ha) ((he a b).mpr (by rw [ha, eq]; exact e))
+  exact or_congr ⟨forward x, fun h => back (f x) h x rfl⟩ (ht x)
+
+-- A newly observed test read adds only its consumer. Even after changing
+-- project names, there is no closure step from the added tests to products.
+theorem impact_relabel_test_delta {α β : Type} (f : α → β)
+    (covers : ∀ y, ∃ x, f x = y)
+    (edge : α → α → Prop) (edge' : β → β → Prop)
+    (roots tests : α → Prop) (roots' tests' added : β → Prop)
+    (hr : ∀ x, roots x ↔ roots' (f x))
+    (he : ∀ x y, edge x y ↔ edge' (f x) (f y))
+    (ht : ∀ x, tests' (f x) ↔ tests x ∨ added (f x)) (x : α) :
+    (ImpactReach edge' roots' (f x) ∨ tests' (f x)) ↔
+      (ImpactReach edge roots x ∨ tests x) ∨ added (f x) := by
+  have transport := impact_relabel f covers edge edge' roots
+    (fun a => tests a ∨ added (f a)) roots' tests' hr he (fun a => (ht a).symm) x
+  exact transport.symm.trans or_assoc.symm
+
 -- The three-valued result distinguishes RECHECK, UNKNOWN and mere reuse
 -- CANDIDATE. The logical status is not a verifier PASS or proof-admission.
 inductive ImpactStanding where
@@ -1011,6 +1072,9 @@ end OrdivonR21
 
 #print axioms OrdivonR21.impact_least_forward_closed
 #print axioms OrdivonR21.impact_monotone_in_declared_edges
+#print axioms OrdivonR21.impact_add_closed_roots
+#print axioms OrdivonR21.impact_relabel
+#print axioms OrdivonR21.impact_relabel_test_delta
 #print axioms OrdivonR21.recheck_dominates_unknown
 #print axioms OrdivonR21.unrelated_lego_not_impacted
 
@@ -2191,3 +2255,149 @@ theorem empty_key_observable {α : Type} :
 #print axioms trace_refinement
 #print axioms empty_key_observable
 end EvidenceUnion
+
+-- The caller supplies the real Git delta (both sides of a rename), head
+-- source_partition matches and the existing execution-path check. The model
+-- makes no claim about Git decoding, speculative paths or task execution.
+namespace OrdivonR21.GitPathAdmission
+
+inductive Change where
+  | present (labels : List String)
+  | deleted
+
+structure Input where
+  change : Change
+  projectOK : Bool
+
+def uniqueNow : Change → Bool
+  | .present [_] | .deleted => true
+  | .present _ => false
+
+def covered : Change → Prop
+  | .present labels => ∃ label, labels = [label]
+  | .deleted => True
+
+theorem uniqueNow_iff (c : Change) : uniqueNow c ↔ covered c := by
+  cases c with
+  | deleted => simp [uniqueNow, covered]
+  | present xs =>
+    cases xs with
+    | nil => simp [uniqueNow, covered]
+    | cons x rest => cases rest <;> simp [uniqueNow, covered]
+
+variable {Plan : Type} (observe : String → Input) (previous : List String → Option Plan)
+
+def ready (paths : List String) : Bool :=
+  paths.all fun p => (observe p).projectOK && uniqueNow (observe p).change
+
+def project (paths : List String) : Option Plan :=
+  if ready observe paths then previous paths else none
+
+theorem ready_iff (paths : List String) :
+    ready observe paths ↔ ∀ p ∈ paths, (observe p).projectOK ∧ covered (observe p).change := by
+  simp [ready, List.all_eq_true, uniqueNow_iff]
+
+-- Rejection is an observable result. Do not discard invalid inputs by
+-- narrowing the contract's assumption or filtering paths before selection.
+def contract : IOContract (List String) (Option Plan) where
+  assume _ := True
+  guarantee paths output := ∀ plan, output = some plan ↔ previous paths = some plan ∧
+    ∀ p ∈ paths, (observe p).projectOK ∧ covered (observe p).change
+
+theorem exact : Implements (contract observe previous)
+    (fun paths output => output = project observe previous paths) := by
+  constructor
+  · intro paths output _ same plan
+    rw [same, ← ready_iff]
+    by_cases h : ready observe paths <;> simp [project, h]
+  · exact fun paths _ => ⟨_, rfl⟩
+
+theorem batch (xs ys : List String) :
+    ready observe (xs ++ ys) = (ready observe xs && ready observe ys) := by
+  simp [ready]
+
+theorem same_members {xs ys : List String} (members : ∀ p, p ∈ xs ↔ p ∈ ys) :
+    ready observe xs = ready observe ys := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [ready_iff, members]
+
+theorem one_bad_path {paths : List String} {p : String} (member : p ∈ paths)
+    (bad : (observe p).projectOK = false ∨ ¬ covered (observe p).change) :
+    project observe previous paths = none := by
+  have denied : ¬ ready observe paths := by
+    intro ok
+    obtain ⟨registered, unique⟩ := (ready_iff observe paths).mp ok p member
+    exact bad.elim (fun reject => Bool.noConfusion (registered.symm.trans reject)) (· unique)
+  simp [project, denied]
+
+theorem previous_rejection (paths : List String) (rejected : previous paths = none) :
+    project observe previous paths = none := by
+  simp [project, rejected]
+
+theorem keep_deletion (p : String) (paths : List String)
+    (gone : (observe p).change = .deleted) :
+    project observe previous (p :: paths) =
+      if (observe p).projectOK && ready observe paths then previous (p :: paths) else none := by
+  simp [project, ready, gone, uniqueNow]
+
+private def fixture : String → Input
+  | "old" => ⟨.deleted, true⟩
+  | "blocked" => ⟨.deleted, false⟩
+  | "region" => ⟨.present ["REGION:ordinary"], true⟩
+  | "restricted" => ⟨.present ["REGION:ordinary"], false⟩
+  | "gap" => ⟨.present [], true⟩
+  | "overlap" => ⟨.present ["a", "b"], true⟩
+  | _ => ⟨.present ["ROOT:current"], true⟩
+
+example : project fixture some ["old", "new"] = some ["old", "new"] := by decide
+example : project fixture some ["old", "gap", "new"] = none := by decide
+example : project fixture some ["new", "overlap"] = none := by decide
+example : project fixture some ["region"] = some ["region"] := by decide
+example : project fixture some ["restricted"] = none := by decide
+example : project fixture some ["blocked"] = none := by decide
+
+#print axioms exact
+#print axioms one_bad_path
+#print axioms keep_deletion
+end OrdivonR21.GitPathAdmission
+
+namespace OrdivonR21.MiseInputs
+
+-- Inputs denote path predicates on the subject commit. The finite Git/Mise
+-- differential checks interpretation of declarations separately.
+variable {Project Path : Type} (shared : Path → Bool)
+  (localOrMoved inputs : Project → Path → Bool)
+
+def impacted (p : Project) (delta : List Path) : Bool :=
+  delta.any fun x => shared x || localOrMoved p x || inputs p x
+
+theorem batch (p : Project) (xs ys : List Path) :
+    impacted shared localOrMoved inputs p (xs ++ ys) =
+      (impacted shared localOrMoved inputs p xs || impacted shared localOrMoved inputs p ys) := by
+  simp [impacted]
+
+theorem congruent (before : Project → Path → Bool) (p : Project) (delta : List Path)
+    (same : ∀ x ∈ delta, inputs p x = before p x) :
+    impacted shared localOrMoved inputs p delta = impacted shared localOrMoved before p delta := by
+  induction delta with
+  | nil => rfl
+  | cons x xs ih =>
+    have rest := ih (fun y hy => same y (List.mem_cons_of_mem x hy))
+    simp only [impacted, List.any_cons] at rest ⊢
+    rw [rest, same x (by simp)]
+
+theorem direct (p : Project) (delta : List Path) (x : Path) (changed : x ∈ delta)
+    (read : inputs p x = true) :
+    impacted shared localOrMoved inputs p delta = true := by
+  exact List.any_eq_true.mpr ⟨x, changed, by simp [read]⟩
+
+theorem preserve (p : Project) (delta : List Path) (x : Path) (changed : x ∈ delta)
+    (existing : shared x || localOrMoved p x) :
+    impacted shared localOrMoved inputs p delta = true := by
+  exact List.any_eq_true.mpr ⟨x, changed, by simp [existing]⟩
+
+#print axioms batch
+#print axioms congruent
+#print axioms direct
+#print axioms preserve
+end OrdivonR21.MiseInputs

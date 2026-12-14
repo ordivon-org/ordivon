@@ -878,12 +878,13 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
     ) -> tuple[int | None, tuple[dict[str, JsonValue], ...]]:
         """Derive the current caller-owned interaction ingress from Snapshot authority.
 
-        The latest needs-input Snapshot is the interaction boundary. Exact plain
-        user messages immediately following that Snapshot state are caller
-        cognition until the next non-user Run-history message. They are not
-        WorkingSet selection and are consumed by the next needs-input Snapshot.
+        The latest needs-input Snapshot is the interaction boundary. The first
+        durable Provider claim freezes the caller reply for that interaction.
+        Subsequent Harness-generated user-role feedback is not caller ingress.
+        Before that claim, the immediate plain-user suffix is the proposed reply.
         """
         pause_event: HarnessRunEventRecord | None = None
+        first_claim: HarnessRunEventRecord | None = None
         for event in self.store.list_run_events(self.harness_run_id):
             if before_event_sequence is not None and event.sequence >= before_event_sequence:
                 break
@@ -892,6 +893,13 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
                 and event.data.get("pauseReason") == HarnessRunPauseReason.NEEDS_INPUT.value
             ):
                 pause_event = event
+                first_claim = None
+            elif (
+                pause_event is not None
+                and first_claim is None
+                and event.event_kind == "harness.provider-call-claimed"
+            ):
+                first_claim = event
         if pause_event is None:
             return None, ()
         retained = self._load_snapshot_from_event(pause_event)
@@ -904,8 +912,23 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
             raise HarnessProviderCallRequestMismatch(
                 "caller cognition ingress state does not extend the latest needs-input Snapshot"
             )
+        source_messages = messages
+        if first_claim is not None:
+            claimed_state = self._load_provider_from_event(first_claim).state
+            if not claimed_state.messages_retained:
+                raise HarnessProviderCallRecoveryRequired(
+                    "caller cognition ingress requires the retained first Provider claim state"
+                )
+            source_messages = claimed_state.messages
+            if (
+                source_messages[: len(prefix)] != prefix
+                or messages[: len(source_messages)] != source_messages
+            ):
+                raise HarnessProviderCallRequestMismatch(
+                    "caller cognition ingress differs from the first Provider claim state"
+                )
         ingress: list[dict[str, JsonValue]] = []
-        for message in messages[len(prefix) :]:
+        for message in source_messages[len(prefix) :]:
             if message.get("role") != "user":
                 break
             if set(message) != {"role", "content"} or not isinstance(message.get("content"), str):
@@ -1360,8 +1383,13 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
                 retained_observations,
                 current=spec,
                 before_event_sequence=before_event_sequence,
+                consumed_model_call_ids=frozenset(state.seen_model_call_ids),
             )
-            if retained_observations
+            if retained_observations or (
+                state.seen_model_call_ids
+                and self.contract.privacy.allow_model_content
+                and self.contract.privacy.allow_tool_content
+            )
             else ()
         )
         expected_overlay: list[dict[str, JsonValue]] = []

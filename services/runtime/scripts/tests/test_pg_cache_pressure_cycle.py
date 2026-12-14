@@ -246,6 +246,8 @@ class PressureCacheCycle(unittest.TestCase):
             native = {"effective_environment": lambda *args: {
                 "ORDIVON_PG_STORE_ROOT": str(root), "ORDIVON_PG_SCHEMA": "test",
                 "ORDIVON_PG_BIND": "127.0.0.1:1", "ORDIVON_PG_TOKEN": "fixture",
+                "ORDIVON_WORKSPACE_HEADROOM_PATH": str(root / "physical-host"),
+                "ORDIVON_WORKSPACE_MIN_FREE_BYTES": "20",
             }}
             available = [25]
             def observe(_args):
@@ -265,8 +267,8 @@ class PressureCacheCycle(unittest.TestCase):
                  patch.object(self.g, "STORE_ROOT", root), \
                  patch.object(self.g, "effective_files", return_value=[root / "fixture.env"]), \
                  patch.object(self.g, "runpy", SimpleNamespace(run_path=load_script)), \
-                 patch.object(self.g.os, "statvfs", side_effect=lambda _: SimpleNamespace(
-                     f_bavail=available[0], f_frsize=1)), \
+                 patch.object(self.g.os, "statvfs", side_effect=lambda path: SimpleNamespace(
+                     f_bavail=19 if Path(path) == root / "physical-host" else available[0], f_frsize=1)), \
                  patch.object(self.g.subprocess, "run", side_effect=lambda *a, **k: SimpleNamespace(
                      returncode=0, stdout=json.dumps(observe(args)))), \
                  patch.object(self.g, "inventory", return_value=[]) as inventory:
@@ -297,6 +299,47 @@ class PressureCacheCycle(unittest.TestCase):
                 self.assertEqual(self.g.run(args)["mode"], "plan")
                 self.assertEqual(inventory.call_count, 4)
                 self.assertEqual(state_file.read_bytes(), before)
+                available[0] = 100
+                args.apply = True
+                # Guest space is sufficient: host pressure must remain visible
+                # without launching ineffective guest inventory or eviction.
+                prior = inventory.call_count
+                report = self.g.run(args)
+                self.assertEqual(report["status"], "above-trigger")
+                self.assertEqual(report["statusScope"], "runtime-store-filesystem")
+                self.assertEqual(report["hostHeadroom"]["standing"], "below-floor")
+                self.assertEqual(inventory.call_count, prior)
+
+    def test_host_headroom_is_independent_of_guest_cycle_standing(self):
+        from types import SimpleNamespace
+        env = {"ORDIVON_WORKSPACE_HEADROOM_PATH": "/host",
+               "ORDIVON_WORKSPACE_MIN_FREE_BYTES": "20"}
+        guest = {"status": "above-trigger", "freeAfter": 100, "evicted": 0}
+        def sample(path):
+            self.assertEqual(str(path), "/host")
+            return SimpleNamespace(f_bavail=19, f_frsize=1)
+        result = self.g.with_host_headroom(guest, env, sample)
+        self.assertEqual(result["status"], "above-trigger")
+        self.assertEqual(result["statusScope"], "runtime-store-filesystem")
+        self.assertEqual(result["hostHeadroom"], {
+            "standing": "below-floor", "freeBytes": 19, "floorBytes": 20,
+            "headroomBytes": -1})
+        self.assertNotIn("hostHeadroom", guest)
+        for n, standing in ((20, "at-floor"), (21, "above-floor")):
+            projected = self.g.with_host_headroom(guest, env, lambda _: SimpleNamespace(
+                f_bavail=n, f_frsize=1))
+            self.assertEqual(projected["hostHeadroom"]["standing"], standing)
+        self.assertEqual(self.g.with_host_headroom(guest, {})["hostHeadroom"],
+                         {"standing": "not-configured"})
+        for invalid in ({**env, "ORDIVON_WORKSPACE_MIN_FREE_BYTES": "bad"},
+                        {"ORDIVON_WORKSPACE_HEADROOM_PATH": "/host"},
+                        {**env, "ORDIVON_WORKSPACE_HEADROOM_PATH": "relative"}):
+            self.assertEqual(self.g.with_host_headroom(guest, invalid)["hostHeadroom"],
+                             {"standing": "invalid-configuration"})
+        def unavailable(_):
+            raise OSError("fixture")
+        self.assertEqual(self.g.with_host_headroom(guest, env, unavailable)["hostHeadroom"],
+                         {"standing": "unobserved"})
 
     def test_idle_above_trigger_and_budget_and_plan(self):
         calls = []

@@ -34,6 +34,10 @@ with workflow.unsafe.imports_passed_through():
     )
     from agent_automation_browserless_effects import BrowserlessEffectAdapter
     from campaign_materialization import campaign_census
+    from temporal_github_merge_wait import (
+        GitHubMergeWaitWorkflow,
+        observe_github_pr,
+    )
 
 
 MATERIALIZE_ACTIVITY = "ordivon.browserless.materialize"
@@ -552,12 +556,14 @@ async def run_worker(
                 MaterializeWorkflow,
                 AgentReconcileWorkflow,
                 AgentContinueWorkflow,
+                GitHubMergeWaitWorkflow,
             ],
             activities=[
                 activities.materialize,
                 activities.reconcile,
                 activities.human_resume,
                 activities.continue_turn,
+                observe_github_pr,
             ],
             activity_executor=activity_executor,
             max_concurrent_activities=activities.provider_concurrency,

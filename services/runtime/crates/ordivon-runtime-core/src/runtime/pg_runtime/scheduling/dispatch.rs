@@ -168,20 +168,23 @@ pub(super) fn observe_active_preflight(
     db: &mut PgAdmissionStore,
 ) -> RuntimeResult<(SchedulerPreflight, OwnerResourceUsage)> {
     let active = db
-            .client
-            .query(
-                "SELECT x.owner,x.resources_json,x.attempt_id,x.workspace_access_json,j.workspace_id FROM job_allocations x JOIN attempts a ON a.attempt_id=x.attempt_id JOIN jobs j ON j.job_id=a.job_id WHERE x.state='active'",
-                &[],
-            )
-            .map_err(io)?;
+        .client
+        .query(PgAdmissionStore::ACTIVE_ALLOCATIONS_SQL, &[])
+        .map_err(io)?;
     let mut usage: OwnerResourceUsage = BTreeMap::new();
     let mut preflight = SchedulerPreflight::default();
     for row in active {
-        let r: ResourceRequest = decode(&row.get::<_, String>(1))?;
-        let access: WorkspaceAccess = decode(&row.get::<_, String>(3))?;
-        let attempt_id: String = row.get(2);
-        let workspace_id: String = row.get(4);
+        let r: ResourceRequest = decode(&row.get::<_, String>("resources_json"))?;
+        let access: WorkspaceAccess = decode(&row.get::<_, String>("workspace_access_json"))?;
+        let attempt_id: String = row.get("attempt_id");
+        let workspace_id: String = row.get("workspace_id");
         preflight.active_attempts.insert(attempt_id);
+        #[cfg(windows)]
+        {
+            let (memory, pids) = super::native_capacity::unspent_windows_allocation(&r);
+            preflight.unspent_memory = preflight.unspent_memory.saturating_add(memory);
+            preflight.unspent_pids = preflight.unspent_pids.saturating_add(pids);
+        }
         if let Some(id) = &r.exclusive_gpu_uuid {
             preflight.gpu_leases.insert(id.clone());
         }
@@ -193,7 +196,7 @@ pub(super) fn observe_active_preflight(
             .entry(workspace_id)
             .or_default()
             .push(access);
-        let v = usage.entry(row.get(0)).or_default();
+        let v = usage.entry(row.get("owner")).or_default();
         v.0 = v.0.saturating_add(u64::from(r.cpu_millis));
         v.1 = v.1.saturating_add(r.memory_bytes);
         v.2 = v.2.saturating_add(u64::from(r.pids));

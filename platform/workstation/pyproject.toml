@@ -26,6 +26,7 @@ package = false
 default-groups = ["dev", "test", "ops"]
 
 [tool.pytest.ini_options]
+markers = ["workstation_host"]
 testpaths = ["tests", "providers/cloudflare/test"]
 pythonpath = ["."]
 addopts = "-q -p no:cacheprovider"

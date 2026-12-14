@@ -11,7 +11,6 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "packages/data/src"))
 
 from ordivon_data import git_sources, git_transport
 from test_git_blob_plan import make_repo

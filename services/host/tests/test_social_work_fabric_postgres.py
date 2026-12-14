@@ -10,6 +10,7 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
+from ordivon_host_v2.attention_contracts import SubscriptionResponse
 from ordivon_host_v2.attention_store import AttentionStore
 from ordivon_host_v2.collaboration_inputs import (
     MessageInput,
@@ -445,6 +446,74 @@ def test_topic_message_reply_and_mention_are_structured() -> None:
 
     with pytest.raises(ConflictError, match="message digest mismatch"):
         social.get_message(second_ref, expected_digest="sha256:" + ("0" * 64))
+
+
+def test_subscription_changes_only_the_followers_routing_projection() -> None:
+    assert DSN is not None
+    work = WorkStore(DSN)
+    social = SocialStore(DSN)
+    attention = AttentionStore(DSN)
+    creator, work_ref = refs("subscription-creator")
+    follower, _ = refs("subscription-follower")
+    for actor in (creator, follower):
+        declare_actor(work, actor)
+    work.create_work(
+        WorkCreateInput(
+            work_ref=work_ref, kind="task", actor_ref=creator, initial_snapshot=snapshot("r1")
+        ),
+        client_request_id=f"create:{work_ref}",
+    )
+    space_ref = f"space:subscription:{uuid4().hex}"
+    topic_ref = f"topic:subscription:{uuid4().hex}"
+    social.create_space(
+        SpaceInput(space_ref=space_ref, purpose="subscription", actor_ref=creator),
+        client_request_id=f"space:{space_ref}",
+    )
+    social.create_topic(
+        TopicInput(topic_ref=topic_ref, space_ref=space_ref, title="t", actor_ref=creator),
+        client_request_id=f"topic:{topic_ref}",
+    )
+
+    def unaffected():
+        return (
+            work.get_work(work_ref),
+            social.list_participations(space_ref),
+            attention.list_subscriptions(creator),
+        )
+
+    before = unaffected()
+    targets = {"work": work_ref, "space": space_ref, "topic": topic_ref}
+    expected: set[tuple[str, str]] = set()
+    for follow in (True, True, False, False, True):
+        for kind, ref in targets.items():
+            key = (kind, ref)
+            changed = (key in expected) != follow
+            command = attention.follow if follow else attention.unfollow
+            result = command(
+                actor_ref=follower,
+                target_kind=kind,
+                target_ref=ref,
+                client_request_id=f"subscribe:{follow}:{ref}",
+            )
+            assert result["admission"] == ("committed" if changed else "existing")
+            assert (result["actorRef"], result["targetKind"], result["targetRef"]) == (
+                follower,
+                kind,
+                ref,
+            )
+            assert result.keys() <= SubscriptionResponse.__annotations__.keys()
+            assert result["truthBoundary"]
+            assert result["kind"] == (
+                "ordivon.host-subscription" if follow else "ordivon.host-subscription-unfollow"
+            )
+            if follow:
+                expected.add(key)
+            else:
+                expected.discard(key)
+            rows = attention.list_subscriptions(follower)["subscriptions"]
+            assert {(r["targetKind"], r["targetRef"]) for r in rows} == expected
+            assert len(rows) == len(expected)
+            assert unaffected() == before
 
 
 def test_attention_routes_follow_mention_reply_and_cursor_without_ranking() -> None:

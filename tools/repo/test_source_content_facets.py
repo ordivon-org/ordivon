@@ -1,18 +1,17 @@
 """Phase-1-only source-content classification, never execution or proof."""
 from __future__ import annotations
-import importlib.util
 import pathlib
 import os
 import subprocess
 import tempfile
 import unittest
 
+if __package__:
+    from . import source_content_facets as M
+else:
+    import source_content_facets as M
+
 ROOT=pathlib.Path(__file__).resolve().parents[2]
-spec=importlib.util.spec_from_file_location("source_content_facets",
-                pathlib.Path(__file__).with_name("source_content_facets.py"))
-assert spec and spec.loader
-M=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(M)
 
 class SourceContentFacetTests(unittest.TestCase):
     def test_json_kind_remains_a_claim_not_authority(self):

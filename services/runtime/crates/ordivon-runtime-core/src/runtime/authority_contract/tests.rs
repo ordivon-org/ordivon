@@ -5,8 +5,7 @@ use crate::runtime::{
     WindowsExecutionIdentity, WindowsPayloadPrivilege,
 };
 use crate::runtime::{
-    ExecutionBudget, ExecutionProposal, ExecutionStepProposal, HostDependencyBinding,
-    WindowsAuthority,
+    ExecutionProposal, ExecutionStepProposal, HostDependencyBinding, WindowsAuthority,
 };
 use std::collections::BTreeMap;
 

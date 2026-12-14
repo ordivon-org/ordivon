@@ -18,7 +18,7 @@ EXPECTED_CONTRACT_DIGEST = SURFACE["contractDigest"]
 
 
 def native_tool_contract_digest(tools: list) -> str:
-    """Hash the MCP SDK's actual wire input/output contracts, not source hints."""
+    """Hash the SDK wire schemas and operational effect declarations."""
     contracts = []
     for tool in tools:
         data = tool.model_dump(mode="json", by_alias=True, exclude_none=True)
@@ -27,6 +27,8 @@ def native_tool_contract_digest(tools: list) -> str:
                 "name": data["name"],
                 "inputSchema": data["inputSchema"],
                 "outputSchema": data.get("outputSchema"),
+                "readOnlyHint": data.get("annotations", {}).get("readOnlyHint"),
+                "operation": data.get("_meta", {}).get("org.ordivon/operation"),
             }
         )
     canonical = json.dumps(
