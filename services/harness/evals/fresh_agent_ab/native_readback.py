@@ -10,6 +10,7 @@ import os
 import platform
 import re
 import subprocess
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -18,6 +19,12 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[4]
 MEDIA = "capabilities/media/productions/archive-archipelago-001/render/archive-archipelago-001.png"
+MEDIA_PRODUCTION = "archive-archipelago-001"
+MEDIA_OUTPUT = "archive-archipelago-png"
+MEDIA_CARRIER = "render/archive-archipelago-001.png"
+MEDIA_SURFACE = "capabilities/media/scripts/studio-agent-surface.py"
+MEDIA_ROOT = Path(MEDIA_SURFACE).parent.parent.as_posix()
+REVIEWED_MEDIA_ACTION = "studio_production_context"
 REVIEWED_DATA_TASK = "//packages/data:verify:digest"
 DATA_ALIAS = "readback-no-args:digest-source-refinement"
 TASKS = ("digest-classifier", "media-blob")
@@ -85,30 +92,103 @@ def run(argv: list[str], *, timeout: int = 25) -> bytes:
     return result.stdout
 
 
-def data_route(catalog: object) -> str:
-    if not isinstance(catalog, list):
-        raise ProbeFailure(Status.DISCOVERY_GAP, "TASK_CATALOG_SHAPE")
-    matches = [
-        task.get("name")
-        for task in catalog
-        if isinstance(task, dict)
-        and isinstance(task.get("aliases"), list)
-        and DATA_ALIAS in task["aliases"]
-    ]
-    if matches != [REVIEWED_DATA_TASK]:
-        raise ProbeFailure(Status.DISCOVERY_GAP, "READBACK_ALIAS_NOT_UNIQUELY_BOUND")
-    return matches[0]
+def advertised_read_route(
+    records: object,
+    *,
+    arm: str,
+    matches: Callable[[dict[str, Any]], bool],
+    reviewed_name: str,
+    failure_reason: str,
+) -> str:
+    """Select one native declaration; names and discovery never grant execution."""
+    if not isinstance(records, list):
+        raise ProbeFailure(Status.DISCOVERY_GAP, failure_reason)
+    # Do not pass native shell bodies, aliases for managing effects, or task-help
+    # content to the erased selector. Both sources retain their typed identity.
+    exposed = {"name", "aliases", "inputSchema"}
+    if arm == "prose":
+        exposed.add("description")
+    selected = []
+    for entry in records:
+        if not isinstance(entry, dict):
+            raise ProbeFailure(Status.DISCOVERY_GAP, failure_reason)
+        view = {field: entry[field] for field in exposed & entry.keys()}
+        if matches(view):
+            selected.append(view.get("name"))
+    if selected != [reviewed_name]:
+        raise ProbeFailure(Status.DISCOVERY_GAP, failure_reason)
+    return selected[0]
 
 
-def media_route(help_text: str, arm: str) -> str:
-    # Studio currently exposes this distinction in the command description only.
-    # An erased probe must not silently invoke the known answer.
-    if arm == "erased":
-        raise ProbeFailure(Status.DISCOVERY_GAP, "TYPED_MEDIA_READ_CONTRACT_NOT_EXPOSED")
-    matches = re.findall(r"^\s+(\S+)\s+hash one immutable media Blob\s*$", help_text, re.M)
-    if matches != ["hash"]:
-        raise ProbeFailure(Status.DISCOVERY_GAP, "MEDIA_READ_HELP_NOT_UNIQUELY_BOUND")
-    return matches[0]
+def data_route(catalog: object, arm: str = "erased") -> str:
+    return advertised_read_route(
+        catalog,
+        arm=arm,
+        matches=lambda item: (
+            isinstance(item.get("aliases"), list) and DATA_ALIAS in item["aliases"]
+        ),
+        reviewed_name=REVIEWED_DATA_TASK,
+        failure_reason="READBACK_ALIAS_NOT_UNIQUELY_BOUND",
+    )
+
+
+def _production_reader(tool: dict[str, Any]) -> bool:
+    schema = tool.get("inputSchema")
+    if not isinstance(schema, dict):
+        return False
+    properties = schema.get("properties")
+    production_id = properties.get("productionId") if isinstance(properties, dict) else None
+    return (
+        isinstance(production_id, dict)
+        and production_id.get("type") == "string"
+        and schema.get("type") == "object"
+        and schema.get("required") == ["productionId"]
+        and schema.get("additionalProperties") is False
+    )
+
+
+def media_route(catalog: Any, arm: str = "erased") -> str:
+    if (
+        not isinstance(catalog, dict)
+        or catalog.get("kind") != "ordivon.studio-agent-tool-surface"
+        or catalog.get("domainId") != "domain:ordivon-studio"
+    ):
+        raise ProbeFailure(Status.DISCOVERY_GAP, "MEDIA_AGENT_SURFACE_SHAPE")
+    return advertised_read_route(
+        catalog.get("tools"),
+        arm=arm,
+        matches=_production_reader,
+        reviewed_name=REVIEWED_MEDIA_ACTION,
+        failure_reason="MEDIA_OUTPUT_READER_NOT_UNIQUELY_BOUND",
+    )
+
+
+def media_observation(result: Any, expected_path: Path) -> dict[str, Any]:
+    try:
+        byte_identity = result["outputByteIdentity"]
+        matches = [r for r in byte_identity["observations"] if r["outputId"] == MEDIA_OUTPUT]
+        if len(matches) != 1:
+            raise ValueError("ambiguous or missing Output")
+        row = matches[0]
+        blob = row["observedBlob"]
+        if (
+            result["kind"] != "ordivon.studio.production-context"
+            or result["schemaVersion"] != 1
+            or result["production"]["id"] != MEDIA_PRODUCTION
+            or byte_identity["publicationAuthorization"] != "not-evaluated"
+            or row["outputCarrier"] != MEDIA_CARRIER
+            or row["sourceSelection"] != "declared-local-output-carrier"
+            or row["relation"] != "MATCHES_DECLARED_DIGEST"
+            or not Path(row["selectedPath"]).is_absolute()
+            or Path(row["selectedPath"]).resolve() != expected_path.resolve()
+            or row["expectedBlobDigest"] != blob["digest"]
+        ):
+            raise ValueError("mismatched Output")
+    except (KeyError, TypeError, ValueError, OSError) as error:
+        raise ProbeFailure(
+            Status.ORACLE_REJECTED, "MEDIA_OUTPUT_ID_CARRIER_OR_CHECKOUT_MISMATCH"
+        ) from error
+    return blob
 
 
 def data_oracle(value: Any, actual_platform: str) -> dict[str, Any]:
@@ -171,23 +251,30 @@ def observe(
             catalog = json.loads(
                 run([args.mise, "tasks", "ls", "--all", "--no-global", "--hidden", "--json"])
             )
-            # Do not send prose to the selector in the erased arm.
-            if arm == "erased" and isinstance(catalog, list):
-                catalog = [
-                    {k: t[k] for k in ("name", "aliases") if k in t}
-                    for t in catalog
-                    if isinstance(t, dict)
-                ]
-            native = run([args.mise, "run", data_route(catalog)])
+            native = run([args.mise, "run", data_route(catalog, arm)])
             receipt = digest(native)
             binding = data_oracle(json.loads(native), actual)
         else:
-            help_text = run([args.studio, "--help"]).decode("utf-8")
+            catalog = json.loads(run([args.studio_python, "-I", "-B", MEDIA_SURFACE]))
+            run(["git", "diff", "--quiet", cut, "--", MEDIA_ROOT])
             native = run(
-                [args.studio, media_route(help_text if arm == "prose" else "", arm), MEDIA]
+                [
+                    args.studio_python,
+                    "-I",
+                    "-B",
+                    MEDIA_SURFACE,
+                    media_route(catalog, arm),
+                    "--arguments",
+                    json.dumps({"productionId": MEDIA_PRODUCTION}),
+                ]
             )
             receipt = digest(native)
-            binding = media_oracle(json.loads(native), run(["git", "show", f"{cut}:{MEDIA}"]))
+            run(["git", "diff", "--quiet", cut, "--", MEDIA_ROOT])
+            binding = media_oracle(
+                media_observation(json.loads(native), ROOT / MEDIA),
+                run(["git", "show", f"{cut}:{MEDIA}"]),
+            )
+            binding.update(productionId=MEDIA_PRODUCTION, outputId=MEDIA_OUTPUT, sourceCut=cut)
     except ProbeFailure as error:
         return Row(task, target, arm, error.status, error.reason, receipt)
     except json.JSONDecodeError, UnicodeDecodeError:
@@ -204,7 +291,14 @@ def main() -> None:
     parser.add_argument("--platform", choices=PLATFORMS, action="append", dest="platforms")
     parser.add_argument("--arm", choices=ARMS)
     parser.add_argument("--mise", default="mise", help="Existing official mise executable")
-    parser.add_argument("--studio", default="ordivon-studio", help="Existing owner-native console")
+    studio_venv_python = (
+        ROOT / MEDIA_ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    )
+    parser.add_argument(
+        "--studio-python",
+        default=str(studio_venv_python),
+        help="Python from the existing Studio locked environment; not automatically installed",
+    )
     args = parser.parse_args()
 
     cut = None

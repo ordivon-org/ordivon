@@ -612,3 +612,27 @@ source_glob = "platform/workstation/ansible/postgresql-backup.yml"
 allowed_fragment = "services/runtime/crates/ordivon-runtime-core/sql/pg_workspace_activity_generation_r1.sql"
 kind = "NATIVE_MIGRATION_CONSUMER"
 contract_ref = "services/runtime/docs/operations.md"
+
+[[seams]]
+from_owner = "//services/harness"
+to_owner = "//packages/data"
+source_glob = "services/harness/evals/fresh_agent_ab/native_readback.py"
+allowed_fragment = "//packages/data:verify:digest"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "packages/data/mise.toml"
+
+[[seams]]
+from_owner = "//services/harness"
+to_owner = "//capabilities/media"
+source_glob = "services/harness/evals/fresh_agent_ab/native_readback.py"
+allowed_fragment = "capabilities/media/scripts/studio-agent-surface.py"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "capabilities/media/src/ordivon_studio/agent_surface_contracts.py"
+
+[[seams]]
+from_owner = "//services/harness"
+to_owner = "//capabilities/media"
+source_glob = "services/harness/evals/fresh_agent_ab/native_readback.py"
+allowed_fragment = "capabilities/media/productions/archive-archipelago-001/render/archive-archipelago-001.png"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "capabilities/media/productions/archive-archipelago-001/production.json"

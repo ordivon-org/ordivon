@@ -41,7 +41,7 @@ def test_plan_preserves_a_foreign_platform_and_hides_tool_ids() -> None:
 @pytest.mark.parametrize("task", ["digest-classifier", "media-blob"])
 def test_missing_dependency_is_not_a_pass_or_a_dropped_row(task: str) -> None:
     absent = EVAL.with_name("no-native-probe-executable")
-    proc = probe("--task", task, "--mise", str(absent), "--studio", str(absent))
+    proc = probe("--task", task, "--mise", str(absent), "--studio-python", str(absent))
     assert proc.returncode == 0, proc.stderr
     record = json.loads(proc.stdout)
     assert record["planned"] == 4
@@ -104,8 +104,105 @@ def test_discovery_does_not_repair_missing_structured_binding() -> None:
         api["data_route"]([task, task])
     with pytest.raises(api["ProbeFailure"]):
         api["data_route"]([{**task, "name": "another-owner"}])
-    help_text = "    hash    hash one immutable media Blob"
-    assert api["media_route"](help_text, "prose") == "hash"
-    with pytest.raises(api["ProbeFailure"]) as error:
-        api["media_route"](help_text, "erased")
-    assert error.value.reason == "TYPED_MEDIA_READ_CONTRACT_NOT_EXPOSED"
+
+
+def test_public_media_surface_is_identical_when_prose_is_erased() -> None:
+    api = runpy.run_path(str(EVAL))
+    surface = EVAL.parents[4] / api["MEDIA_SURFACE"]
+    raw = subprocess.check_output([sys.executable, "-I", "-B", str(surface)])
+    catalog = json.loads(raw)
+    erased = {
+        **catalog,
+        "tools": [
+            {k: v for k, v in tool.items() if k != "description"} for tool in catalog["tools"]
+        ],
+    }
+    first = api["media_route"](catalog, "prose")
+    second = api["media_route"](catalog, "erased")
+    assert second == api["media_route"](erased)
+    assert first == second
+    assert first == "studio_production_context"
+
+    conflicting = {
+        **erased,
+        "tools": [
+            *erased["tools"],
+            {
+                **next(tool for tool in erased["tools"] if tool["name"] == first),
+                "name": "unreviewed_writes",
+            },
+        ],
+    }
+    with pytest.raises(api["ProbeFailure"]):
+        api["media_route"](conflicting)
+
+
+def test_production_observation_requires_whole_key_and_exact_checkout(tmp_path: Path) -> None:
+    api = runpy.run_path(str(EVAL))
+    raw = bytes.fromhex("89504e470d0a1a0a") + b"fixture"
+    identity = {"digest": api["digest"](raw), "sizeBytes": len(raw), "mediaType": "image/png"}
+    selected = tmp_path / api["MEDIA"]
+    row = {
+        "outputId": "archive-archipelago-png",
+        "outputCarrier": "render/archive-archipelago-001.png",
+        "sourceSelection": "declared-local-output-carrier",
+        "expectedBlobDigest": identity["digest"],
+        "relation": "MATCHES_DECLARED_DIGEST",
+        "selectedPath": str(selected),
+        "observedBlob": identity,
+    }
+    result = {
+        "kind": "ordivon.studio.production-context",
+        "schemaVersion": 1,
+        "production": {"id": "archive-archipelago-001"},
+        "outputByteIdentity": {"publicationAuthorization": "not-evaluated", "observations": [row]},
+    }
+    assert api["media_observation"](result, selected) == identity
+    for override in (
+        {"outputId": "another-output"},
+        {"outputCarrier": "render/stale.png"},
+        {"selectedPath": str(tmp_path / "old-checkout" / api["MEDIA"])},
+        {"expectedBlobDigest": "sha256:" + "a" * 64},
+        {"relation": "MISMATCHES_DECLARED_DIGEST"},
+    ):
+        result["outputByteIdentity"]["observations"] = [{**row, **override}]
+        with pytest.raises(api["ProbeFailure"]):
+            api["media_observation"](result, selected)
+    result["outputByteIdentity"]["observations"] = [row, row]
+    with pytest.raises(api["ProbeFailure"]):
+        api["media_observation"](result, selected)
+
+
+@pytest.mark.parametrize("arm", ["prose", "erased"])
+def test_native_producers_share_closed_discovery_without_shell_bodies(arm: str) -> None:
+    api = runpy.run_path(str(EVAL))
+    observed = []
+    record = {
+        "name": "native-reader",
+        "description": "real help",
+        "inputSchema": {"type": "object"},
+        "aliases": ["readback"],
+        "run": ["not a discovery authority"],
+        "execution": {"authorityGranted": True},
+    }
+
+    def inspect(candidate: dict) -> bool:
+        observed.append(candidate)
+        return candidate["aliases"] == ["readback"]
+
+    selected = api["advertised_read_route"](
+        [record], arm=arm, matches=inspect, reviewed_name="native-reader", failure_reason="missing"
+    )
+    assert selected == "native-reader"
+    assert (observed[0].get("description") == "real help") is (arm == "prose")
+    assert set(observed[0]) == {"name", "inputSchema", "aliases"} | (
+        {"description"} if arm == "prose" else set()
+    )
+    with pytest.raises(api["ProbeFailure"]):
+        api["advertised_read_route"](
+            [{**record, "name": "other-capability"}],
+            arm=arm,
+            matches=inspect,
+            reviewed_name="native-reader",
+            failure_reason="missing",
+        )
