@@ -1,7 +1,8 @@
 //! Original workspace change behavior and native data contract.
 use super::{
-    invalid, is_false, require_schema, valid_digest, validate_id, UniversalExecError,
-    MAX_WORKSPACE_IO_BYTES, WORKSPACE_ID_MAX_LENGTH, WORKSPACE_ID_MIN_LENGTH, WORKSPACE_ID_PATTERN,
+    invalid, is_false, require_schema, require_workspace_max_bytes, valid_digest, validate_id,
+    UniversalExecError, MAX_WORKSPACE_IO_BYTES, WORKSPACE_ID_MAX_LENGTH, WORKSPACE_ID_MIN_LENGTH,
+    WORKSPACE_ID_PATTERN,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -21,13 +22,7 @@ impl WorkspaceDiffRequest {
     pub fn validate_shape(&self) -> Result<(), UniversalExecError> {
         require_schema(self.schema_version)?;
         validate_id(&self.workspace_id, "workspaceId")?;
-        if self.max_bytes == 0 || self.max_bytes > MAX_WORKSPACE_IO_BYTES {
-            return Err(invalid(
-                format!("maxBytes must be in 1..={MAX_WORKSPACE_IO_BYTES}"),
-                "maxBytes",
-            ));
-        }
-        Ok(())
+        require_workspace_max_bytes(self.max_bytes)
     }
 }
 
@@ -121,12 +116,7 @@ impl WorkspaceChangePageRequest {
                 "limit",
             ));
         }
-        if self.max_bytes == 0 || self.max_bytes > MAX_WORKSPACE_IO_BYTES {
-            return Err(invalid(
-                format!("maxBytes must be in 1..={MAX_WORKSPACE_IO_BYTES}"),
-                "maxBytes",
-            ));
-        }
+        require_workspace_max_bytes(self.max_bytes)?;
         if let Some(cursor) = &self.cursor {
             if !valid_digest(&cursor.change_set_digest) {
                 return Err(invalid(
