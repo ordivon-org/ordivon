@@ -2,11 +2,16 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
+import sysconfig
+from importlib.metadata import requires, version
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 from ordivon_experimental_episode_store.r5c_backfill import (
     EpisodeProjectionError,
@@ -237,9 +242,6 @@ def test_repeated_source_execution_identity_is_reported_as_collision() -> None:
 
 
 def test_standalone_episode_cli_uses_identical_projection(tmp_path: Path) -> None:
-    # The frozen corpus manifest consumes the script as a direct Python CLI,
-    # whereas native Study tests import its projection API as an ordinary module.
-    root = Path(__file__).resolve().parents[1]
     source = tmp_path / "source.jsonl"
     episodes = tmp_path / "episodes.jsonl"
     summary_path = tmp_path / "summary.json"
@@ -249,6 +251,7 @@ def test_standalone_episode_cli_uses_identical_projection(tmp_path: Path) -> Non
     subprocess.run(
         [
             sys.executable,
+            "-I",
             "-m",
             "ordivon_experimental_episode_store.r5c_backfill",
             "project-r5c",
@@ -256,26 +259,36 @@ def test_standalone_episode_cli_uses_identical_projection(tmp_path: Path) -> Non
             str(episodes),
             str(summary_path),
         ],
-        cwd=root,
+        cwd=tmp_path,
         check=True,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert json.loads(episodes.read_text(encoding="utf-8")) == project_r5c_record(
         original
     )
     expected_summary = backfill([original])
     assert json.loads(summary_path.read_text(encoding="utf-8")) == expected_summary
+    cli = shutil.which(
+        "ordivon-episode-r5c-backfill", path=sysconfig.get_path("scripts")
+    )
+    assert cli is not None
     subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "ordivon_experimental_episode_store.r5c_backfill",
-            "validate",
-            str(episodes),
-        ],
-        cwd=root,
+        [cli, "validate", str(episodes)],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": "", "PYTHONNOUSERSITE": "1"},
         check=True,
         capture_output=True,
         text=True,
+        timeout=30,
     )
+
+    # A working CLI alone can hide a missing direct dependency via Composition.
+    direct = requires("ordivon-experimental-episode-store") or ()
+    assert any(
+        req.name == "jsonschema"
+        and req.marker is None
+        and version("jsonschema") in req.specifier
+        for req in map(Requirement, direct)
+    ), direct
