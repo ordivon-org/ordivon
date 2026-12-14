@@ -39,9 +39,11 @@ def shard_queue(
 ) -> dict[str, object]:
     if not 1 <= count <= MAX_SHARDS:
         raise ValueError("invalid CI shard count")
-    canonical = {owner.queue_task for owner in affected_owners.OWNERS}
+    if not all(isinstance(task, str) for task in tasks):
+        raise ValueError("invalid selected verification task")
     if len(tasks) != len(set(tasks)):
         raise ValueError("duplicate selected Owner verification task")
+    canonical = {project.queue_task for project in affected_owners.projects_for_tasks(tasks)}
     if set(tasks) - canonical - {"formal:verify"}:
         raise ValueError("unknown selected verification task")
     # Formal is already executed by the source-qualified dedicated step in

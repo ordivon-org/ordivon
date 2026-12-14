@@ -521,6 +521,42 @@ def _plan_inventory_fixture(root: Path) -> tuple[str, ...]:
     return ordinary
 
 
+def test_native_verification_root_is_visible_to_plans_and_issue_census(tmp_path: Path) -> None:
+    from tools.repo.test_architecture_docs import _copy_formal_issue_sources, formal_issue_inputs
+
+    _plan_inventory_fixture(tmp_path)
+    census, plans = formal_issue_inputs()
+    _copy_formal_issue_sources(tmp_path, census)
+    for issue in census["issues"]:
+        if skill := issue["representation"].get("methodSkill"):
+            target = tmp_path / skill
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((ROOT / skill).read_bytes())
+    gap = next(i for i in census["issues"] if i["registration"]["state"] == "UNREGISTERED")
+    gap["naturalOwner"] = "packages/probe"
+    relative = "packages/probe/planning/lego-plan-r1.json"
+    plan = tmp_path / relative
+    plan.parent.mkdir(parents=True)
+    plan.write_text("{}")
+    (tmp_path / "mise.toml").write_text(
+        'monorepo_root=true\n[monorepo]\nconfig_roots=["packages/*"]\n'
+    )
+    config = tmp_path / "packages/probe/mise.toml"
+    config.write_text('[tasks.inspect]\nrun="exit 97"\n')
+    _record_plan_fixture(tmp_path)
+    with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
+        module.validate_owner_plan_inventory(tmp_path)
+    with pytest.raises(module.ArchitectureDocsError, match="undeclared naturalOwner"):
+        module.validate_formal_issue_census(census, plans, root=tmp_path)
+
+    config.write_text('[tasks.verify]\nrun="exit 97"\n')
+    _record_plan_fixture(tmp_path)
+    assert relative in module.validate_owner_plan_inventory(tmp_path)
+    module.validate_formal_issue_census(census, plans, root=tmp_path)
+    with pytest.raises(module.ArchitectureDocsError):
+        module.validate_owner_lego_graph(json.loads(plan.read_text()))
+
+
 def test_current_owner_plan_inventory_is_closed_without_another_registry(tmp_path: Path) -> None:
     ordinary = _plan_inventory_fixture(tmp_path)
     assert module.validate_owner_plan_inventory(tmp_path) == ordinary

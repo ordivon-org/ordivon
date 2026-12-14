@@ -219,18 +219,28 @@ def _qualified_original_source_ci(
     return "EXACT_CUT_REQUIRED_WORKFLOW_PASS", selected, selected_root
 
 
+def _project_target(owner: str, target: str) -> str:
+    if target != "HEAD" and _GIT_SHA.fullmatch(target) is None:
+        raise ValueError("target revision must be HEAD or an exact Git commit")
+    target_cut = _source_cut(_git("rev-parse", f"{target}^{{commit}}"))
+    # A project name identifies the consumer only. CI evidence is checked separately.
+    projects = (
+        affected_owners.verification_projects(ROOT, target_cut)
+        if owner.startswith("//") else affected_owners.OWNERS
+    )
+    if not any(project.name == owner for project in projects):
+        raise ValueError("unknown natural verification Owner")
+    return target_cut
+
+
 def assess_commit(*, commit: str, owner: str, target: str = "HEAD") -> dict[str, Any]:
     """Observe an exact Git commit's own CI without inventing PR ancestry.
 
     This permits safe readout after squash/merge queue changes the commit ID.
     No source patch equivalence, consumer coverage or installed fact is assumed.
     """
-    if owner not in {item.name for item in affected_owners.OWNERS}:
-        raise ValueError("unknown natural verification Owner")
     proof_cut = _source_cut(commit)
-    if target != "HEAD" and _GIT_SHA.fullmatch(target) is None:
-        raise ValueError("target revision must be HEAD or an exact Git commit")
-    target_cut = _source_cut(_git("rev-parse", f"{target}^{{commit}}"))
+    target_cut = _project_target(owner, target)
     if _git("cat-file", "-t", proof_cut) != "commit":
         raise ValueError("original commit unavailable in local Git source")
     receipt, jobs, root = _qualified_original_source_ci(proof_cut)
@@ -273,9 +283,7 @@ def assess_commit(*, commit: str, owner: str, target: str = "HEAD") -> dict[str,
 
 
 def assess(*, pr: int, owner: str, target: str = "HEAD") -> dict[str, Any]:
-    owner_names = {item.name for item in affected_owners.OWNERS}
-    if owner not in owner_names:
-        raise ValueError("unknown natural verification Owner")
+    target_cut = _project_target(owner, target)
     if pr < 1:
         raise ValueError("PR must be a positive integer")
     pull = _github(f"pulls/{pr}")
@@ -287,9 +295,6 @@ def assess(*, pr: int, owner: str, target: str = "HEAD") -> dict[str, Any]:
     base_cut = _source_cut(base.get("sha"))
     if head.get("repo", {}).get("full_name") != REPOSITORY or base.get("repo", {}).get("full_name") != REPOSITORY:
         raise ValueError("source PR is not from the exact expected GitHub repository")
-    if target != "HEAD" and _GIT_SHA.fullmatch(target) is None:
-        raise ValueError("target revision must be HEAD or an exact Git commit")
-    target_cut = _source_cut(_git("rev-parse", f"{target}^{{commit}}"))
     for cut in (proof_cut, base_cut):
         if _git("cat-file", "-t", cut) != "commit":
             raise ValueError("original PR Git revision not available in local immutable source")
@@ -371,7 +376,9 @@ def main() -> int:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--pr", type=int, help="original GitHub pull request")
     source.add_argument("--commit", help="exact 40-hex Git commit and its own official CI")
-    parser.add_argument("--owner", required=True)
+    consumer = parser.add_mutually_exclusive_group(required=True)
+    consumer.add_argument("--owner")
+    consumer.add_argument("--project", dest="owner", help="verification project name, e.g. //packages/probe")
     parser.add_argument("--target", default="HEAD", help="exact local target revision (default HEAD)")
     args = parser.parse_args()
     try:

@@ -75,10 +75,15 @@ def read_json(repo: Path, commit: str, path: str) -> dict:
 
 
 def read_policy(repo: Path, commit: str) -> dict:
+    if __package__:
+        from .affected_owners import verification_manifest
+    else:
+        from affected_owners import verification_manifest
+
     data = tomllib.loads(git(repo, "show", f"{commit}:tools/repo/owners.toml").decode())
     if data.get("truth_role") != "repository-mechanics-only-not-domain-authority":
         raise ValueError("incorrect repository source-only role")
-    return data
+    return verification_manifest(repo, commit, data)
 
 
 def is_match(path: str, rule: str) -> bool:
@@ -2309,4 +2314,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    import sys
+
+    if not __package__ and sys.flags.safe_path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
     raise SystemExit(main())

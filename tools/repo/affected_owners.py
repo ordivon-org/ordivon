@@ -8,6 +8,7 @@ import re
 import subprocess
 import tomllib
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Iterable
 
@@ -58,6 +59,10 @@ def parse_owners(text: str) -> tuple[Owner, ...]:
             raise ValueError(f"owner {name}: root is not canonical: {root}")
         owners.append(Owner(name=name, root=root, task=task, queue_task=queue_task))
 
+    return _unique_projects(tuple(owners))
+
+
+def _unique_projects(owners: tuple[Owner, ...]) -> tuple[Owner, ...]:
     names = [owner.name for owner in owners]
     roots = [owner.root for owner in owners]
     tasks = [owner.task for owner in owners]
@@ -77,7 +82,7 @@ def parse_owners(text: str) -> tuple[Owner, ...]:
                 raise ValueError(
                     f"owner roots must not overlap: {left.name}={left.root} {right.name}={right.root}"
                 )
-    return tuple(owners)
+    return owners
 
 
 
@@ -157,9 +162,99 @@ EXECUTABLE_OWNER_ROOTS = (
 )
 
 
+def _native_verifiers(repo: Path, revision: str, roots: tuple[str, ...]) -> tuple[Owner, ...]:
+    """Discover direct verification targets without evaluating project code."""
+    if revision == "HEAD" and not (repo / ".git").exists():
+        return ()  # Standalone manifest, no Git project discovery.
+    commit = subprocess.check_output(
+        ["git", "--no-replace-objects", "-C", str(repo), "rev-parse", "--verify",
+         "--end-of-options", revision + "^{commit}"], env=_source_git_env(), stderr=subprocess.PIPE,
+    ).strip().decode("ascii")
+    return _committed_verifiers(repo.resolve(), commit, roots)
+
+
+@lru_cache(maxsize=8)
+def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tuple[Owner, ...]:
+    # Cache immutable declarations only. Native Mise checks the actual task,
+    # source, directory and script at the queue consumer.
+    def git(*args: str, input: bytes | None = None) -> bytes:
+        return subprocess.check_output(
+            ["git", "--no-replace-objects", "-C", str(repo), *args],
+            env=_source_git_env(), input=input, stderr=subprocess.PIPE,
+        )
+
+    files = {}
+    policy = "tools/repo/owners.toml"
+    for row in git("ls-tree", "-rz", "--full-tree", commit).split(b"\0"):
+        if row.endswith((b"mise.toml", b"tools/repo/owners.toml")):
+            meta, path = row.split(b"\t", 1)
+            mode, kind, oid = meta.split()
+            if kind == b"blob" and mode in (b"100644", b"100755"):
+                files[os.fsdecode(path)] = oid
+    candidates = {
+        path.removesuffix("mise.toml"): oid for path, oid in files.items()
+        if path.startswith(EXECUTABLE_OWNER_ROOTS) and not path.startswith(roots)
+        and re.fullmatch(r"[^/]+/[a-zA-Z0-9_.-]+/mise\.toml", path) and "..." not in path
+    }
+    if not candidates or "mise.toml" not in files:
+        return ()
+    if __package__:
+        from .ci_mise_source_witness import load_git_blobs
+    else:
+        from ci_mise_source_witness import load_git_blobs
+
+    blobs: dict[bytes, bytes] = {}
+    load_git_blobs(git, [files[key] for key in ("mise.toml", policy) if key in files], blobs)
+    config = tomllib.loads(blobs[files["mise.toml"]].decode())
+    if config.get("monorepo_root") is not True:
+        return ()
+    monorepo = config.get("monorepo")
+    if not isinstance(monorepo, dict) or not isinstance(monorepo.get("config_roots"), list):
+        return ()
+    configured = monorepo["config_roots"]
+    regions = tomllib.loads(blobs[files[policy]].decode()).get("source_regions", []) if policy in files else []
+    excluded = (*roots, *(path for region in regions for path in region["paths"]))
+    projects = {
+        root: oid for root, oid in candidates.items()
+        if not any(path.startswith(root) or root.startswith(path) for path in excluded)
+        and (root[:-1] in configured or root.split("/")[0] + "/*" in configured)
+    }
+    load_git_blobs(git, list(projects.values()), blobs)
+    result = []
+    for root, oid in sorted(projects.items()):
+        tasks = tomllib.loads(blobs[oid].decode()).get("tasks")
+        if isinstance(tasks, dict) and isinstance(tasks.get("verify"), (str, list, dict)):
+            name = "//" + root[:-1]
+            result.append(Owner(name, root, name + ":verify", name + ":verify"))
+    return tuple(result)
+
+
+def verification_manifest(repo: Path, revision: str, manifest: dict) -> dict:
+    rows = manifest.get("owners", [])
+    extra = _native_verifiers(repo, revision, tuple(row["root"] for row in rows))
+    return {**manifest, "owners": [*rows, *(
+        {"name": o.name, "root": o.root, "verify_task": o.task} for o in extra
+    )]}
+
+
+def verification_projects(
+    repo: Path = SOURCE_REPO_ROOT, revision: str = "HEAD", *, owners: tuple[Owner, ...] = OWNERS,
+) -> tuple[Owner, ...]:
+    extra = _native_verifiers(repo, revision, tuple(o.root for o in owners))
+    return _unique_projects((*owners, *extra)) if extra else owners
+
+
+def projects_for_tasks(
+    tasks: Iterable[str], repo: Path = SOURCE_REPO_ROOT, revision: str = "HEAD",
+) -> tuple[Owner, ...]:
+    return verification_projects(repo, revision) if any(t.startswith("//") for t in tasks) else OWNERS
+
+
 def require_registered_execution_paths(
-    paths: Iterable[str], *, owners: tuple[Owner, ...] = OWNERS
+    paths: Iterable[str], *, owners: tuple[Owner, ...] | None = None
 ) -> None:
+    if owners is None:
+        owners = verification_projects()
     relocated = _deployed_relocation_origins(owners)
     unregistered = sorted({
         path for raw in paths
@@ -231,8 +326,10 @@ def _data_external_input(path: str) -> bool:
 
 
 def owners_for_paths(
-    paths: Iterable[str], *, owners: tuple[Owner, ...] = OWNERS
+    paths: Iterable[str], *, owners: tuple[Owner, ...] | None = None
 ) -> tuple[Owner, ...]:
+    if owners is None:
+        owners = verification_projects()
     normalized = tuple(_normalize(path) for path in paths if path.strip())
     relocated = _deployed_relocation_origins(owners)
     if any(path in CROSS_CUTTING_PATHS for path in normalized):
@@ -405,7 +502,7 @@ def main() -> int:
     source_cut: dict[str, str] | None = None
     if args.all:
         selection_basis = "ALL_OWNERS"
-        selected = OWNERS
+        selected = verification_projects(SOURCE_REPO_ROOT)
         paths: tuple[str, ...] = ()
     else:
         if args.changed_file:
@@ -420,8 +517,9 @@ def main() -> int:
             diff_base = _source_diff_base(base, head)
             paths = changed_paths(diff_base, head)
             source_cut = {"base": base, "head": head, "diffBase": diff_base}
-        require_registered_execution_paths(paths)
-        selected = owners_for_paths(paths)
+        projects = verification_projects(SOURCE_REPO_ROOT, source_cut["head"] if source_cut else "HEAD")
+        require_registered_execution_paths(paths, owners=projects)
+        selected = owners_for_paths(paths, owners=projects)
 
     if args.format == "names":
         for owner in selected:

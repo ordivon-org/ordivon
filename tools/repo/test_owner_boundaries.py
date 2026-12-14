@@ -18,6 +18,53 @@ SEAMS = MODULE.load_policy()
 
 
 class RegistrationTests(unittest.TestCase):
+    def test_native_project_is_classified_and_checked_for_cross_project_references(self):
+        import tempfile
+        from unittest.mock import patch
+        from exhaustive_coverage import read_policy
+        from source_content_facets import add_current_owner_source_zones
+        from source_history_legos import owners
+        from source_history_test_support import git
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            manifest = root / "tools/repo/owners.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_bytes(MODULE.MANIFEST_PATH.read_bytes())
+            (root / "mise.toml").write_text(
+                'monorepo_root=true\n[monorepo]\nconfig_roots=["packages/*"]\n'
+            )
+            path = "packages/probe/source.py"
+            source = root / path
+            source.parent.mkdir(parents=True)
+            source.write_text("value = 1\n")
+            project = source.parent / "mise.toml"
+            git(root, "init", "-q")
+            cuts = []
+            for task in ("inspect", "verify"):
+                project.write_text(f'[tasks.{task}]\nrun="exit 97"\n')
+                git(root, "add", "-A")
+                git(root, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", task)
+                cuts.append(git(root, "rev-parse", "HEAD"))
+
+            for cut, enabled in zip(cuts, (False, True), strict=True):
+                with self.subTest(cut=cut):
+                    policy = read_policy(root, cut)
+                    self.assertEqual(bool(MODULE.registration_gaps((path,), policy)), not enabled)
+                    zones = []
+                    add_current_owner_source_zones(zones, policy, {path})
+                    self.assertEqual([z["sourceRef"] for z in zones],
+                                     ["zone/packages/probe"] if enabled else [])
+                    self.assertEqual(("packages/probe/", "//packages/probe") in owners(root, cut),
+                                     enabled)
+            with (patch.object(MODULE, "ROOT", root), patch.object(MODULE, "MANIFEST_PATH", manifest),
+                  patch.object(MODULE, "load_policy", return_value=())):
+                self.assertEqual(MODULE.main(), 0)
+                source.write_text('other = "services/runtime"\n')
+                with self.assertRaisesRegex(AssertionError, "//packages/probe->runtime"):
+                    MODULE.main()
+
     def test_unknown_and_ambiguous_paths_have_distinct_structured_errors(self):
         policy = {
             "owners": [{"name": "repo", "root": "pkg/"}],

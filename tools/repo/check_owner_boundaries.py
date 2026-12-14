@@ -12,7 +12,7 @@ from functools import cache
 from pathlib import Path
 
 import pg_issuer_consumer
-from affected_owners import MANIFEST_PATH, Owner, load_owners
+from affected_owners import MANIFEST_PATH, Owner, load_owners, verification_projects
 from exhaustive_coverage import source_partition
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -491,7 +491,7 @@ def python_import_findings_for_text(
 
 
 def main() -> int:
-    owners = load_owners()
+    owners = verification_projects(ROOT, owners=load_owners(MANIFEST_PATH))
     owner_names = {owner.name for owner in owners}
     seams = load_policy()
 
@@ -506,7 +506,10 @@ def main() -> int:
 
     all_findings: list[Finding] = []
     paths = tracked_files()
-    gaps = registration_gaps(paths, tomllib.loads(MANIFEST_PATH.read_text(encoding="utf-8")))
+    # Classify and scan seams against the same verification roots.
+    policy = tomllib.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    policy["owners"] = [{"name": o.name, "root": o.root} for o in owners]
+    gaps = registration_gaps(paths, policy)
     if gaps:
         print(json.dumps({"kind": "ordivon.source-registration-gaps", "gaps": gaps}))
         return 1

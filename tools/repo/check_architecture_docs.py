@@ -216,6 +216,17 @@ OWNER_LEGO_PLAN_PROJECTIONS: dict[str, tuple[int, ProjectionTruthRole]] = {
 }
 
 
+def _verification_roots(root: Path, revision: str = "HEAD") -> set[str]:
+    if __package__:
+        from .affected_owners import verification_manifest
+    else:
+        from affected_owners import verification_manifest
+
+    path = _source_bound_file(root, "tools/repo/owners.toml", "owner manifest")
+    policy = verification_manifest(root, revision, tomllib.loads(path.read_text(encoding="utf-8")))
+    return {row["root"].removesuffix("/") for row in policy["owners"]}
+
+
 def validate_owner_plan_inventory(root: Path) -> tuple[str, ...]:
     """Validate committed native paths against the checkout and actual verification roots.
 
@@ -245,8 +256,7 @@ def validate_owner_plan_inventory(root: Path) -> tuple[str, ...]:
             f"Owner LEGO plan inventory drift: unregistered={sorted(observed - tracked)}, "
             f"missing={sorted(tracked - observed)}"
         )
-    manifest = tomllib.loads(_source_bound_file(root, "tools/repo/owners.toml", "owner manifest").read_text(encoding="utf-8"))
-    roots = {row["root"].removesuffix("/") for row in manifest["owners"]} | {"tools/repo"}
+    roots = _verification_roots(root, cut) | {"tools/repo"}
     ordinary = {p for p in tracked if p.endswith("/lego-plan-r1.json") and p.split("/planning/", 1)[0] in roots}
     exceptional = set(OWNER_LEGO_PLAN_PROJECTIONS)
     invalid = tracked - ordinary - exceptional
@@ -1242,12 +1252,7 @@ def validate_formal_issue_census(
     issues = census.get("issues")
     if not isinstance(issues, list) or not issues:
         raise ArchitectureDocsError("issue census must contain typed issues")
-    owner_manifest = tomllib.loads(
-        _source_bound_file(root, "tools/repo/owners.toml", "owner manifest").read_text(
-            encoding="utf-8"
-        )
-    )
-    known_owners = {row["root"].removesuffix("/") for row in owner_manifest["owners"]}
+    known_owners = _verification_roots(root)
     # A dated issue census names the source Owner at its original SourceCut.
     # Reuse the already validated Structure R2 relocation map rather than
     # rewriting historical evidence or inventing a second owner alias registry.
@@ -1790,10 +1795,9 @@ def validate_entrypoint_links(
             path.relative_to(root)
             for path in sorted((root / "docs/start").glob("*.md"))
         )
-        manifest = tomllib.loads((root / "tools/repo/owners.toml").read_text(encoding="utf-8"))
         entrypoints += tuple(
-            Path(owner["root"]) / name
-            for owner in manifest["owners"]
+            Path(directory) / name
+            for directory in sorted(_verification_roots(root))
             for name in ("README.md", "AGENTS.md")
         )
     root_path = root.resolve()
