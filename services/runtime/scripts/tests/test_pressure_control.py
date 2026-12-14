@@ -250,7 +250,8 @@ class PressureControlTests(unittest.TestCase):
         self.assertEqual(initial, {
             "backend": "postgresql", "writerEpoch": ScratchPg.epoch,
             "jobsTotal": 0, "activeReservations": 0, "heldReservations": 0,
-            "unfinishedTransitionAttempts": 0,
+            "unfinishedTransitionAttempts": 0, "unresolvedJobs": 0,
+            "heldWorkspaceClaims": 0,
         })
         for n, attempt_state, reservation_state, finished in (
             (1, "starting", "active", None),
@@ -274,10 +275,32 @@ class PressureControlTests(unittest.TestCase):
                 "state,acquired_at_ms,state_observed_at_ms) VALUES(%s,%s,1,%s,10,10)",
                 (f"v{n}", f"a{n}", reservation_state),
             )
+        # A queued Job and a claim without any Job must be visible globally,
+        # even when neither has a concurrency reservation.
+        ScratchPg.db.execute(
+            "INSERT INTO jobs(job_id,principal,client_request_id,request_digest,"
+            "operation_digest,workspace_id,workspace_snapshot_json,execution_plan_json,"
+            "execution_plan_digest,created_at_ms,desired_state) "
+            "VALUES('queued','other','queued-r','r','o','queued-ws','{}','{}','p',10,'run')"
+        )
+        for claim, standing in (("held", "held"), ("released", "released")):
+            ScratchPg.db.execute(
+                "INSERT INTO workspace_consumer_claims "
+                "(claim_id,principal,client_request_id,store_root,workspace_id,run_ref,"
+                "source_repo,source_revision,source_state_digest,state,created_at_ms,updated_at_ms) "
+                "VALUES(%s,'other',%s,%s,'no-job','run','repo','rev','digest',%s,1,1)",
+                (claim, claim, str(scratch), standing),
+            )
         self.assertEqual(observe(), {
-            **initial, "jobsTotal": 2, "activeReservations": 1, "heldReservations": 1,
-            "unfinishedTransitionAttempts": 1,
+            **initial, "jobsTotal": 3, "activeReservations": 1, "heldReservations": 1,
+            "unfinishedTransitionAttempts": 1, "unresolvedJobs": 3,
+            "heldWorkspaceClaims": 1,
         })
+        ScratchPg.db.execute("UPDATE workspace_consumer_claims SET state='released' WHERE claim_id='held'")
+        ScratchPg.db.execute("UPDATE jobs SET resolution='cancelled' WHERE job_id='queued'")
+        settled = observe()
+        self.assertEqual(settled["unresolvedJobs"], 2)
+        self.assertEqual(settled["heldWorkspaceClaims"], 0)
         # Persistent sampling uses only the installed PG carrier and never
         # imports another backend/carrier's previous pressure history.
         sample_state = scratch / "pg-sample.json"
