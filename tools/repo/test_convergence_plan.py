@@ -2394,6 +2394,43 @@ class DataProducerToConsumerImpactTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertNotIn("data:verify", MODULE.build_plan(changed_files=[path])["queueVerifyTasks"])
 
+    def test_readbacks_batch_exact_git_blobs_and_keep_declarations_distinct_from_live_tasks(self):
+        from exhaustive_coverage import tree
+        repo = MODULE_PATH.parents[2]
+        cut = MODULE._git("rev-parse", "HEAD")
+        indexed = {row["path"]: row for row in tree(repo, cut)}
+        selected = [o.name for o in MODULE.affected_owners.OWNERS]
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as native:
+            result = MODULE._native_readbacks(repo, indexed, selected)
+        commands = [call.args[0] for call in native.call_args_list]
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(commands[0][-2:], ["cat-file", "--batch"])
+        self.assertEqual(result["data"][0]["operation"], "digest-source-refinement")
+        path = "packages/data/mise.toml"
+        # A non-blob masquerading as an existing regular path must not parse.
+        for identity in ("100644:blob:" + cut, "120000:blob:" + cut):
+            with self.subTest(identity=identity), self.assertRaises(ValueError):
+                MODULE._native_readbacks(repo, {path: {"sourceIdentity": identity}}, ["data"])
+
+    def test_post_observation_rechecks_selected_manifest(self):
+        manifest = MODULE_PATH.parents[2] / "packages/data/mise.toml"
+        plan = MODULE.build_plan(changed_files=["packages/data/mise.toml"])
+        cut = MODULE._git("rev-parse", "HEAD")
+        read = MODULE._native_readbacks
+        original = manifest.read_bytes()
+
+        def drift(*args):
+            result = read(*args)
+            manifest.write_bytes(original + b"\n# changed after discovery\n")
+            return result
+
+        try:
+            with mock.patch.object(MODULE, "_native_readbacks", side_effect=drift):
+                with self.assertRaisesRegex(ValueError, "differs from exact Git SourceCut"):
+                    MODULE.explain_source_impacts(plan, source_cut=cut)
+        finally:
+            manifest.write_bytes(original)
+
     def test_native_package_entry_and_nested_test_changes_affect_pilot_discovery(self):
         pilot = "studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/"
         with tempfile.TemporaryDirectory() as td:

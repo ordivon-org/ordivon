@@ -837,6 +837,7 @@ contract_ref = "fixture/harness.py"
     write("old/root0/neighbor.txt", "not a descendant")
     write("fixture/runtime-other/outside.rs", "// outside scanner root")
     rust = write("fixture/runtime/issuer.rs", "// original test\n")
+    odd = write("fixture/runtime/数据\nsecond line.rs", "// exact path\n")
     # Exercise more than one bounded native hash batch, with a late
     # member that cannot be accepted based on the earlier batch.
     for index in range(65):
@@ -865,6 +866,20 @@ contract_ref = "fixture/harness.py"
             qualify_selector_source(repo, cut, scope=scope)
     qualify_selector_source(repo, cut, scope="ci")  # Does not execute this reader.
     reader.write_bytes(reader_bytes)
+    odd_bytes = odd.read_bytes()
+    odd.unlink()
+    odd.symlink_to(rust)
+    all_reject("not a regular Git file")
+    odd.unlink()
+    odd.write_bytes(odd_bytes)
+    import selector_source_contract as selector
+    from unittest.mock import patch
+    with patch.object(selector, "_native", wraps=selector._native) as calls:
+        qualify_selector_source(repo, cut, scope="ci")
+    batches = [call.args[4:] for call in calls.call_args_list if call.args[1] == "hash-object"]
+    self_path = odd.relative_to(repo).as_posix()
+    assert sum(self_path in batch for batch in batches) == 1
+    assert len(batches) == 2  # this fixture has 65-128 qualified files
     original = rust.read_bytes()
     rust.write_bytes(original + b"changed")
     all_reject("differs from exact Git SourceCut")
