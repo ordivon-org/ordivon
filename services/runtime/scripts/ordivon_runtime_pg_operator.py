@@ -617,6 +617,49 @@ def native_file_identity(path: Path) -> tuple[int, str]:
     return stat.S_IMODE(metadata.st_mode), DEPLOY["sha256"](path)
 
 
+def native_package_support(
+    args: argparse.Namespace, manifest: dict[str, Any], item: dict[str, Any],
+) -> dict[str, Any] | None:
+    """The helper source is a Git commitment, not an ALPM transaction field."""
+    if not isinstance(item, dict):
+        raise RuntimeError("invalid native package release record")
+    fields = {"name", "previous", "candidate"}
+    if set(item) == fields:
+        return None
+    if set(item) != fields | {"support"} or item["name"] != NATIVE_PAYLOAD:
+        raise RuntimeError("invalid native package release record")
+    if manifest.get("commit") != args.commit:
+        raise RuntimeError("native support source commit differs")
+    support = DEPLOY["committed_operator_source"](
+        args.git, args.source_repo, args.commit, "mcp_probe.py", 0o644,
+    )
+    if item["support"] != support:
+        raise RuntimeError("native support differs from committed Git source")
+    return support
+
+
+def verify_native_package_receipt(
+    args: argparse.Namespace, manifest: dict[str, Any], package_plan: object,
+) -> None:
+    """Reconcile existing receipts without changing their bytes or replaying ALPM."""
+    records = manifest["nativePackages"]
+    if (not isinstance(records, list) or not records or not isinstance(package_plan, list)
+            or len(records) != len(package_plan)):
+        raise RuntimeError("RECONCILIATION_REQUIRED: native package receipt differs")
+    for record, item in zip(records, package_plan, strict=True):
+        support = native_package_support(args, manifest, record)
+        if (not isinstance(item, dict)
+                or set(item) != {"name", "previous", "candidate", "oldVersion", "newVersion"}
+                or any(item[key] != record[key] for key in ("name", "previous", "candidate"))):
+            raise RuntimeError("RECONCILIATION_REQUIRED: native package receipt differs")
+        _, version, files = native_archive(item["candidate"], item["name"])
+        if version != item["newVersion"]:
+            raise RuntimeError("RECONCILIATION_REQUIRED: native package receipt version differs")
+        if support is not None and files.get(NATIVE_INSTALL / support["name"]) != (0o644, support["sourceSha256"]):
+            raise RuntimeError("RECONCILIATION_REQUIRED: native package support differs from committed source")
+        verify_native_package_install(item["name"], version, files)
+
+
 def native_package_plan(args: argparse.Namespace, expected: dict[str, tuple[str, int, int, str]]) -> list[dict[str, Any]]:
     """Return exact archive transactions, or the still-unmanaged legacy path."""
     owners = {name: DEPLOY["installed_package_owner"](args.install_dir / name) for name in expected}
@@ -637,21 +680,7 @@ def native_package_plan(args: argparse.Namespace, expected: dict[str, tuple[str,
     plan = []
     seen = set()
     for item in records:
-        if not isinstance(item, dict):
-            raise RuntimeError("invalid native package release record")
-        fields = {"name", "previous", "candidate"}
-        support = None
-        if item.get("name") == NATIVE_PAYLOAD and "support" in item:
-            fields.add("support")
-            if manifest.get("commit") != args.commit:
-                raise RuntimeError("native support source commit differs")
-            support = DEPLOY["committed_operator_source"](
-                args.git, args.source_repo, args.commit, "mcp_probe.py", 0o644,
-            )
-            if item["support"] != support:
-                raise RuntimeError("native support differs from committed Git source")
-        if set(item) != fields:
-            raise RuntimeError("invalid native package release record")
+        support = native_package_support(args, manifest, item)
         name = item["name"]
         if name not in owners.values() or name in seen:
             raise RuntimeError("duplicate or unrelated native package")
@@ -1801,18 +1830,9 @@ def finalize_receipted_release(
             manifest_bytes = args.candidate_manifest.read_bytes()
             if digest(manifest_bytes) != request["candidateManifestDigest"]:
                 raise RuntimeError("RECONCILIATION_REQUIRED: package manifest identity changed")
-            records = DEPLOY["decode_release_record"](manifest_bytes).get("nativePackages")
-            if records is not None:
-                package_plan = result.get("nativePackages")
-                if not isinstance(package_plan, list) or [
-                    {key: item[key] for key in ("name", "previous", "candidate")} for item in package_plan
-                ] != records:
-                    raise RuntimeError("RECONCILIATION_REQUIRED: native package receipt differs")
-                for item in package_plan:
-                    _, version, files = native_archive(item["candidate"], item["name"])
-                    if version != item["newVersion"]:
-                        raise RuntimeError("RECONCILIATION_REQUIRED: native package receipt version differs")
-                    verify_native_package_install(item["name"], version, files)
+            manifest = DEPLOY["decode_release_record"](manifest_bytes)
+            if "nativePackages" in manifest:
+                verify_native_package_receipt(args, manifest, result.get("nativePackages"))
             live=pg_mcp_readiness(args)
             if (
                 live.get("toolCount") != args.expected_tool_count
