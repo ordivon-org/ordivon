@@ -164,3 +164,163 @@ def test_archive_release_layout(source_tree, tmp_path, monkeypatch, installer, u
         assert not (release / EGRESS).exists()
     else:
         assert (release / EGRESS).read_bytes() == (DOMAIN.parents[1] / EGRESS).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none", "inactive", "probe", "restart", "occupied", "sync", "unhealthy", "replay",
+        "active-paper", "armed-opportunities", "state-error", "no-previous",
+    ],
+)
+def test_observation_upgrade_preserves_operator_choices(source_tree, tmp_path, fault):
+    """Real Git, shell and link switch; isolate the filesystem, SDK, PG and manager."""
+    repo = shutil.copytree(source_tree[0], tmp_path / "repo")
+    source = repo / "domains/finance"
+    (source / ".venv/bin").mkdir(parents=True)
+    (source / ".venv/bin/python").symlink_to("/usr/bin/python3")
+    prefix = tmp_path / "opt/ordivon/capital-agent"
+    units = tmp_path / "etc/systemd/system"
+    old = prefix / "releases" / ("a" * 40)
+    (old / "domains/capital").mkdir(parents=True)
+    current = prefix / "current"
+    if fault != "no-previous":
+        current.symlink_to(old)
+    units.mkdir(parents=True)
+    for path in (source / "infra/systemd").glob("ordivon-capital-*.service"):
+        shutil.copy(path, units)
+    for file in ("usdm/observer.conf", "usdm/reader.conf", "paper/public-binding.json"):
+        path = tmp_path / ("etc/ordivon-capital-" + file)
+        path.parent.mkdir(exist_ok=True)
+        path.touch()
+    lab = tmp_path / "etc/ordivon-capital-research/lab.conf"
+    lab.parent.mkdir()
+    lab.write_text('echo LAB_READ >> "$TRACE"\n')
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    stub_mise(repo, tools)
+    trace = tmp_path / "calls"
+    trace.touch()
+    env = dict(
+        PATH=f"{tools}:/usr/bin:/bin",
+        HOME=str(tmp_path),
+        TRACE=str(trace),
+        FAULT=fault,
+        GIT_CONFIG_NOSYSTEM="1",
+    )
+
+    def stub(name, body):
+        path = tools / name
+        path.write_text('#!/bin/bash\nset -eu\necho "' + name + ' $*" >> "$TRACE"\n' + body)
+        path.chmod(0o755)
+
+    stub("python", 'if [[ "$1" = -m ]]; then echo \'{"initialized":true}\'; fi\n')
+    stub("uv", """
+if [[ $1 = sync ]]; then
+    [[ $FAULT != sync ]] || exit 39
+    if [[ $* = *--check* ]]; then exit; fi
+    mkdir -p .venv/bin
+    ln -sf "$(command -v python)" .venv/bin/python
+elif [[ $1 = run ]]; then
+    [[ $FAULT != probe ]] || exit 42
+    if [[ ${!#} = --status ]]; then echo '{"phase":"UNCONFIGURED"}'; exit 2; fi
+fi
+""")
+    stub("systemd-analyze", "exit 0\n")
+    stub("systemctl", """
+case "$1" in
+    show)
+        case "$2" in
+            *opportunities*|*research-paper*)
+                [[ $FAULT != state-error ]] || exit 1
+                echo LoadState=loaded
+                state=inactive
+                enabled=disabled
+                if [[ $2 = *research-paper.service ]]; then
+                    enabled=static
+                    if [[ $FAULT = active-paper ]]; then state=active; fi
+                elif [[ $FAULT = armed-opportunities && $2 = *opportunities.timer ]]; then
+                    enabled=enabled
+                fi
+                echo ActiveState="$state"
+                echo UnitFileState="$enabled"
+                exit 0 ;;
+        esac
+        if [[ $FAULT = inactive && $2 = *usdm-observe* ]]; then
+            echo inactive
+        else
+            echo active
+        fi ;;
+    is-active)
+        state=active
+        if [[ $* = *opportunities* || $* = *research-paper* ||
+               ($FAULT = inactive && $* = *usdm-observe*) ]]; then state=inactive; fi
+        if [[ $FAULT = unhealthy && $1 = is-active && $* = *tape* && ! -e "$TRACE.once" ]]; then
+            touch "$TRACE.once"; exit 3
+        fi
+        [[ $state = active ]] ;;
+    try-restart)
+        if [[ $FAULT = restart && $* = *usdm-observe* && ! -e "$TRACE.once" ]]; then
+            touch "$TRACE.once"; exit 41
+        fi ;;
+esac
+""")
+    git = ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"]
+    subprocess.run([*git, "commit", "-qm", "fixture"], env=env, cwd=repo, check=True)
+    rev = subprocess.check_output([*git, "rev-parse", "HEAD"], env=env, cwd=repo, text=True).strip()
+    candidate = prefix / "releases" / rev
+    if fault == "occupied":
+        (candidate / "domains/capital").mkdir(parents=True)
+        (candidate / "domains/capital/REVISION").write_text("other\n")
+    script = source / "scripts/install-finance-agent"
+    # Only relocate absolute filesystem roots in the disposable Git copy.
+    script.write_text(script.read_text().replace("/opt/", f"{tmp_path}/opt/").replace(
+        "/etc/", f"{tmp_path}/etc/"
+    ))
+    result = subprocess.run(
+        ["bash", str(script)], cwd=repo, env=env, text=True, capture_output=True, timeout=30
+    )
+    calls = trace.read_text().splitlines()
+    assert not any("LAB_READ" in c or " -m " in c for c in calls), calls
+    changes = [c for c in calls if c.startswith("systemctl ") and
+               not c.startswith(("systemctl show ", "systemctl is-active "))]
+    tape = "systemctl try-restart ordivon-capital-tape.service"
+    observer = "systemctl try-restart ordivon-capital-usdm-observe.service"
+    if fault in {"none", "inactive", "replay"}:
+        assert result.returncode == 0, result.stderr
+        assert current.resolve() == candidate
+        assert changes == ([tape] if fault == "inactive" else [tape, observer])
+        assert (candidate / "domains/capital/REVISION").read_text().strip() == rev
+        if fault == "replay":
+            trace.write_text("")
+            subprocess.run(["bash", str(script)], cwd=repo, env=env, check=True, timeout=30)
+            assert " --check" in trace.read_text()
+            assert "try-restart" not in trace.read_text()
+            assert "LAB_READ" not in trace.read_text()
+        entry = candidate / "domains/capital/scripts/check-network-v2-public-data"
+        binding = runpy.run_path(str(entry))
+        binding["require_owner_match"](binding["NETWORK"])
+    else:
+        assert result.returncode != 0
+        if fault == "no-previous":
+            assert not current.is_symlink()
+            assert "previous" in result.stderr
+        else:
+            assert current.resolve() == old
+        if fault in {"active-paper", "armed-opportunities", "state-error"}:
+            assert "Paper" in result.stderr
+            assert not candidate.exists()
+        if fault in {"sync", "probe"}:
+            assert not candidate.exists()
+            assert not any(c.startswith("systemctl ") for c in calls)
+        if fault == "unhealthy":
+            assert changes == [tape, tape]
+        elif fault == "restart":
+            assert changes[:2] == [tape, observer]
+            assert tape in changes[2:]
+        else:
+            assert not changes
+        if fault == "occupied":
+            assert (candidate / "domains/capital/REVISION").read_text() == "other\n"
+            assert not any(c.startswith("uv ") for c in calls)
+    assert not list(prefix.glob("new-*"))
