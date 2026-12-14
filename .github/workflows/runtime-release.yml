@@ -128,7 +128,16 @@ jobs:
           # A publishing job never restores caches from a PR/default branch.
           cache: false
 
+      # Runtime's refinement checks invoke Lean from tools/formal. Install only
+      # that pin before nextest starts, keeping GitHub access out of tests.
+      - name: Install Runtime Lean prerequisite
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: mise -C tools/formal install github:leanprover/lean4
+
       - name: Verify Runtime owner
+        env:
+          MISE_AUTO_INSTALL: "0"
         run: mise run runtime:verify
 
       # Tagged releases never restore PR-writable caches; use a freshly
