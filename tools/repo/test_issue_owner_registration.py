@@ -114,13 +114,21 @@ def test_database_cutover_census_cannot_claim_admission_without_real_owner_effec
         assert latest["cutoverAdmission"] == "NOT_ADMITTED"
         assert latest["nativeConsumerEvidence"]
         for path in latest["nativeConsumerEvidence"]:
-            assert (Path(__file__).resolve().parents[2] / path).is_file()
+            assert module.current_evidence_path(root, path).is_file()
     module.validate_formal_issue_census(census, plans)
     weakened = copy.deepcopy(census)
     target = next(i for i in weakened["issues"] if i["id"] == "DB-PG-CAPITAL-20261026")
     target["latestRequalification"]["cutoverAdmission"] = "ADMITTED"
     with pytest.raises(module.ArchitectureDocsError, match="falsely admits PG cutover"):
         module.validate_formal_issue_census(weakened, plans)
+
+
+def test_renamed_owner_evidence_still_requires_the_exact_source_file() -> None:
+    root = Path(__file__).resolve().parents[2]
+    old = "domains/capital/tests/test_postgres_ledger.py"
+    assert module.current_evidence_path(root, old) == root / "domains/finance/tests/test_postgres_ledger.py"
+    with pytest.raises(module.ArchitectureDocsError, match="escapes SourceCut"):
+        module.current_evidence_path(root, "domains/capital/tests/missing_ledger_witness.py")
 
 
 @pytest.mark.parametrize(

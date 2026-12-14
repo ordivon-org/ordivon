@@ -13,12 +13,14 @@ from urllib.parse import unquote
 import tomllib
 
 if __package__:
+    from .selector_source_contract import deployed_source_moves
     from .owner_lego_graph_contract import (
         ARTIFACT_R2_RELATION_KINDS, ArchitectureDocsError, LEGO_RELATION_KINDS, _canonical_owner_lego_id,
         _require_exact_schema_one, _validated_owner_lego_edges,
         validate_owner_lego_dependencies, validate_owner_lego_graph, validate_lego_graph_structure,
     )
 else:
+    from selector_source_contract import deployed_source_moves
     from owner_lego_graph_contract import (
         ARTIFACT_R2_RELATION_KINDS, ArchitectureDocsError, LEGO_RELATION_KINDS, _canonical_owner_lego_id,
         _require_exact_schema_one, _validated_owner_lego_edges,
@@ -1153,6 +1155,22 @@ def _source_bound_file(root: Path, relative_path: str, label: str) -> Path:
 
 
 
+def current_evidence_path(root: Path, relative_path: str) -> Path:
+    """Locate a dated census witness without revising its historical spelling."""
+    transition = root / "docs/architecture/structure-r2-transition-r1.json"
+    if transition.is_file():
+        for row in _load_json(transition).get("mappings", []):
+            if "renamedFrom" not in row:
+                continue
+            for old, new in deployed_source_moves(row):
+                if relative_path.startswith(old):
+                    if (root / old).exists() or (root / old).is_symlink():
+                        raise ArchitectureDocsError(f"retired evidence root still present: {old}")
+                    relative_path = new + relative_path.removeprefix(old)
+                    break
+    return _source_bound_file(root, relative_path, "database issue owner-native evidence")
+
+
 def validate_owner_lego_source_evidence(
     root: Path, relative: str, plan: dict[str, Any],
     *, git_tree: dict[str, str] | None = None,
@@ -1238,6 +1256,10 @@ def validate_formal_issue_census(
     if transition_path.is_file():
         transition = _load_json(transition_path)
         for relocation in transition.get("mappings", []):
+            if "renamedFrom" in relocation:
+                for old, new in deployed_source_moves(relocation):
+                    if new.removesuffix("/") in known_owners:
+                        known_owners.add(old.removesuffix("/"))
             if relocation.get("mode") == "move" and relocation.get("standing") == "DEPLOYED":
                 known_owners.update(path.removesuffix("/") for path in relocation["sourcePaths"])
     known_owners.add("tools/repo")  # Repository mechanics, not a domain owner.
@@ -1273,10 +1295,9 @@ def validate_formal_issue_census(
                     raise ArchitectureDocsError(f"database issue {issue_id} lacks owner-native source evidence")
                 if any(not isinstance(evidence, str) for evidence in evidence_paths):
                     raise ArchitectureDocsError(f"database issue {issue_id} has invalid source evidence")
-                if len(set(evidence_paths)) != len(evidence_paths):
+                current = {current_evidence_path(root, evidence) for evidence in evidence_paths}
+                if len(current) != len(evidence_paths):
                     raise ArchitectureDocsError(f"database issue {issue_id} repeats source evidence")
-                for evidence in evidence_paths:
-                    _source_bound_file(root, evidence, "database issue owner-native evidence")
         if issue.get("naturalOwner") not in known_owners:
             raise ArchitectureDocsError(f"issue {issue_id} has undeclared naturalOwner")
         for field in ("problemClass", "naturalOwner", "standing", "evidence", "consumers", "formalObligation"):

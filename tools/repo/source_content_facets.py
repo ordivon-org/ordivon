@@ -295,6 +295,11 @@ def validate_specific_aliases(specific: list[dict]) -> None:
 
 
 def compile_projection(repo: Path, cut: str) -> dict:
+    if __package__:
+        from .selector_source_contract import deployed_source_moves
+    else:
+        from selector_source_contract import deployed_source_moves
+
     rows=exact_tree(repo,cut)
     # The bounded source naming seeds are part of the same exact Git cut.
     # Avoid a private unmerged local commit as an implicit dependency.
@@ -309,12 +314,7 @@ def compile_projection(repo: Path, cut: str) -> dict:
     relocation=json.loads(git("show",cut+":docs/architecture/structure-r2-transition-r1.json",repo=repo))
     current_paths={row["path"] for row in rows}
     moves={}
-    for mapping in relocation["mappings"]:
-        if mapping.get("mode")!="move" or mapping.get("standing")!="DEPLOYED":
-            continue
-        if len(mapping["sourcePaths"])!=1 or len(mapping["targetPaths"])!=1:
-            continue
-        old,new=mapping["sourcePaths"][0],mapping["targetPaths"][0]
+    for old, new in (pair for row in relocation["mappings"] for pair in deployed_source_moves(row)):
         if any(path.startswith(old) for path in current_paths) or not any(
             path.startswith(new) for path in current_paths
         ):

@@ -1,0 +1,206 @@
+{
+  "schemaVersion": 1,
+  "kind": "ordivon.capital.domain-taxonomy",
+  "asOfDate": "2026-11-06",
+  "standing": "ACTIVE_SOURCE_OWNER_TAXONOMY",
+  "principle": "Capital is the umbrella. Markets owns observable market/reference facts; Trading owns orders, provider effect boundaries, execution and reconciliation; Portfolio owns caller-mandated allocation and scenario projection; Risk owns exposure and risk measurement; Research owns model/evidence validation; Governance owns mandate and authorization policy; Accounting owns durable ledger mechanics and the canonical paper-close NAV. The moduleMap is exact over actively importable owner modules, not an aspirational catalog. Finance denotes the investment program, not a duplicate Capital package. Harness owns Agent orchestration. The applications/ package is a non-owner use-case composition layer; pure owner modules may not import it.",
+  "domains": {
+    "markets": {
+      "role": "point-in-time public market/reference observations, provider-qualified ETF closes, historical price vintages, streaming and market transport qualification; never investment permission"
+    },
+    "trading": {
+      "role": "provider/private reality, order intent, FIX projection, execution feasibility and execution reconciliation"
+    },
+    "portfolio": {
+      "role": "caller-directed strategic contributions, passive benchmarks, paper investment and evidence-completeness of explicit counterfactuals; no broker rights"
+    },
+    "risk": {
+      "role": "exposure, dependence, expected shortfall and explicit numeric risk-limit evaluations; no external-write authorization"
+    },
+    "research": {
+      "role": "hypothesis and frozen experiment protocol, candidate economic evidence, prospective holdout validation and model monitoring; no independent Agent runtime or capital authority"
+    },
+    "governance": {
+      "role": "authorization for external effects and provider account qualification; never portfolio risk mathematics or scenario evidence completeness"
+    },
+    "accounting": {
+      "role": "PG reservation/post/void/idempotency, ledger and Paper close; simulation orchestration lives in application composition"
+    }
+  },
+  "moduleMap": {
+    "markets": [
+      "binance_usdm_public_capture.py",
+      "binance_usdm_reference.py",
+      "crypto_public_shadow.py",
+      "crypto_public_streaming.py",
+      "crypto_stream_health.py",
+      "crypto_stream_resilience.py",
+      "market_sensors.py",
+      "okx_sensor_capture.py",
+      "websocket_proxy_lifecycle.py",
+      "etf_eod_snapshot.py",
+      "historical_close_snapshot.py",
+      "rtdsm_real_output.py",
+      "equity_session_calendar.py",
+      "equity_ohlcv_shape.py"
+    ],
+    "trading": [
+      "binance_usdm_private_capture.py",
+      "binance_usdm_provider.py",
+      "execution_feasibility.py",
+      "execution_reconciliation.py",
+      "fix44_projection.py",
+      "okx_readonly_client.py",
+      "private_reality.py",
+      "okx_demo_execution.py",
+      "postgres_demo_intent.py",
+      "okx_official_cli.py"
+    ],
+    "portfolio": [
+      "portfolio_counterfactuals.py",
+      "strategic_contribution.py",
+      "liability_reserve.py",
+      "paper_contribution_plan.py",
+      "paper_investment.py",
+      "passive_benchmark.py",
+      "fund_return_inputs.py",
+      "paper_vintage.py",
+      "paper_close_performance.py",
+      "algebraic_policy.py",
+      "information_tree.py",
+      "multistage_policy.py",
+      "scenario_evidence.py"
+    ],
+    "risk": [
+      "portfolio_risk.py",
+      "broker_margin.py",
+      "dependence_analysis.py",
+      "tail_risk.py",
+      "tail_report.py",
+      "risk_values.py",
+      "risk_budget_validation.py",
+      "paper_close_risk.py",
+      "risk_limit_evaluation.py"
+    ],
+    "research": [
+      "model_monitoring.py",
+      "monitoring_persistence.py",
+      "monitoring_persistence_cli.py",
+      "okx_factor_observer.py",
+      "prospective_validation.py",
+      "quantitative_inventory_validation.py",
+      "standards_inventory.py",
+      "experiment_protocol.py",
+      "investment_candidate.py",
+      "unit_r_dca.py",
+      "pit_joint_forecast.py",
+      "independent_policy_replay.py",
+      "etf_distribution_label_audit.py"
+    ],
+    "governance": [
+      "policy_decision.py",
+      "live_test_account.py",
+      "decision_inputs.py"
+    ],
+    "accounting": [
+      "durable.py",
+      "postgres_ledger.py",
+      "substrate.py",
+      "paper_close.py",
+      "postgres_paper_close.py",
+      "paper_fill_calendar.py"
+    ]
+  },
+  "dependencyRules": [
+    {
+      "from": "markets",
+      "forbiddenDomainImports": [
+        "trading",
+        "portfolio",
+        "risk",
+        "research",
+        "governance",
+        "accounting"
+      ],
+      "reason": "observable market/reference facts must not depend on decision, risk, execution or ledger layers"
+    }
+  ],
+  "retiredSourcePackage": {
+    "path": "src/ordivon_capital/market",
+    "standing": "RETIRED_NO_COMPATIBILITY_SHIM"
+  },
+  "contractIdentityMigration": {
+    "legacyPrefix": "ordivon.capital.market.*",
+    "standing": "ACCEPTED_V2_NO_RUNTIME_V1_SHIM",
+    "currentRegistry": "config/protocol_identity_migration_v2.json",
+    "currentSchemaVersion": 2,
+    "legacyReplay": "HISTORICAL_SOURCE_REVISION_OR_BUNDLE_ONLY",
+    "frozenRoots": [
+      "evidence",
+      "fixtures",
+      "contracts/legacy_protocol_v1",
+      "schema/legacy_protocol_v1"
+    ]
+  },
+  "retainedCompatibilityIdentities": [
+    {
+      "identity": "historical Market Capital evidence and fixture names",
+      "standing": "FROZEN_PROVENANCE_IDENTITY"
+    }
+  ],
+  "retiredCompatibilityIdentities": [
+    {
+      "identity": "ordivon_market_capital_* plus market-capital observability files",
+      "standing": "RETIRED_NO_ACTIVE_CONSUMER",
+      "reason": "live census found node exporter and shared Prometheus inactive; active Network v2 Prometheus had zero Capital series and did not load the legacy rule group"
+    },
+    {
+      "identity": "/root/projects/ordivon-market-capital-next",
+      "standing": "RETIRED_ARCHIVED_SOURCE_COORDINATE",
+      "reason": "the physical standalone carrier is no longer a current source owner; frozen Research/Paper1 provenance may re-enter the exact historical coordinate by restoring the verified archive on demand",
+      "recovery": {
+        "backupRoot": "/root/ordivon-migration-backups/2026-09-21-capital-standalone-retirement-r8/source",
+        "allRefsBundleSha256": "sha256:2f69f5a8e9d2877afdb832f726633a3f2d9cb2cba74110e0ca589aeff5363ba8",
+        "gitDirectoryTarSha256": "sha256:98376f7d89e330881805a5b34cb1ee4689daa29ce68bf20890f7365a6fb708eb",
+        "ignoredNonVenvPayloadTarSha256": "sha256:6ce3769ec2e338ffe3d3539f3ce8dba3b2d0717f805550fe014864afea8dbc2b",
+        "sndkResidualTarSha256": "sha256:7fe9433e6b9583a66c4cdd0305ac2b6476bfdc54becc4bc0055e0f42acdadac4",
+        "refs": 50,
+        "commits": 94,
+        "unreachableObjectsPreserved": 30,
+        "ignoredNonVenvFilesPreserved": 322,
+        "exactFullTreeRestoreValidated": true,
+        "excludedRegenerablePayload": [
+          ".venv"
+        ]
+      }
+    },
+    {
+      "identity": "src/ordivon_capital/trading/nonlive_effect_qualification.py",
+      "standing": "RETIRED_FROM_CANONICAL_SOURCE_CANDIDATE_TOOL_ONLY",
+      "reason": "Nautilus-specific episode normalization is used only by isolated rc4 candidate qualification; generic current reconciliation remains under trading/execution_reconciliation.py"
+    }
+  ],
+  "standaloneCarrierRetirement": {
+    "path": "/root/projects/ordivon-market-capital-next",
+    "standing": "RETIRED_ARCHIVED",
+    "physicalPathPresent": false,
+    "currentSourceOfTruth": "monorepo:domains/finance",
+    "lastQualifiedExternalSourceRevision": "71bf084cc140a210a5ec0ce736afeb82ed03ae69",
+    "lastQualifiedExternalSourceTree": "10bec5b631f614987c2e385cc683d21b44f5cc3b",
+    "recovery": {
+      "backupRoot": "/root/ordivon-migration-backups/2026-09-21-capital-standalone-retirement-r8/source",
+      "allRefsBundleSha256": "sha256:2f69f5a8e9d2877afdb832f726633a3f2d9cb2cba74110e0ca589aeff5363ba8",
+      "gitDirectoryTarSha256": "sha256:98376f7d89e330881805a5b34cb1ee4689daa29ce68bf20890f7365a6fb708eb",
+      "ignoredNonVenvPayloadTarSha256": "sha256:6ce3769ec2e338ffe3d3539f3ce8dba3b2d0717f805550fe014864afea8dbc2b",
+      "sndkResidualTarSha256": "sha256:7fe9433e6b9583a66c4cdd0305ac2b6476bfdc54becc4bc0055e0f42acdadac4",
+      "refs": 50,
+      "commits": 94,
+      "unreachableObjectsPreserved": 30,
+      "ignoredNonVenvFilesPreserved": 322,
+      "exactFullTreeRestoreValidated": true,
+      "excludedRegenerablePayload": [
+        ".venv"
+      ]
+    }
+  }
+}

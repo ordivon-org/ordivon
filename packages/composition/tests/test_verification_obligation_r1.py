@@ -306,7 +306,12 @@ def test_phase2_exact_git_impact_cli_rejects_ambiguous_proof_input(tmp_path) -> 
     local_producer_dir = source_repo / "tools/repo"
     sibling_modules = {path.stem for path in local_producer_dir.glob("*.py")}
     static_imports = {}
-    for entry in ("source_history_legos", "affected_owners", "source_content_facets"):
+    for entry in (
+        "source_history_legos",
+        "affected_owners",
+        "source_content_facets",
+        "selector_source_contract",
+    ):
         tree = ast.parse((local_producer_dir / (entry + ".py")).read_text())
         used = set()
         for node in ast.walk(tree):
@@ -317,11 +322,16 @@ def test_phase2_exact_git_impact_cli_rejects_ambiguous_proof_input(tmp_path) -> 
         static_imports[entry] = used
     assert static_imports == {
         "source_history_legos": {"affected_owners", "source_content_facets"},
-        "source_content_facets": set(),
-        "affected_owners": set(),
+        "source_content_facets": {"selector_source_contract"},
+        "affected_owners": {"selector_source_contract"},
+        "selector_source_contract": set(),
     }, "native query acquired a local Python import outside qualified readset"
 
-    for imported in ("affected_owners.py", "source_content_facets.py"):
+    for imported in (
+        "affected_owners.py",
+        "source_content_facets.py",
+        "selector_source_contract.py",
+    ):
         imported_producer = local_producer_dir / imported
         original_imported = imported_producer.read_bytes()
         try:

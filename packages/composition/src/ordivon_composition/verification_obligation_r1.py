@@ -526,11 +526,12 @@ def _requalify_git_source_delta(repo: Path, delta: dict[str, Any]) -> dict[str, 
             raise ValueError("Git owner query entrypoint unavailable")
 
         def require_qualified_owner_tool() -> None:
-            # Exact provenance covers the finite direct local producer readset.
+            # Exact provenance covers the finite local producer readset.
             relatives = (
                 "tools/repo/source_history_legos.py",
                 "tools/repo/affected_owners.py",
                 "tools/repo/source_content_facets.py",
+                "tools/repo/selector_source_contract.py",
             )
             tree_entry = subprocess.run(
                 [

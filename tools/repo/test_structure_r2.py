@@ -102,6 +102,34 @@ def test_historical_provenance_names_do_not_constrain_current_placement() -> Non
     module.validate_plan(value)
 
 
+def test_renamed_owner_routes_deleted_paths_without_activating_future_placement() -> None:
+    from tools.repo import affected_owners
+
+    row = next(m for m in load_plan()["mappings"] if m["id"] == "finance")
+    old, current, target = "domains/capital/", "domains/finance/", "packages/finance/"
+    assert module.deployed_source_moves(row) == ((old, current),)
+    assert module.deployed_source_moves({**row, "standing": "DEPLOYED"}) == (
+        (current, target), (old, target),
+    )
+    changed = [old + "README.md", current + "README.md"]
+    affected_owners.require_registered_execution_paths(changed)
+    for path in changed:
+        assert [o.task for o in affected_owners.owners_for_paths([path])] == ["finance:verify"]
+    with pytest.raises(ValueError, match="unregistered owner path"):
+        affected_owners.require_registered_execution_paths([target + "README.md"])
+
+
+@pytest.mark.parametrize("former", [
+    "domains/finance/", "domains/game/", "services/capital/", "domains/../capital/",
+    "domains/capital", "domains/", "domains/old/capital/", "/domains/capital/",
+])
+def test_owner_rename_cannot_steal_another_source_or_jump_roots(former: str) -> None:
+    plan = load_plan()
+    next(m for m in plan["mappings"] if m["id"] == "finance")["renamedFrom"] = former
+    with pytest.raises(module.StructureR2Error, match="renamedFrom"):
+        module.validate_plan(plan)
+
+
 def test_duplicate_mapping_id_fails_closed() -> None:
     value = load_plan()
     value["mappings"].append(copy.deepcopy(value["mappings"][0]))

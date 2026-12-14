@@ -100,7 +100,7 @@ def selection(paths):
 
 
 def test_exact_finance_consumer_survives_equivalent_path():
-    path = "domains/capital/scripts/strategic_contribution_brief.py"
+    path = "domains/finance/scripts/strategic_contribution_brief.py"
     original = selection([path])
     assert "composition:verify" in original[3]
     assert selection(["./" + path]) == original

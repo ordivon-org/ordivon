@@ -132,10 +132,10 @@ def test_readme_owner_navigation_cannot_route_two_owners_to_one() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     bad = readme.replace(
         "[game](domains/game/README.md)",
-        "[game](domains/capital/README.md)",
+        "[game](domains/finance/README.md)",
     )
     assert bad != readme
-    with pytest.raises(module.ArchitectureDocsError, match="repeated=.*domains/capital"):
+    with pytest.raises(module.ArchitectureDocsError, match="repeated=.*domains/finance"):
         module.validate_owner_navigation(ROOT, readme_text=bad)
 
 
@@ -1151,16 +1151,23 @@ def test_ci_telemetry_collects_all_jobs_of_one_run() -> None:
     assert [job["id"] for job in observed.jobs["7"]] == list(range(1, 102))
     assert any("page=2" in endpoint and "/jobs?" in endpoint for endpoint in calls)
 
+
+def _copy_formal_issue_sources(source: Path, census: dict) -> None:
+    """Bind current and historical owner paths to the candidate's own files."""
+    for relative in (
+        "tools/repo/owners.toml",
+        "docs/architecture/structure-r2-transition-r1.json",
+        *(ref["ownerPlan"] for ref in census["registrations"]),
+    ):
+        target = source / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((ROOT / relative).read_bytes())
+
+
 def test_formal_issue_skill_is_bound_to_candidate_source(tmp_path: Path) -> None:
     """A Skill in the tool's checkout must not validate another source cut."""
     census, plans = formal_issue_inputs()
-    owner_manifest = tmp_path / "tools/repo/owners.toml"
-    owner_manifest.parent.mkdir(parents=True)
-    owner_manifest.write_bytes((ROOT / "tools/repo/owners.toml").read_bytes())
-    for ref in census["registrations"]:
-        plan = tmp_path / ref["ownerPlan"]
-        plan.parent.mkdir(parents=True, exist_ok=True)
-        plan.write_bytes((ROOT / ref["ownerPlan"]).read_bytes())
+    _copy_formal_issue_sources(tmp_path, census)
     skills = sorted({
         issue["representation"]["methodSkill"]
         for issue in census["issues"]
@@ -1183,13 +1190,7 @@ def test_formal_issue_skill_is_bound_to_candidate_source(tmp_path: Path) -> None
 def test_formal_issue_skill_symlink_cannot_escape_source_cut(tmp_path: Path) -> None:
     """Existence outside the candidate source tree is not source-bound proof."""
     census, plans = formal_issue_inputs()
-    owner_manifest = tmp_path / "tools/repo/owners.toml"
-    owner_manifest.parent.mkdir(parents=True)
-    owner_manifest.write_bytes((ROOT / "tools/repo/owners.toml").read_bytes())
-    for ref in census["registrations"]:
-        plan = tmp_path / ref["ownerPlan"]
-        plan.parent.mkdir(parents=True, exist_ok=True)
-        plan.write_bytes((ROOT / ref["ownerPlan"]).read_bytes())
+    _copy_formal_issue_sources(tmp_path, census)
     skills = sorted({
         issue["representation"]["methodSkill"]
         for issue in census["issues"]
@@ -1553,19 +1554,13 @@ def test_formal_issue_owner_plan_cannot_escape_source_cut(tmp_path: Path) -> Non
     """A plausible LEGO plan outside the candidate checkout is not an owner link."""
     census, plans = formal_issue_inputs()
     source = tmp_path / "source"
-    owner_manifest = source / "tools/repo/owners.toml"
-    owner_manifest.parent.mkdir(parents=True)
-    owner_manifest.write_bytes((ROOT / "tools/repo/owners.toml").read_bytes())
+    _copy_formal_issue_sources(source, census)
     for issue in census["issues"]:
         method = issue["representation"].get("methodSkill")
         if method:
             skill = source / method
             skill.parent.mkdir(parents=True, exist_ok=True)
             skill.write_bytes((ROOT / method).read_bytes())
-    for ref in census["registrations"]:
-        plan_path = source / ref["ownerPlan"]
-        plan_path.parent.mkdir(parents=True, exist_ok=True)
-        plan_path.write_bytes((ROOT / ref["ownerPlan"]).read_bytes())
     module.validate_formal_issue_census(census, plans, root=source)
 
     owner_plan = source / census["registrations"][0]["ownerPlan"]

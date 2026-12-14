@@ -8,7 +8,7 @@ It does not need production credentials or permission to change an owner.
 
 Read the root [AGENTS.md](../../AGENTS.md) once, then choose the natural owner
 by the fact or external effect you must inspect. For this exercise, use
-[Capital](../../domains/capital/README.md). Check any nearer scoped
+[Finance](../../domains/finance/README.md). Check any nearer scoped
 `AGENTS.md` and the owner's native verification task.
 
 The model's familiarity with a package or old documentation is not evidence
@@ -93,7 +93,7 @@ Using an already allocated isolated Workspace (or a separate Git worktree
 when the Runtime owner is not available), from the repository root:
 
 ```sh
-cd domains/capital
+cd domains/finance
 scripts/run-strategic-contribution-brief < examples/strategic_contribution_r1.json
 mise tasks ls
 ```
@@ -101,7 +101,7 @@ mise tasks ls
 Inspect the JSON output. Require `standing=READ_ONLY_PROJECTION`,
 `executionAuthorized=false`, and `cashAfterMinor=40000` for the supplied
 sample. If this is a code change, follow with the focused consumer test and
-`mise run verify` from `domains/capital` before claiming Owner acceptance.
+`mise run verify` from `domains/finance` before claiming Owner acceptance.
 
 ## 4. Distinguish kinds of evidence
 

@@ -22,7 +22,7 @@ MAX_SHARDS = 4
 HISTORICAL_SECONDS = {
     "runtime:verify": 285,
     "game:verify": 238,
-    "capital:verify": 89,
+    "finance:verify": 89,
     "harness:queue": 79,
     "host:queue": 54,
     "composition:verify": 29,

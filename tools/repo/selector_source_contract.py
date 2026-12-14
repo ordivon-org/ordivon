@@ -86,6 +86,33 @@ def _object_rows(document: object, field: str) -> list[dict[str, object]]:
     return rows
 
 
+def deployed_source_moves(row: dict) -> tuple[tuple[str, str], ...]:
+    """Resolve a same-parent owner rename separately from the planned R2 move."""
+    sources, targets = row.get("sourcePaths"), row.get("targetPaths")
+    deployed = row.get("mode") == "move" and row.get("standing") == "DEPLOYED"
+    moves = ()
+    if (deployed and isinstance(sources, list) and isinstance(targets, list)
+            and len(sources) == len(targets) == 1
+            and isinstance(sources[0], str) and isinstance(targets[0], str)):
+        moves = ((sources[0], targets[0]),)
+    if "renamedFrom" not in row:
+        return moves
+
+    former = row["renamedFrom"]
+    parent, _, name = _canonical(former).rpartition("/")
+    owner = _canonical(row.get("owner"))
+    current = f"{parent}/{owner}/"
+    if (row.get("mode") != "move" or not parent or owner != row["owner"] or "/" in owner
+            or former != f"{parent}/{name}/" or former == current
+            or not isinstance(sources, list) or current not in sources
+            or not isinstance(targets, list) or len(targets) != 1
+            or (deployed and not moves)):
+        raise ValueError("renamedFrom must be a distinct sibling of the current owner root")
+    # Once the planned move lands, both retired locations resolve directly
+    # to the final target. The intermediate source must then be absent.
+    return (*moves, (former, targets[0] if deployed else current))
+
+
 def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
     """Reject a mixed checkout before/after a known selector operation."""
     repo = repo.resolve()
@@ -212,13 +239,9 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
         repo, "show", f"{source_cut}:docs/architecture/structure-r2-transition-r1.json"
     ))
     for row in _object_rows(relocation, "mappings"):
-        old, new = row.get("sourcePaths"), row.get("targetPaths")
-        if (row.get("mode") == "move" and row.get("standing") == "DEPLOYED"
-                and isinstance(old, list) and isinstance(new, list)
-                and len(old) == len(new) == 1
-                and isinstance(old[0], str) and isinstance(new[0], str)):
-            presence(old[0])
-            presence(new[0])
+        for old, new in deployed_source_moves(row):
+            presence(old)
+            presence(new)
 
 
 def main() -> int:

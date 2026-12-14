@@ -24,10 +24,10 @@ from ordivon_composition import (
 from ordivon_composition.cognitive_circuit_r1 import compile_manifest
 
 REPO = Path(__file__).resolve().parents[3]
-CLI = REPO / "domains/capital/scripts/strategic_contribution_brief.py"
+CLI = REPO / "domains/finance/scripts/strategic_contribution_brief.py"
 CAPITAL = CLI.parent.parent
-SOURCE = REPO / "domains/capital/src/ordivon_capital/portfolio/strategic_contribution.py"
-EXAMPLE = REPO / "domains/capital/examples/strategic_contribution_r1.json"
+SOURCE = REPO / "domains/finance/src/ordivon_capital/portfolio/strategic_contribution.py"
+EXAMPLE = REPO / "domains/finance/examples/strategic_contribution_r1.json"
 SUPPORT = "source-observed Finance contribution cash/holdings conservation and no external effect"
 # Finance's current published contribution output shape; unknown fields cannot
 # silently smuggle a new permission while retaining a satisfied narrow gate.
@@ -88,7 +88,7 @@ def _manifest(request: dict) -> dict:
             {
                 "id": "capability:capital-native-cli",
                 "capability": "capital.portfolio.contribution",
-                "ownerId": "capital",
+                "ownerId": "finance",
                 "sourceKind": "direct-owner",
                 "bindingDigest": _source_ref(),
                 "truthBoundary": "Native source bytes and read-only output, not broker effects.",
@@ -97,7 +97,7 @@ def _manifest(request: dict) -> dict:
         "stages": [
             {
                 "id": "stage:portfolio",
-                "ownerId": "capital",
+                "ownerId": "finance",
                 "responsibility": "Run existing contribution-only Finance native CLI.",
                 "dependsOn": [],
                 "methodBindings": [],
