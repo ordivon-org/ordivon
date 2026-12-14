@@ -259,7 +259,11 @@ store = OUT / "native_catalog"
 store.mkdir(parents=True, exist_ok=True)
 catalog = ParquetDataCatalog(str(store))
 catalog.write_instruments([instrument])
-catalog.write_quote_ticks(ticks)
+# Finance's nonlive group uses rc10. The isolated R3 lock still uses rc9.
+if hasattr(catalog, "write_quotes"):
+    catalog.write_quotes(ticks)
+else:
+    catalog.write_quote_ticks(ticks)
 run_config = BacktestRunConfig(
     venues=[BacktestVenueConfig(
         name="SIM", oms_type=OmsType.NETTING,
