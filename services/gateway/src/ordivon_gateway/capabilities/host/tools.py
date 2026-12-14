@@ -36,7 +36,7 @@ def register_host_tools(
     async def _host(tool_name: str, arguments: dict[str, Any]) -> Any:
         result = await owner_boundary(gateway.social_work_call(tool_name, arguments))
         output = _READ_OUTPUTS.get(tool_name)
-        if output is None or isinstance(result, CallToolResult):
+        if output is None or (isinstance(result, CallToolResult) and result.is_error):
             return result
         # The SDK renders text before output conversion. Reject invalid owner
         # replies before either representation can echo an unexpected field.

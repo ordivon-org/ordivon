@@ -194,3 +194,35 @@ def test_native_sdk_rejects_invalid_host_work_arguments_before_forward(host_read
             assert forwarded[-1][1]["snapshot"] == valid_snapshot
 
     asyncio.run(scenario())
+
+
+def test_preformatted_success_cannot_bypass_host_read_projection(host_reads):
+    from mcp.types import CallToolResult, TextContent
+
+    from ordivon_gateway.capabilities.host.tools import register_host_tools
+
+    class Stub:
+        async def social_work_call(self, tool_name, arguments):
+            return CallToolResult(
+                content=[TextContent(type="text", text="not-for-the-client")],
+                structured_content=host_reads[tool_name] | {"extra": "not-for-the-client"},
+            )
+
+    async def scenario():
+        server = MCPServer("gateway-read-result-projection")
+
+        async def boundary(call):
+            return await call
+
+        register_host_tools(server, Stub(), boundary, owner_error_result)
+        async with Client(server, raise_exceptions=False) as client:
+            for tool_name, args in (
+                ("work.list", {}),
+                ("message.get", {"messageRef": "message:demo:one"}),
+            ):
+                response = await client.call_tool(tool_name, args)
+                assert response.is_error
+                assert response.structured_content["error"]["code"] == "OWNER_CALL_FAILED"
+                assert "not-for-the-client" not in response.model_dump_json()
+
+    asyncio.run(scenario())
