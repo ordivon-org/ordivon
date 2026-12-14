@@ -124,3 +124,46 @@ def test_report_indexes_evidence_without_echoing_jobs_paths_or_credentials(inspe
     assert report["jobBlockers"] == {"jobList.jobs[0]": ["unknown"]}
     assert report["nextCursorRef"] == "jobList.nextCursor"
     assert report["compactAuthorized"] is False
+
+
+@pytest.mark.parametrize("bad", ["schema", "epoch", "count"])
+def test_discard_only_the_invalid_observation(inspect_pg, bad):
+    value = observations(activeReservations=1, jobsTotal=1)
+    assert inspect_pg(value)["blockers"] == {"activeReservations": 1}
+    state = value["pressure"]["state"]
+    if bad == "schema":
+        state["schemaVersion"] = 2
+    elif bad == "epoch":
+        state["registrySignal"] = {**state["registrySignal"], "writerEpoch": "b" * 64}
+    else:
+        del state["registrySignal"]["heldReservations"]
+    report = inspect_pg(value)
+    assert report["invalidEvidence"] and not report["pressure"] and not report["blockers"]
+    assert report["standing"] == "INCOMPLETE"
+    value["jobList"]["jobs"] = [{"jobId": "job", "executionTerminal": True,
+                                "deliveryDisposition": "unknown", "recoveryRequired": False}]
+    report = inspect_pg(value)
+    assert report["standing"] == "BLOCKED" and not report["blockers"]
+    assert report["jobBlockers"] == {"jobList.jobs[0]": ["unknown"]}
+
+
+def test_nonfinite_numbers_are_invalid_even_outside_the_projection():
+    raw = json.dumps(observations(activeReservations=1))[:-1]
+    for number in ("NaN", "Infinity", "-Infinity", "1e9999"):
+        run = subprocess.run([sys.executable, "-IB", str(CLI), "pg-blockers"],
+                             input=raw + ', "extra": ' + number + '}',
+                             capture_output=True, text=True, timeout=10)
+        assert run.returncode == 2
+        report = json.loads(run.stdout)
+        assert "invalidJson" in report["invalidEvidence"] and number not in run.stdout
+        assert report["standing"] == "INCOMPLETE" and not report["blockers"]
+
+
+def test_invalid_page_cannot_mask_or_add_a_registry_blocker(inspect_pg):
+    value = observations(heldReservations=1)
+    value["jobList"]["jobs"] = [{"jobId": "job", "executionTerminal": False,
+                                "deliveryDisposition": "in_progress", "recoveryRequired": False}]
+    value["jobList"]["nextCursor"] = {"jobId": "other", "createdAtMs": 35}
+    report = inspect_pg(value)
+    assert report["invalidEvidence"] == ["job.list.nextCursor"]
+    assert report["blockers"] == {"heldReservations": 1} and not report["jobBlockers"]

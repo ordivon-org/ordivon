@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -157,15 +158,16 @@ def _pressure(pressure: dict, invalid: list[str]) -> dict:
             result[name] = signal[name]
         else:
             invalid.append(f"pressure.{name}")
-    return result
+    return {} if invalid else result
 
 
 def pg_blockers(observations: dict) -> dict:
     """Two independent receipts can identify blockers but cannot certify their absence."""
-    invalid = []
+    pressure_errors = []
+    page_errors = []
     gaps = ["sameRuntimeSchemaEpochPrincipal", "globalSettlementCensus",
             "admissionClosure", "externalEffects", "offlineRootsAndBackup"]
-    pressure = _pressure(_object(observations.get("pressure")), invalid)
+    pressure = _pressure(_object(observations.get("pressure")), pressure_errors)
     blockers = {k: pressure[k] for k in ("activeReservations", "heldReservations",
                                         "unfinishedTransitionAttempts") if pressure.get(k)}
     # Runtime job.list returns a principal-scoped PgSettlement projection, NOT
@@ -173,7 +175,7 @@ def pg_blockers(observations: dict) -> dict:
     page = _object(observations.get("jobList"))
     rows = page.get("jobs")
     if set(page) != {"jobs", "nextCursor"} or not isinstance(rows, list) or len(rows) > 100:
-        invalid.append("job.list.schema")
+        page_errors.append("job.list.schema")
         rows = []
     jobs = {}
     seen = set()
@@ -185,7 +187,7 @@ def pg_blockers(observations: dict) -> dict:
         if (not isinstance(job, str) or not job or job in seen
                 or type(terminal) is not bool or type(recovery) is not bool
                 or delivery not in ("unknown", "reconciliation_required", "in_progress", "committed")):
-            invalid.append(f"job.list.rows[{i}]")
+            page_errors.append(f"job.list.rows[{i}]")
             continue
         seen.add(job)
         reasons = []
@@ -196,7 +198,7 @@ def pg_blockers(observations: dict) -> dict:
         if delivery in ("unknown", "reconciliation_required"):
             reasons.append(delivery)
         if (delivery == "in_progress" and terminal) or (delivery == "committed" and not terminal):
-            invalid.append(f"job.list.rows[{i}]")
+            page_errors.append(f"job.list.rows[{i}]")
         if reasons:
             jobs[f"jobList.jobs[{i}]"] = reasons
     cursor = page.get("nextCursor")
@@ -205,10 +207,11 @@ def pg_blockers(observations: dict) -> dict:
         if (not _count(last.get("createdAtMs")) or not isinstance(last.get("jobId"), str)
                 or not _count(_object(cursor).get("createdAtMs"))
                 or cursor != {k: last[k] for k in ("createdAtMs", "jobId")}):
-            invalid.append("job.list.nextCursor")
-            cursor = None
-        else:
-            gaps.append("job.list.morePages")
+            page_errors.append("job.list.nextCursor")
+    if page_errors:
+        jobs, cursor = {}, None
+    elif cursor is not None:
+        gaps.append("job.list.morePages")
     return {
         "schemaVersion": 1, "kind": "ordivon.workstation.pg-maintenance-observation",
         "standing": "BLOCKED" if blockers or jobs else "INCOMPLETE", "compactAuthorized": False,
@@ -216,7 +219,7 @@ def pg_blockers(observations: dict) -> dict:
         "scope": "principal_page_only",
         "nextCursorRef": "jobList.nextCursor" if cursor is not None else None,
         "sharedCut": dict.fromkeys(("runtimeId", "pgSchema", "writerEpoch", "principal")),
-        "gaps": gaps, "invalidEvidence": invalid,
+        "gaps": gaps, "invalidEvidence": pressure_errors + page_errors,
         "sources": {"pressure": "ordivon-runtime-pressure-control observe-pg --qualified-state",
                     "jobList": "job.list"},
     }
@@ -229,6 +232,13 @@ def _unique(pairs: list[tuple[str, object]]) -> dict:
     return obj
 
 
+def _finite(token: str) -> float:
+    number = float(token)
+    if not math.isfinite(number):
+        raise ValueError("non-finite number")
+    return number
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("materialize", "status", "pg-blockers"),
@@ -239,7 +249,8 @@ def main() -> int:
             raw = sys.stdin.buffer.read(2**21 + 1)
             if len(raw) > 2**21:
                 raise ValueError("oversize input")
-            value = json.loads(raw, object_pairs_hook=_unique)
+            value = json.loads(raw, object_pairs_hook=_unique,
+                               parse_float=_finite, parse_constant=_finite)
             report = pg_blockers(_object(value))
             report["inputSha256"] = hashlib.sha256(raw).hexdigest()
         except (ValueError, RecursionError):
