@@ -221,7 +221,13 @@ def _data_external_input(path: str) -> bool:
         return name in {"conftest.py", "__init__.py"} or name.endswith("_test.py") or (
             name.startswith("test_") and name.endswith(".py")
         )
-    return path.startswith(_DATA_PILOT + "test_") and "/" not in path[len(_DATA_PILOT):] and path.endswith(".py")
+    # unittest recurses through package entry points. Do not consult the
+    # current tree: either the package marker or the test may be deleted.
+    if path.startswith(_DATA_PILOT):
+        return (name.startswith("test_") and name.endswith(".py")) or (
+            name == "__init__.py" and "/" in path[len(_DATA_PILOT):]
+        )
+    return False
 
 
 def owners_for_paths(

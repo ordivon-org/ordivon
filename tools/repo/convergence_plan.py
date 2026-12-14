@@ -593,8 +593,9 @@ def _native_readbacks(repo: Path, indexed: dict, selected: list[str]) -> dict[st
                     "helpArgv": [*argv, "--", "--help"],
                 })
             elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", name):
-                for tag in task.get("tags", []):
-                    match = re.fullmatch(r"readback-no-args:([a-z0-9][a-z0-9_.-]*)", tag)
+                aliases = task.get("alias", [])
+                for alias in ([aliases] if isinstance(aliases, str) else aliases):
+                    match = re.fullmatch(r"readback-no-args:([a-z0-9][a-z0-9_.-]*)", alias)
                     if match:
                         routes[owner.name].append({
                             "standing": "DECLARED_NOT_EXECUTED", "operation": match[1], "argv": argv,

@@ -2394,6 +2394,36 @@ class DataProducerToConsumerImpactTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertNotIn("data:verify", MODULE.build_plan(changed_files=[path])["queueVerifyTasks"])
 
+    def test_native_package_entry_and_nested_test_changes_affect_pilot_discovery(self):
+        pilot = "studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/"
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td) / "data_pilot_test_fixtures" / "cases"
+            folder.mkdir(parents=True)
+            (folder.parent / "__init__.py").touch()
+            test = folder / "test_nested.py"
+            test.write_text("import unittest\\nclass T(unittest.TestCase):\\n def test_one(self): pass\\n")
+            package = folder / "__init__.py"
+
+            def count():
+                return unittest.TestLoader().discover(td, pattern="test_*.py").countTestCases()
+
+            def check(file, expected):
+                path = pilot + file.relative_to(td).as_posix()
+                self.assertEqual(count(), expected)
+                self.assertEqual(MODULE.build_plan(changed_files=[path])["queueVerifyTasks"], ["data:verify"])
+
+            with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", sys.path.copy()):
+                self.assertEqual(count(), 0)
+                package.touch()
+                check(package, 1)
+                package.unlink()
+                check(package, 0)
+                package.touch()
+                test.unlink()
+                check(test, 0)
+            for path in ("examples/cases/helper.py", "examples/test_pkg/notes.txt"):
+                self.assertEqual(MODULE.build_plan(changed_files=[pilot + path])["queueVerifyTasks"], [])
+
     def test_projection_discovers_only_selected_native_readback_tasks_without_running_them(self):
         plan = MODULE.build_plan(changed_files=[
             "packages/data/mise.toml", "services/runtime/mise.toml", "services/gateway/mise.toml",
@@ -2408,6 +2438,11 @@ class DataProducerToConsumerImpactTests(unittest.TestCase):
         data, = routes["data"]
         self.assertEqual(data["operation"], "digest-source-refinement")
         self.assertEqual(data["argv"], ["mise", "--cd", "packages/data", "run", "verify:digest"])
+        native = json.loads(subprocess.check_output(
+            ["mise", "--cd", str(MODULE_PATH.parents[2]), "tasks", "--all", "--json"], text=True,
+        ))
+        task, = [row for row in native if row["name"] == "//packages/data:verify:digest"]
+        self.assertIn("readback-no-args:" + data["operation"], task["aliases"])
         runtime, = routes["runtime"]
         self.assertNotIn("argv", runtime)
         self.assertEqual(runtime["argvPrefix"], ["mise", "--cd", "services/runtime", "run", "readback", "--"])
