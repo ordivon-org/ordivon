@@ -38,18 +38,41 @@ function Invoke-WslCommand {
 }
 
 function Get-UnitState {
-  param([string]$Unit)
-  $result = Invoke-WslCommand @('/usr/bin/systemctl','is-active',$Unit)
-  $state = if ($result.output.Count -gt 0) { [string]$result.output[0] } else { 'unknown' }
-  return [ordered]@{
-    unit = $Unit
-    state = $state
-    exitCode = $result.exitCode
+  param([string[]]$Units)
+  # Only a complete, exact active snapshot can replace is-active. Keep its
+  # per-unit diagnostics for every other outcome and all mutation decisions.
+  if ($Command -eq 'probe' -and $Units.Count -gt 1) {
+    $active = @()
+    try {
+      $query = Invoke-WslCommand (@('/usr/bin/systemctl','list-units','--all','--no-pager','--output=json') + $Units)
+      if ($query.exitCode -eq 0) {
+        $rows = ConvertFrom-Json -InputObject ($query.output -join "`n") -ErrorAction Stop
+        if ($rows -is [array] -and $rows.Count -eq $Units.Count) {
+          $active = @($rows | Where-Object {
+            $_.unit -is [string] -and $_.load -is [string] -and $_.active -is [string] -and
+            $_.load -ceq 'loaded' -and $_.active -ceq 'active'
+          } | ForEach-Object { $_.unit })
+        }
+      }
+    } catch { $active = @() }
+    if (-not ($Units | Where-Object { $_ -cnotin $active })) {
+      foreach ($unit in $Units) {
+        [ordered]@{unit=$unit;state='active';exitCode=$query.exitCode}
+      }
+      return
+    }
+  }
+  foreach ($unit in $Units) {
+    $result = Invoke-WslCommand @('/usr/bin/systemctl','is-active',$unit)
+    $state = if ($result.output.Count -gt 0) { [string]$result.output[0] } else { 'unknown' }
+    if ($Command -eq 'probe' -and $state -eq 'active' -and
+        ($result.exitCode -ne 0 -or $result.output.Count -ne 1)) { $state = 'unknown' }
+    [ordered]@{unit=$unit;state=$state;exitCode=$result.exitCode}
   }
 }
 
 $units = @($Profiles[$Profile])
-$before = @($units | ForEach-Object { Get-UnitState $_ })
+$before = @(Get-UnitState $units)
 $inactive = @($before | Where-Object { $_.state -ne 'active' } | ForEach-Object { $_.unit })
 $started = @()
 $mutationAttempted = $false
@@ -63,7 +86,7 @@ if ($Command -eq 'ensure' -and $inactive.Count -gt 0) {
   $started = @($inactive)
 }
 
-$after = @($units | ForEach-Object { Get-UnitState $_ })
+$after = @(Get-UnitState $units)
 $healthy = -not ($after | Where-Object { $_.state -ne 'active' })
 
 $capability = if ($Command -eq 'ensure') { 'capability/service/ensure' } else { 'capability/service/probe' }

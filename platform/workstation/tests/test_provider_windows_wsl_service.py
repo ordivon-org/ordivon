@@ -21,3 +21,19 @@ def test_service_provider_converges_not_blind_restart():
     assert "$inactive.Count -gt 0" in text
     assert "'start'" in text
     assert "restart" not in text.lower()
+
+
+def test_service_observer_batch_and_diagnostic_fixtures():
+    import json
+    import subprocess
+
+    result = subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-File",
+         str(ROOT / "tests/check_wsl_service_observations.ps1")],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    rows = {item["case"]: item for item in map(json.loads, result.stdout.splitlines())}
+    assert rows["unordered"]["calls"] == 1
+    assert rows["transport"]["states"] == ["active", "unknown"]
+    assert rows["ensure"]["calls"] == 2
