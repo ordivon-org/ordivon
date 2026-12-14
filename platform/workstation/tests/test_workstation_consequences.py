@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import subprocess
 import tomllib
 
@@ -181,3 +182,46 @@ def test_osquery_is_generic_host_inventory_authority() -> None:
     assert int(system["physical_memory"]) > 0
     assert operating_system["platform"] == "arch"
     assert int(uptime["total_seconds"]) >= 0
+
+
+@pytest.mark.workstation_host
+def test_handoff_enforces_opentofu_compatibility(tmp_path: pathlib.Path) -> None:
+    """Use the controller's CLI and filesystem mirror without a backend or credentials."""
+    root = _REPO / "platform/workstation/tofu/agent-birth-handoff"
+    for source in (*root.glob("*.tf"), root / ".terraform.lock.hcl"):
+        (tmp_path / source.name).write_bytes(source.read_bytes())
+
+    def tofu(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["/usr/bin/tofu", *args],
+            cwd=tmp_path,
+            env={
+                "HOME": str(tmp_path),
+                "PATH": "/usr/bin",
+                "CHECKPOINT_DISABLE": "1",
+                "TF_CLI_CONFIG_FILE": str(root / "tofurc"),
+            },
+            text=True, capture_output=True, timeout=30,
+        )
+
+    init = tofu("init", "-backend=false", "-input=false", "-lockfile=readonly", "-no-color")
+    assert init.returncode == 0, init.stderr
+    valid = tofu("validate", "-json")
+    assert valid.returncode == 0, valid.stdout or valid.stderr
+
+    # Changing the CLI constraint alone must break this otherwise valid root.
+    versions = tmp_path / "versions.tf"
+    incompatible, changed = re.subn(
+        r'(\b(?:opentofu|required_version)\s*=\s*")=[^"]+"', r'\g<1>= 99.0.0"', versions.read_text()
+    )
+    assert changed == 1
+    versions.write_text(incompatible)
+    invalid = tofu("validate", "-json")
+    assert invalid.returncode == 1, invalid.stdout or invalid.stderr
+    assert any(
+        item["severity"] == "error"
+        and item["range"]["filename"] == versions.name
+        and item["snippet"]["context"] == "language"
+        and "99.0.0" in item["snippet"]["code"]
+        for item in json.loads(invalid.stdout)["diagnostics"]
+    ), invalid.stdout
