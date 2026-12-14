@@ -50,11 +50,6 @@ root = "extensions/chatgpt-skills-mcp/"
 verify_task = "skills:verify"
 
 [[owners]]
-name = "security"
-root = "platform/security/"
-verify_task = "security:verify"
-
-[[owners]]
 name = "workstation"
 root = "platform/workstation/"
 verify_task = "workstation:ci"
@@ -71,11 +66,6 @@ verify_task = "artifact:verify"
 queue_verify_task = "artifact:queue"
 
 [[owners]]
-name = "media"
-root = "capabilities/media/"
-verify_task = "media:verify"
-
-[[owners]]
 name = "preservation"
 root = "capabilities/preservation/"
 verify_task = "preservation:verify"
@@ -89,11 +79,6 @@ verify_task = "finance:verify"
 name = "data"
 root = "packages/data/"
 verify_task = "data:verify"
-
-[[owners]]
-name = "web"
-root = "apps/web/"
-verify_task = "web:verify"
 
 [[owners]]
 name = "chaoxing-autosign"

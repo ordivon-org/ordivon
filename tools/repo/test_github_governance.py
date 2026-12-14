@@ -1937,11 +1937,12 @@ exit 0
         self.assertTrue(root_codeql.is_file(), "live root-loaded CodeQL is missing")
         from tools.repo.check_github_governance import validate_monorepo_codeql
         validate_monorepo_codeql(root_codeql.read_text(encoding="utf-8"))
-        owners = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        media = [o for o in owners["owners"] if o["name"] == "media"]
-        self.assertEqual(len(media), 1)
-        self.assertEqual(media[0]["root"], "capabilities/media/")
-        self.assertEqual(media[0]["verify_task"], "media:verify")
+        from tools.repo.affected_owners import verification_projects
+
+        media, = (p for p in verification_projects(ROOT) if p.root == "capabilities/media/")
+        self.assertEqual(media.name, "//capabilities/media")
+        self.assertEqual(media.task, "//capabilities/media:verify")
+        self.assertEqual(media.queue_task, "//capabilities/media:verify")
         top = tomllib.loads((ROOT / "mise.toml").read_text())
         self.assertEqual(top["tasks"]["media:verify"]["depends"], ["//capabilities/media:verify"])
         native = tomllib.loads((ROOT / "capabilities/media/mise.toml").read_text())
@@ -1971,7 +1972,20 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(selected.returncode, 0, selected.stderr)
-        self.assertEqual(selected.stdout.strip(), "media:verify")
+        self.assertEqual(selected.stdout.splitlines(), ["//capabilities/media:verify"])
+        # The retired workflow is still a Media source. The CI queue also
+        # includes its product and test consumers.
+        queue = subprocess.check_output(
+            [
+                sys.executable, str(ROOT / "tools/repo/convergence_plan.py"),
+                "--changed-file", "capabilities/media/.github/workflows/ci.yml",
+                "--format", "queue-tasks",
+            ],
+            cwd=ROOT, text=True, timeout=20,
+        )
+        self.assertEqual(queue.splitlines(), [
+            "//capabilities/media:verify", "artifact:queue", "authority-catalog:verify", "workstation:ci",
+        ])
 
     def test_network_shellcheck_uses_mature_root_queue_not_nested_action(self) -> None:
         """A named YAML under a component is not active root GitHub CI."""

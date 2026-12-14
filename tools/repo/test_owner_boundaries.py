@@ -13,7 +13,7 @@ MODULE = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
-OWNERS = MODULE.load_owners()
+OWNERS = MODULE.verification_projects()
 SEAMS = MODULE.load_policy()
 
 
@@ -114,7 +114,10 @@ class OwnerBoundaryTests(unittest.TestCase):
                     source = (root / name).read_text(encoding="utf-8")
                     observed = MODULE.findings_for_text(name, source, OWNERS)
                     self.assertEqual(len(observed), 1)
-                    self.assertEqual(observed[0].to_owner, "security")
+                    self.assertEqual(
+                        (observed[0].from_owner, observed[0].to_owner),
+                        ("//apps/web", "//platform/security"),
+                    )
 
     def test_identical_cross_owner_seam_is_rejected(self) -> None:
         """A repeated source/consumer relation is one LEGO, never two grants."""
@@ -405,23 +408,25 @@ class OwnerBoundaryTests(unittest.TestCase):
         )
 
     def test_internal_npm_dependency_cannot_hide_behind_package_name(self) -> None:
-        path = "apps/web/package.json"
-        source = '''{
-  "name": "@ordivon/web",
-  "dependencies": {
-    "@ordivon/visuals": "workspace:*"
-  }
-}
-'''
-        findings = MODULE.package_dependency_findings_for_text(
-            path, source, OWNERS, {"@ordivon/visuals": "media"}, {}
-        )
-        self.assertEqual(len(findings), 1)
-        self.assertEqual(
-            (findings[0].from_owner, findings[0].to_owner), ("web", "media")
-        )
-        self.assertIn("@ordivon/visuals", findings[0].text)
-        self.assertFalse(MODULE._allowed(findings[0], SEAMS))
+        import json
+        from itertools import permutations
+
+        # Exercise both an unscoped and a scoped NPM provider from real manifests.
+        for consumer, provider in permutations(("apps/web", "capabilities/media")):
+            with self.subTest(consumer=consumer, provider=provider):
+                npm, cargo = MODULE.package_manifest_owners((f"{provider}/package.json",), OWNERS)
+                (package,) = npm
+                source = json.dumps({"dependencies": {package: "workspace:*"}})
+                findings = MODULE.package_dependency_findings_for_text(
+                    f"{consumer}/package.json", source, OWNERS, npm, cargo
+                )
+                self.assertEqual(len(findings), 1)
+                self.assertEqual(
+                    (findings[0].from_owner, findings[0].to_owner),
+                    (f"//{consumer}", f"//{provider}"),
+                )
+                self.assertIn(package, findings[0].text)
+                self.assertFalse(MODULE._allowed(findings[0], SEAMS))
 
     def test_internal_cargo_dependency_cannot_hide_behind_crate_name(self) -> None:
         path = "services/runtime/Cargo.toml"
