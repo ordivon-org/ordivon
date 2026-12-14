@@ -112,6 +112,31 @@ def test_entrypoint_navigation_encoded_traversal_is_rejected(tmp_path: Path) -> 
         module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
 
 
+def test_mise_discovers_project_tasks_without_an_owner_or_root_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    import tomllib
+
+    monkeypatch.setenv("MISE_TRUSTED_CONFIG_PATHS", str(tmp_path))
+    config = tomllib.loads((ROOT / "mise.toml").read_text())
+    roots = json.dumps(config["monorepo"]["config_roots"])
+    (tmp_path / "mise.toml").write_text(
+        f'monorepo_root = true\n[monorepo]\nconfig_roots = {roots}\n'
+    )
+    for project in ("extensions/example", "packages/example", "node_modules/example"):
+        folder = tmp_path / project
+        folder.mkdir(parents=True)
+        (folder / "mise.toml").write_text('[tasks.inspect]\nrun = "exit 1"\n')
+    rows = json.loads(subprocess.check_output(
+        ["mise", "--cd", str(tmp_path), "tasks", "ls", "--all", "--json"], timeout=30,
+    ))
+    tasks = {row["name"]: Path(row["source"]) for row in rows}
+    for project in ("extensions/example", "packages/example"):
+        assert tasks[f"//{project}:inspect"] == tmp_path / project / "mise.toml"
+    assert "//node_modules/example:inspect" not in tasks
+
+
 def _assert_native_owner_routes(root: Path) -> None:
     """Mise owns task resolution. Only check registration and direct source identity."""
     import subprocess
