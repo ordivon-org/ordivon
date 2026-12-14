@@ -54,8 +54,8 @@ def exact_commit(repo: Path, oid: str, *, local_only: bool = False) -> str:
     return oid
 
 
-def tree(repo: Path, commit: str, *, local_only: bool = False) -> list[dict]:
-    raw = git(repo, "ls-tree", "-r", "-z", commit, local_only=local_only)
+def tree(repo: Path, commit: str, *, local_only: bool = False, include_trees: bool = False) -> list[dict]:
+    raw = git(repo, "ls-tree", "-rt" if include_trees else "-r", "-z", commit, local_only=local_only)
     entries = []
     for item in raw.split(b"\0"):
         if not item:
@@ -144,14 +144,67 @@ class BlobRead(TypedDict):
     argv: list[str]
 
 
+_REGULAR_BLOB = re.compile(r"100(?:644|755):blob:[0-9a-f]{40}")
+
+
 def _blob_read(entries: dict[str, str], path: str) -> BlobRead:
     identity = entries.get(path, "")
-    if not re.fullmatch(r"100(?:644|755):blob:[0-9a-f]{40}", identity):
+    if not _REGULAR_BLOB.fullmatch(identity):
         raise ValueError(f"expected regular Git source: {path}")
     blob = identity.rsplit(":", 1)[1]
     return {"path": path, "blob": blob, "effects": ["read"],
             "argv": ["git", "--no-replace-objects", "--no-lazy-fetch",
                      "--no-optional-locks", "cat-file", "blob", blob]}
+
+
+class EvidenceRead(TypedDict):
+    pointer: str
+    read: BlobRead
+
+
+class UnresolvedEvidence(TypedDict):
+    pointer: str
+    reason: Literal["NON_LIST", "NON_LITERAL", "UNSAFE_COMPONENT", "NOT_IN_TREE",
+                    "AMBIGUOUS_ROOT", "NONREGULAR"]
+
+
+def _evidence_reads(entries: dict[str, str], base: str, node: dict,
+                    pointer: str) -> tuple[list[EvidenceRead], list[UnresolvedEvidence]]:
+    """Observe explicit references. A unique source is neither an action nor consumer proof."""
+    reads: list[EvidenceRead] = []
+    unresolved: list[UnresolvedEvidence] = []
+    for field in (*FIELDS["EVIDENCE"], *FIELDS["CONSUMER"]):
+        if field not in node:
+            continue
+        values = node[field]
+        if not isinstance(values, list):
+            unresolved.append({"pointer": f"{pointer}/{field}", "reason": "NON_LIST"})
+            continue
+        for i, ref in enumerate(values):
+            at = f"{pointer}/{field}/{i}"
+            if isinstance(ref, dict) and "path" in ref:
+                at += "/path"
+                ref = ref["path"]
+            if not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9._/+@-]*", ref):
+                unresolved.append({"pointer": at, "reason": "NON_LITERAL"})
+                continue
+            if any(part in {"", ".", ".."} for part in ref.split("/")):
+                unresolved.append({"pointer": at, "reason": "UNSAFE_COMPONENT"})
+                continue
+            # A tree, symlink or gitlink at either spelling must count before
+            # filtering for regular files. Identical blobs can have distinct paths.
+            matches = {p for p in (ref, base + "/" + ref) if p in entries}
+            if not matches:
+                unresolved.append({"pointer": at, "reason": "NOT_IN_TREE"})
+            elif len(matches) > 1:
+                unresolved.append({"pointer": at, "reason": "AMBIGUOUS_ROOT"})
+            else:
+                target, = matches
+                if not _REGULAR_BLOB.fullmatch(entries[target]):
+                    unresolved.append({"pointer": at, "reason": "NONREGULAR"})
+                else:
+                    reads.append({"pointer": at, "read": _blob_read(entries, target)})
+    return reads, unresolved
 
 
 def _next_read(entries: dict[str, str], path: str, plan: dict, node: dict) -> BlobRead | None:
@@ -202,8 +255,11 @@ def _plan_nodes(path: str, nodes: list) -> dict[str, dict]:
 
 def node_query(repo: Path, source: str, ref: str | None) -> dict:
     exact_commit(repo, source, local_only=True)
-    entries = {e["path"]: e["sourceIdentity"] for e in tree(repo, source, local_only=True)}
-    paths = set(entries) if ref is None else {ref.partition("#")[0]} & entries.keys()
+    entries = {e["path"]: e["sourceIdentity"]
+               for e in tree(repo, source, local_only=True, include_trees=True)}
+    paths = {p for p, identity in entries.items() if not identity.startswith("040000:")}
+    if ref is not None:
+        paths.intersection_update({ref.partition("#")[0]})
     nodes = []
     for path in _plan_paths(paths):
         observation = _blob_read(entries, path)
@@ -218,7 +274,13 @@ def node_query(repo: Path, source: str, ref: str | None) -> dict:
         for i, (local, node) in enumerate(_plan_nodes(path, obj["nodes"]).items()):
             if "#" in local or local != local.strip():
                 raise ValueError(f"{path}: ambiguous local ID")
-            nodes.append({"nodeRef": f"{path}#{local}", "pointer": f"/nodes/{i}",
+            pointer = f"/nodes/{i}"
+            base, _, _ = path.rpartition("/planning/")
+            reads, gaps = _evidence_reads(entries, base, node, pointer)
+            state = node.get("state")
+            nodes.append({"nodeRef": f"{path}#{local}", "pointer": pointer,
+                          "declaredState": state if isinstance(state, str) else None,
+                          "evidenceReads": reads, "unresolvedEvidence": gaps,
                           "localId": local, "observation": observation,
                           "nextAction": _next_read(entries, path, obj, node)})
     result = {"sourceCut": source, "shell": False, "removeEnvironmentPrefixes": ["GIT_"],
