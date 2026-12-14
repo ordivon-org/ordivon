@@ -158,31 +158,35 @@ class NativeProjectQueueTests(unittest.TestCase):
 
         observed, = (p for p in source_owners(self.repo, historical) if p.name == owner)
         self.assertEqual((observed.root, observed.queue_task), (root + "/", old_task))
-        live, = (p for p in source_owners(self.repo, migrated) if p.name == owner)
+        live, = (p for p in source_owners(self.repo, migrated) if p.name == "//" + root)
         self.assertEqual((live.root, live.queue_task), (observed.root, new_task))
         with chdir(self.repo):
             with self.assertRaisesRegex(ValueError, "unregistered owner path"):
                 MODULE.build_plan(base=previous, head=historical)
             plan = MODULE.build_plan(base=historical, head=migrated)
-        self.assertIn(owner, plan["verificationOwners"])
+        self.assertIn(live.name, plan["verificationOwners"])
+        self.assertNotIn(owner, plan["verificationOwners"])
         self.assertEqual(plan["queueVerifyTasks"].count(new_task), 1)
         self.assertNotIn(old_task, plan["queueVerifyTasks"])
 
     def test_root_runner_requires_committed_source_and_exact_directory(self):
+        project = "//services/gateway"
         task = "gateway:verify"
         with mock.patch.dict(os.environ, {"GITHUB_SHA": self.base}):
-            MODULE.validate_queue_task_selection(["gateway"], [task])
+            MODULE.validate_queue_task_selection([project], [task])
+            with self.assertRaisesRegex(ValueError, "identity is unknown"):
+                MODULE.validate_queue_task_selection(["gateway"], [task])
             rows = MODULE._mise_tasks(self.repo, "ls", "--all", "--hidden")
             row, = (r for r in rows if r["name"] == "//:" + task)
             self.assertEqual(row["dir"], str(self.repo / "services/gateway"))
             row["dir"] = str(self.repo / "packages/data")
             with mock.patch.object(MODULE, "_mise_tasks", return_value=rows):
                 with self.assertRaisesRegex(ValueError, "root mise runner"):
-                    MODULE.validate_queue_task_selection(["gateway"], [task])
+                    MODULE.validate_queue_task_selection([project], [task])
             with self.root.open("a", encoding="utf-8") as stream:
                 stream.write("# uncommitted change\n")
             with self.assertRaisesRegex(ValueError, "differs from Git"):
-                MODULE.validate_queue_task_selection(["gateway"], [task])
+                MODULE.validate_queue_task_selection([project], [task])
 
     def test_root_runner_requires_a_real_project_directory(self):
         directory = self.repo / "services/gateway"
@@ -192,7 +196,7 @@ class NativeProjectQueueTests(unittest.TestCase):
                 if state == "redirected":
                     directory.symlink_to(moved, target_is_directory=True)
                 with self.subTest(state=state), self.assertRaisesRegex(ValueError, "working directory"):
-                    MODULE.validate_queue_task_selection(["gateway"], ["gateway:verify"])
+                    MODULE.validate_queue_task_selection(["//services/gateway"], ["gateway:verify"])
 
     def test_host_queue_cannot_be_replaced_by_full_verify(self):
         project = "//services/host"
@@ -396,25 +400,25 @@ class GatewayObservationSelectionTests(unittest.TestCase):
         projects = MODULE.affected_owners.verification_projects()
         owner = MODULE.affected_owners.Owner
         others = tuple(project for project in projects if project.root != "services/gateway/")
-        edge = owner("edge", "services/gateway/", "edge:verify", "edge:queue")
-        unrelated = owner("gateway", "services/unrelated/", "gateway:verify", "gateway:verify")
-        with tempfile.TemporaryDirectory() as temp:
-            contract = Path(temp) / "dependency_contracts.toml"
-            contract.write_text(MODULE.DEPENDENCY_PATH.read_text().replace(
-                '_owner = "gateway"', '_owner = "edge"'
-            ))
+        edge = owner("//services/gateway", "services/gateway/", "edge:verify", "edge:queue")
+        unrelated = owner("//services/unrelated", "services/unrelated/", "gateway:verify", "gateway:verify")
+        for path, required in (("services/runtime/scripts/tla-formal", True),
+                               ("services/gateway/formal/GatewayRoutingR1.tla", True),
+                               ("services/gateway/mcp-surface.json", False),
+                               ("services/harness/src/ordivon_harness/agent_run.py", False),
+                               ("platform/security/README.md", False)):
+            original = MODULE.build_plan(changed_files=[path])
             for extra in ((), (unrelated,)):
-                for path, required in (("services/runtime/scripts/tla-formal", True),
-                                       ("services/gateway/formal/GatewayRoutingR1.tla", True),
-                                       ("services/gateway/mcp-surface.json", False)):
-                    with self.subTest(extra=extra, path=path):
-                        plan = MODULE.build_plan(changed_files=[path], owners=(*others, edge, *extra),
-                                                 dependency_path=contract)
-                        self.assertIs(plan["gatewayOwnerObservationFormal"], required)
-                        self.assertIn("edge", plan["verificationOwners"])
-                        self.assertIn("edge:verify", plan["verifyTasks"])
-                        self.assertIn("edge:queue", plan["queueVerifyTasks"])
-                        self.assertNotIn("gateway:verify", plan["queueVerifyTasks"])
+                with self.subTest(extra=extra, path=path):
+                    plan = MODULE.build_plan(changed_files=[path], owners=(*others, edge, *extra))
+                    for key in ("dependencyContractDigest", "declaredInteractionEdges", "directOwners",
+                                "taskLocalTestConsumers", "verificationOwners", "scopeIds"):
+                        self.assertEqual(plan[key], original[key], key)
+                    self.assertIs(plan["gatewayOwnerObservationFormal"], required)
+                    self.assertIn(edge.name, plan["verificationOwners"])
+                    self.assertIn(edge.task, plan["verifyTasks"])
+                    self.assertIn(edge.queue_task, plan["queueVerifyTasks"])
+                    self.assertNotIn(unrelated.queue_task, plan["queueVerifyTasks"])
 
     def test_gateway_witness_runs_on_its_inputs_not_on_its_entire_owner(self):
         for path, want in (
@@ -1788,9 +1792,10 @@ class ConvergencePlanTests(unittest.TestCase):
         manifest = "packages/composition/pyproject.toml"
         lock = "packages/composition/uv.lock"
         selected = MODULE.build_plan(changed_files=[plugin])
+        self.assertEqual(selected["verificationOwners"], ["//extensions/ordivon-control-plane"])
         self.assertEqual(selected["queueVerifyTasks"], ["control-plugin:verify"])
         adjacent = MODULE.build_plan(changed_files=["packages/composition/tests/test_reasoning.py"])
-        self.assertNotIn("capability-catalog", adjacent["verificationOwners"])
+        self.assertNotIn("//catalogs/capabilities", adjacent["verificationOwners"])
         for path in (manifest, lock):
             with self.subTest(path=path):
                 plan = MODULE.build_plan(changed_files=[path])
@@ -1850,8 +1855,8 @@ class ConvergencePlanTests(unittest.TestCase):
         plan = MODULE.build_plan(
             changed_files=["catalogs/capabilities/ele/studies.py"]
         )
-        self.assertEqual(plan["directOwners"], ["capability-catalog"])
-        self.assertEqual(plan["verificationOwners"], ["capability-catalog"])
+        self.assertEqual(plan["directOwners"], ["//catalogs/capabilities"])
+        self.assertEqual(plan["verificationOwners"], ["//catalogs/capabilities"])
         self.assertEqual(plan["queueVerifyTasks"], ["capability-catalog:verify"])
 
     def test_unapproved_source_only_kind_cannot_suppress_live_owner_edge(self) -> None:
@@ -1920,15 +1925,15 @@ class ConvergencePlanTests(unittest.TestCase):
         gateway = MODULE.build_plan(changed_files=[
             "services/gateway/src/ordivon_gateway/mcp_server.py"
         ])
-        self.assertEqual(gateway["verificationOwners"], ["gateway"])
+        self.assertEqual(gateway["verificationOwners"], ["//services/gateway"])
         self.assertEqual(gateway["taskLocalTestConsumers"], [])
 
         # This exact Gateway surface is read by a Security-owned test.
         surface = MODULE.build_plan(changed_files=[
             "services/gateway/enforcement-surface.json"
         ])
-        self.assertEqual(surface["directOwners"], ["gateway"])
-        self.assertEqual(surface["verificationOwners"], ["//platform/security", "gateway"])
+        self.assertEqual(surface["directOwners"], ["//services/gateway"])
+        self.assertEqual(surface["verificationOwners"], ["//platform/security", "//services/gateway"])
         self.assertEqual(surface["taskLocalTestConsumers"], ["//platform/security"])
         self.assertEqual(surface["queueVerifyTasks"], ["//platform/security:verify", "gateway:verify"])
 
@@ -1940,12 +1945,12 @@ class ConvergencePlanTests(unittest.TestCase):
         self.assertEqual(harness["directOwners"], ["//services/harness"])
         self.assertEqual(
             harness["verificationOwners"],
-            ["//apps/web", "//platform/security", "//services/harness", "//services/runtime", "gateway"],
+            ["//apps/web", "//platform/security", "//services/gateway", "//services/harness", "//services/runtime"],
         )
-        self.assertEqual(harness["taskLocalTestConsumers"], ["//services/runtime", "gateway"])
+        self.assertEqual(harness["taskLocalTestConsumers"], ["//services/gateway", "//services/runtime"])
         self.assertEqual(harness["queueVerifyTasks"], [
-            "//apps/web:verify", "//platform/security:verify", "//services/harness:queue",
-            "//services/runtime:verify", "gateway:verify",
+            "//apps/web:verify", "//platform/security:verify", "gateway:verify",
+            "//services/harness:queue", "//services/runtime:verify",
         ])
 
         security = MODULE.build_plan(changed_files=[
@@ -1954,9 +1959,9 @@ class ConvergencePlanTests(unittest.TestCase):
         self.assertEqual(security["directOwners"], ["//platform/security"])
         self.assertEqual(
             security["verificationOwners"],
-            ["//apps/web", "//platform/security", "//services/harness", "gateway"],
+            ["//apps/web", "//platform/security", "//services/gateway", "//services/harness"],
         )
-        self.assertEqual(security["taskLocalTestConsumers"], ["gateway"])
+        self.assertEqual(security["taskLocalTestConsumers"], ["//services/gateway"])
 
     def test_gateway_harness_test_import_exception_cannot_hide_foreign_import(self) -> None:
         policy = MODULE.DEPENDENCY_PATH.read_text(encoding="utf-8")
@@ -1980,14 +1985,14 @@ class ConvergencePlanTests(unittest.TestCase):
         self.assertEqual(plan["directOwners"], ["//platform/security"])
         self.assertEqual(
             plan["verificationOwners"],
-            ["//apps/web", "//platform/security", "//services/harness", "gateway"],
+            ["//apps/web", "//platform/security", "//services/gateway", "//services/harness"],
         )
-        self.assertEqual(plan["taskLocalTestConsumers"], ["gateway"])
+        self.assertEqual(plan["taskLocalTestConsumers"], ["//services/gateway"])
         self.assertEqual(plan["verifyTasks"], [
-            "//apps/web:verify", "//platform/security:verify", "//services/harness:verify", "gateway:verify",
+            "//apps/web:verify", "//platform/security:verify", "gateway:verify", "//services/harness:verify",
         ])
         self.assertEqual(plan["queueVerifyTasks"], [
-            "//apps/web:verify", "//platform/security:verify", "//services/harness:queue", "gateway:verify",
+            "//apps/web:verify", "//platform/security:verify", "gateway:verify", "//services/harness:queue",
         ])
 
     def test_web_selects_security_and_harness_without_a_transitive_test_edge(self) -> None:
@@ -2270,8 +2275,8 @@ class ConvergencePlanTests(unittest.TestCase):
                     MODULE.validate_queue_task_selection(*selected)
 
     def test_root_alias_does_not_replace_the_canonical_queue_task(self):
-        owner = "chaoxing-autosign"
-        MODULE.validate_queue_task_selection([owner], [owner + ":verify"])
+        owner = "//apps/chaoxing-autosign"
+        MODULE.validate_queue_task_selection([owner], ["chaoxing-autosign:verify"])
         with self.assertRaisesRegex(ValueError, "canonical owner tasks"):
             MODULE.validate_queue_task_selection([owner], ["chaoxing:verify"])
 
@@ -3047,7 +3052,7 @@ class DataProducerToConsumerImpactTests(unittest.TestCase):
         routes = evidence["nativeReadbacks"]
         self.assertEqual(set(routes), set(plan["verificationOwners"]))
         self.assertNotIn("//platform/workstation", routes)
-        self.assertEqual(routes["gateway"], [])
+        self.assertEqual(routes["//services/gateway"], [])
         data, = routes["//packages/data"]
         self.assertEqual(data["operation"], "digest-source-refinement")
         self.assertEqual(data["argv"], ["mise", "--cd", "packages/data", "run", "verify:digest"])

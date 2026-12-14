@@ -256,6 +256,65 @@ class AffectedOwnersTests(unittest.TestCase):
             [o.queue_task for o in MODULE.verification_projects()],
         )
 
+    def test_native_identity_survives_label_reuse_and_preserves_deployed_moves(self) -> None:
+        from dataclasses import replace
+
+        projects = MODULE.verification_projects()
+        self.assertEqual([p.name for p in projects], ["//" + p.root.rstrip("/") for p in projects])
+        for former, root in (
+            ("meta/next/plugins/ordivon-control-plane/", "extensions/ordivon-control-plane/"),
+            ("meta/next/experiments/chaoxing-autosign-mvp/", "apps/chaoxing-autosign/"),
+        ):
+            current, = (p for p in projects if p.root == root)
+            replacement = replace(current, task="renamed:verify", queue_task="renamed:verify")
+            other = replace(current, name="//apps/reuser", root="apps/reuser/")
+            for expected, candidates in ((current, projects), (replacement, (other, replacement))):
+                with self.subTest(root=root, task=expected.task):
+                    self.assertEqual(
+                        MODULE.owners_for_paths([former + "deleted.py"], owners=candidates),
+                        (expected,),
+                    )
+                    self.assertEqual(MODULE.owners_for_paths([root + "new.py"], owners=candidates), (expected,))
+                    self.assertFalse(MODULE.owners_for_paths([former[:-1] + "-other/deleted.py"], owners=candidates))
+
+    def test_deployed_single_file_routes_only_to_its_recorded_project(self) -> None:
+        from unittest.mock import patch
+
+        former = "meta/next/tests/test_chaoxing_autosign_mvp.py"
+        name = "//apps/chaoxing-autosign"
+        self.assertEqual(self.names(former), [name])
+        for neighbor in (former + ".bak", former + "/nested", former[:-3] + "_other.py"):
+            self.assertFalse(self.names(neighbor))
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            MODULE, "MANIFEST_PATH", Path(folder) / "tools/repo/owners.toml"
+        ):
+            repo = Path(folder)
+            manifest = repo / "docs/architecture/structure-r2-transition-r1.json"
+            manifest.parent.mkdir(parents=True)
+            project = MODULE.Owner("//apps/p", "apps/p/", "edge:verify", "edge:verify")
+            old, new = "services/retired/test.py", "apps/p/tests/check.py"
+            row = {"mode": "move", "standing": "DEPLOYED", "sourcePaths": [old],
+                   "targetPaths": [new], "owner": project.name, "verifyTasks": ["repo:ci"]}
+
+            def selected(**changes):
+                manifest.write_text(json.dumps({"mappings": [{**row, **changes}]}))
+                return MODULE.owners_for_paths([old], owners=(project,))
+
+            self.assertFalse(selected())
+            (repo / new).parent.mkdir(parents=True)
+            (repo / new).touch()
+            self.assertEqual(selected(), (project,))
+            MODULE.require_registered_execution_paths([old], owners=(project,))
+            with self.assertRaisesRegex(ValueError, "unregistered owner path"):
+                MODULE.require_registered_execution_paths([old + ".bak"], owners=(project,))
+            for changed in (dict(owner="edge"), dict(owner="//apps/q"), dict(standing="PLANNED"),
+                            dict(targetPaths=["apps/q/test.py"]), dict(sourcePaths=[old + "/"])):
+                self.assertFalse(selected(**changed))
+            (repo / old).parent.mkdir(parents=True)
+            (repo / old).touch()
+            self.assertFalse(selected())
+
     def test_root_task_directories_are_qualified_from_one_git_tree(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             repo = Path(folder)
@@ -286,13 +345,21 @@ class AffectedOwnersTests(unittest.TestCase):
 
             git("init", "-q")
             original = commit(task)
-            one = MODULE.Owner("one", "services/one/", "one:verify", "one:verify")
-            two = MODULE.Owner("one", "services/two/", "one:verify", "one:verify")
+            one = MODULE.Owner("//services/one", "services/one/", "one:verify", "one:verify")
+            two = MODULE.Owner("//services/two", "services/two/", "one:verify", "one:verify")
             newer = commit(task.replace("services/one", "services/two"))
             config.write_text(header)
             self.assertEqual(MODULE.verification_projects(repo, original, owners=()), (one,))
             self.assertEqual(MODULE.verification_projects(repo, newer, owners=()), (two,))
             self.assertEqual(MODULE.verification_projects(repo, original, owners=(one,)), (one,))
+            historical = MODULE.Owner("one", "services/one/", "one:verify", "one:verify")
+            self.assertEqual(MODULE.verification_projects(repo, original, owners=(historical,)), (historical,))
+            reused = commit(task.replace("one:verify", "renamed:verify") + task.replace("services/one", "services/two"))
+            actual = MODULE.verification_projects(repo, reused)
+            self.assertEqual([(p.name, p.task) for p in actual], [
+                ("//services/one", "renamed:verify"), ("//services/two", "one:verify"),
+            ])
+            self.assertEqual(MODULE.verification_projects(repo, original), (one,))
             configured = commit(task.replace("services/one", "tools/other"))
             self.assertEqual([o.root for o in MODULE.verification_projects(repo, configured)], ["tools/other/"])
             for wrong in ("services/missing", "services/link", "services/one/", "services/*", "services/data",
@@ -530,7 +597,7 @@ class AffectedOwnersTests(unittest.TestCase):
     def test_chaoxing_uses_canonical_name_and_retains_the_mise_alias(self) -> None:
         project, = MODULE.owners_for_paths(["apps/chaoxing-autosign/chaoxing_mvp/ledger.py"])
         task = "chaoxing-autosign:verify"
-        self.assertEqual((project.name, project.task, project.queue_task), ("chaoxing-autosign", task, task))
+        self.assertEqual((project.name, project.task, project.queue_task), ("//apps/chaoxing-autosign", task, task))
         root = tomllib.loads(subprocess.check_output(
             ["git", "--no-replace-objects", "show", "HEAD:mise.toml"],
             cwd=MODULE.SOURCE_REPO_ROOT, text=True,

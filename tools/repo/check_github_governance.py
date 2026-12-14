@@ -262,25 +262,25 @@ def main() -> int:
         assert directory.is_dir() and directory.resolve() == directory, (
             f"project root does not exist or is indirect: {project.name}={project.root}"
         )
-        if project.name.startswith("//"):
-            prefix = f"//{project.root.rstrip('/')}:"
-            for task, source in dict.fromkeys((
-                (project.task, project.task_source), (project.queue_task, project.queue_source)
-            )):
-                assert task.startswith(prefix), f"misbound native project task: {task}"
-                role = task.removeprefix(prefix)
-                path = ROOT / source
-                check_project_source(path, directory, role)
-                if not project_script(path):
-                    tasks = tomllib.loads(path.read_text(encoding="utf-8")).get("tasks", {})
-                    assert isinstance(tasks, dict) and isinstance(tasks.get(role), (str, list, dict)), (
-                        f"missing native project task: {task}"
-                    )
-        else:
-            for task in dict.fromkeys((project.task, project.queue_task)):
+        prefix = f"//{project.root.rstrip('/')}:"
+        for task, source in dict.fromkeys((
+            (project.task, project.task_source), (project.queue_task, project.queue_source)
+        )):
+            if source == "mise.toml":
                 row = mise_config.get("tasks", {}).get(task)
-                assert isinstance(row, dict) and row.get("dir") == project.root.rstrip("/") and "run" in row, (
+                assert (not task.startswith("//") and isinstance(row, dict)
+                        and row.get("dir") == project.root.rstrip("/") and "run" in row), (
                     f"misbound root project task: {task}"
+                )
+                continue
+            assert task.startswith(prefix), f"misbound native project task: {task}"
+            role = task.removeprefix(prefix)
+            path = ROOT / source
+            check_project_source(path, directory, role)
+            if not project_script(path):
+                tasks = tomllib.loads(path.read_text(encoding="utf-8")).get("tasks", {})
+                assert isinstance(tasks, dict) and isinstance(tasks.get(role), (str, list, dict)), (
+                    f"missing native project task: {task}"
                 )
 
     print(

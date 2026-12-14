@@ -154,6 +154,8 @@ def _assert_native_owner_routes(root: Path) -> None:
     for project in projects:
         directory = root / project.root
         assert directory.is_dir() and directory.resolve() == directory, project.root
+        if project not in declared:
+            assert project.name == "//" + project.root.rstrip("/")
         for name, source in ((project.task, project.task_source), (project.queue_task, project.queue_source)):
             local = name.startswith("//")
             entry = tasks.get(name if local else "//:" + name)

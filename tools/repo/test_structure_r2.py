@@ -102,6 +102,23 @@ def test_historical_provenance_names_do_not_constrain_current_placement() -> Non
     module.validate_plan(value)
 
 
+@pytest.mark.parametrize(("mapping_id", "task"), [
+    ("control-plugin", "control-plugin:verify"),
+    ("chaoxing-app-native-owner", "chaoxing-autosign:verify"),
+])
+def test_deployed_directory_follows_physical_project_and_keeps_root_runner(mapping_id, task):
+    from tools.repo import affected_owners
+
+    row = next(item for item in load_plan()["mappings"] if item["id"] == mapping_id)
+    old, = row["sourcePaths"]
+    current, = row["targetPaths"]
+    assert row["owner"] == "//" + current.rstrip("/")
+    for path in (old + "removed.py", current + "changed.py"):
+        project, = affected_owners.owners_for_paths([path])
+        assert project.name == row["owner"] and project.root == current
+        assert project.task == project.queue_task == task
+
+
 def test_renamed_owner_routes_deleted_paths_without_activating_future_placement() -> None:
     from tools.repo import affected_owners
 

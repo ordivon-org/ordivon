@@ -90,8 +90,8 @@ def _unique_projects(owners: tuple[Owner, ...]) -> tuple[Owner, ...]:
     tasks = [owner.task for owner in owners]
     queue_tasks = [owner.queue_task for owner in owners]
     for label, values in (
-        ("name", names),
         ("root", roots),
+        ("name", names),
         ("verify_task", tasks),
         ("queue_verify_task", queue_tasks),
     ):
@@ -157,13 +157,24 @@ def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> tuple[tuple[str, 
         (root / "docs/architecture/structure-r2-transition-r1.json").read_text(encoding="utf-8")
     )
     by_root = {owner.root: owner for owner in owners}
+    by_project = {o.name: o for o in owners if o.name == "//" + o.root.rstrip("/")}
     aliases: list[tuple[str, Owner]] = []
     for row in mapping["mappings"]:
         for old, new in deployed_source_moves(row):
-            owner = by_root.get(new)
-            if owner is None:
-                continue
             former = row.get("owner")
+            if not old.endswith("/") and not new.endswith("/"):
+                # A single-file move is an exact locator, never a subtree.
+                # Only an explicit physical project ID can witness this case.
+                project = by_project.get(former) if isinstance(former, str) else None
+                target = root / new
+                if (project and new.startswith(project.root) and _normalize(new) == new
+                        and _normalize(old) == old and target.is_file() and target.resolve() == target
+                        and not (root / old).exists() and not (root / old).is_symlink()):
+                    aliases.append((old, project))
+                continue
+            owner = by_root.get(new)
+            if owner is None or not old.endswith("/"):
+                continue
             if owner.name != former:
                 tasks = row.get("verifyTasks")
                 if (not isinstance(former, str) or not former
@@ -345,7 +356,9 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
                 root = directory + "/"
                 if root in projects:
                     raise ValueError("conflicting project and explicit root verify task")
-                result.append(Owner(label, root, task, task))
+                # A task can be renamed or reused. The Git project owns its
+                # directory regardless of which manifest supplies the runner.
+                result.append(Owner("//" + directory, root, task, task))
     for root, tasks in sorted(projects.items()):
         if project := _project_verifier(root, tasks, wrappers, declared):
             result.append(project)
@@ -370,6 +383,10 @@ def verification_projects(
     return _unique_projects((*owners, *extra)) if extra else owners
 
 
+def _relocated_path(path: str, source: str) -> bool:
+    return path.startswith(source) if source.endswith("/") else path == source
+
+
 def require_registered_execution_paths(
     paths: Iterable[str], *, owners: tuple[Owner, ...] | None = None
 ) -> None:
@@ -380,7 +397,7 @@ def require_registered_execution_paths(
         path for raw in paths
         if (path := _normalize(raw)).startswith(EXECUTABLE_OWNER_ROOTS)
         and not any(path.startswith(owner.root) for owner in owners)
-        and not any(path.startswith(source) for source, _ in relocated)
+        and not any(_relocated_path(path, source) for source, _ in relocated)
     })
     if unregistered:
         raise ValueError(f"unregistered owner path: {', '.join(unregistered)}")
@@ -488,7 +505,7 @@ def owners_for_paths(
         if (
             any(path.startswith(owner.root) for path in normalized)
             or any(
-                path.startswith(source)
+                _relocated_path(path, source)
                 for source, previous_owner in relocated
                 for path in normalized
                 if previous_owner.name == owner.name

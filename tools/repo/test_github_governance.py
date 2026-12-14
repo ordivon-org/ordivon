@@ -1535,8 +1535,7 @@ exit 0
                            capture_output=True, check=True, timeout=35)
 
             def commit():
-                subprocess.run(["git", "add", "-f", "mise.toml", "tools/repo/dependency_contracts.toml",
-                                "services/runtime/scripts/tla-formal", "services/unrelated/probe"],
+                subprocess.run(["git", "add", "-f", "mise.toml", "services/runtime/scripts/tla-formal", "services/unrelated/probe"],
                                cwd=repo, check=True)
                 subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@local.invalid",
                                 "commit", "-qm", "fixture"], cwd=repo, check=True)
@@ -1545,8 +1544,6 @@ exit 0
             config = repo / "mise.toml"
             config.write_text(config.read_text().replace('[tasks."gateway:verify"]', '[tasks."edge:verify"]\nalias = "edge-legacy:verify"')
                               + '\n[tasks."gateway:verify"]\ndir = "services/unrelated"\nrun = "exit 91"\n')
-            contract = repo / "tools/repo/dependency_contracts.toml"
-            contract.write_text(contract.read_text().replace('_owner = "gateway"', '_owner = "edge"'))
             (repo / "services/unrelated").mkdir()
             (repo / "services/unrelated/probe").touch()
             base = commit()
@@ -1575,6 +1572,9 @@ exit 0
             fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
             tasks = [task for lane in json.loads(fields["shards"])["include"] for task in lane["tasks"]]
             self.assertEqual(fields["gateway_observation_formal"], "true")
+            owners = fields["owners"].split(",")
+            self.assertEqual(owners.count("//services/gateway"), 1)
+            self.assertNotIn("//services/unrelated", owners)
             self.assertEqual(tasks.count("edge:verify"), 1)
             self.assertNotIn("gateway:verify", tasks)
             for task, installs, extra in (("edge:verify", ["platform/security"], ["ensure", "gateway:formal:verify"]),
@@ -1938,7 +1938,7 @@ exit 0
         self.assertNotIn("next", projects)
         self.assert_native_project("catalogs/authorities", "verify", "verify")
         self.assert_native_project("studies/experimental-episodes/episode-store", "verify", "verify")
-        capability = projects["capability-catalog"]
+        capability = projects["//catalogs/capabilities"]
         self.assertEqual(capability.root, "catalogs/capabilities/")
         self.assertEqual(capability.task, "capability-catalog:verify")
         self.assertEqual(capability.queue_task, capability.task)
