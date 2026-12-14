@@ -3,13 +3,18 @@
 import copy
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from ordivon_composition.cognitive_circuit_r1 import canonical_digest, compile_manifest
-from ordivon_composition.verification_impact import _GateSourceIndex, compare_gate_source_scopes
+from ordivon_composition.verification_impact import (
+    _compare_validated_gate_source_scopes,
+    _GateSourceIndex,
+    compare_gate_source_scopes,
+)
 
 
 def scalar_scope(manifest, gate_id):
@@ -139,3 +144,40 @@ def test_indexed_delta_matches_scan_on_reordered_sparse_graph(change, branches, 
     if change == "reorder":
         assert not changed
         assert old_ids == new_ids
+
+
+@pytest.mark.parametrize("manifest", admission_profiles(), ids=lambda x: x["circuitId"])
+def test_identical_validated_source_elides_scope_recomputation(manifest):
+    current = copy.deepcopy(manifest)
+    with patch.object(
+        _GateSourceIndex,
+        "digest",
+        autospec=True,
+        side_effect=AssertionError(
+            "identical validated cuts must not recompute local Gate digests"
+        ),
+    ):
+        result = compare_gate_source_scopes(manifest, current)
+    assert result["changedGateIds"] == []
+    assert result["unchangedGateIds"] == sorted(g["id"] for g in manifest["gateRequirements"])
+    assert result["addedGateIds"] == result["removedGateIds"] == []
+    assert result["proofReuseAdmissible"] is False
+
+
+def test_equal_manifest_digest_is_not_a_source_equivalence_proof():
+    old = independent_branches(2)
+    new = copy.deepcopy(old)
+    new["stages"][-1]["responsibility"] += " Independent source change."
+    old_digest = compile_manifest(old)["manifestDigest"]
+    compile_manifest(new)
+    # Simulate digest alias at the private comparison seam; both inputs
+    # remain independently validated and source bytes remain different.
+    actual = _compare_validated_gate_source_scopes(old, new, old_digest, old_digest)
+    expected = sorted(
+        g["id"]
+        for g in old["gateRequirements"]
+        if scalar_scope(old, g["id"]) != scalar_scope(new, g["id"])
+    )
+    assert expected
+    assert actual["changedGateIds"] == expected
+    assert actual["proofReuseAdmissible"] is False
