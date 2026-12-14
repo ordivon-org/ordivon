@@ -145,13 +145,32 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
                 {"matchManagers": ["mise"], "groupName": "Mise {{depName}}"},
             ],
         )
-        self.assertEqual(renovate["gomod"]["includePaths"], [
-            "platform/network/providers/surfshark/go.mod"
-        ])
-        scoped_module = "/platform/network/providers/surfshark"
+
+    def test_configured_go_updates_have_real_git_manifest_consumers(self):
+        renovate = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
+        config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text(encoding="utf-8"))
+        # Independent oracle from the committed Git tree, not the production
+        # selector and never a hard-coded candidate directory.
+        paths = subprocess.check_output(["git", "ls-tree", "-rz", "HEAD"], cwd=ROOT)
+        manifests = set()
+        for entry in paths.decode("utf-8", "surrogateescape").split("\0"):
+            if entry:
+                meta, path = entry.split("\t", 1)
+                if meta.split()[0] in {"100644", "100755"} and PurePosixPath(path).name == "go.mod":
+                    manifests.add(path)
+        native = []
         for item in config["updates"]:
             if item["package-ecosystem"] == "gomod":
-                self.assertNotIn(scoped_module, item.get("directories", [item.get("directory")]))
+                native.extend(
+                    (directory.strip("/") + "/go.mod").lstrip("/")
+                    for directory in item.get("directories", [item.get("directory")])
+                )
+        managed = renovate.get("gomod", {}).get("includePaths", [])
+        self.assertEqual(
+            sorted([*native, *managed]), sorted(manifests),
+            "configured Go update consumers must exactly partition active Git Go manifests",
+        )
+        self.assertEqual("gomod" in renovate["enabledManagers"], bool(managed))
 
     def test_mise_toolchain_updates_have_one_nonduplicated_owner(self):
         """Mise pins are real consumers, not covered by Python-only Renovate."""

@@ -11,7 +11,7 @@ from affected_owners import verification_projects
 from ci_mise_source_witness import check_project_source, project_script
 from github_governance.codeowners import active_rooted_codeowners
 from github_governance.codeql import validate_monorepo_codeql
-from github_governance.dependency_coverage import configured_dirs, update_for
+from github_governance.dependency_coverage import configured_dirs, update_for, validate_renovate_ownership
 from github_governance.git_paths import dirs_for_lock as _dirs_for_lock
 from github_governance.git_paths import tracked as _tracked
 
@@ -80,19 +80,7 @@ def main() -> int:
     assert delegated and set(delegated) == remaining, (
         "Renovate pep621 must cover exactly the remaining uv roots"
     )
-    assert "pep621" in renovate.get("enabledManagers", []), (
-        "Renovate must own Python PEP 621 manifests"
-    )
-    assert "mise" in renovate.get("enabledManagers", []), (
-        "Renovate must own Mise toolchain version manifests"
-    )
-    # No duplicate npm/Cargo dependency owner: those are Dependabot's job.
-    assert set(renovate.get("enabledManagers", [])) == {"pep621", "mise", "gomod"}, (
-        "Renovate must not duplicate Dependabot npm/Cargo/Nix ownership"
-    )
-    assert renovate.get("gomod", {}).get("includePaths") == [
-        "platform/network/providers/surfshark/go.mod"
-    ], "Go update discovery must stay within the opted-in Network module"
+    validate_renovate_ownership(ROOT, config, renovate)
     assert renovate.get("lockFileMaintenance", {}).get("enabled") is True, (
         "Renovate must refresh uv.lock files"
     )

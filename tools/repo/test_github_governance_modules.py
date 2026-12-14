@@ -13,7 +13,11 @@ from pathlib import Path
 
 from tools.repo.github_governance.codeowners import active_rooted_codeowners
 from tools.repo.github_governance.codeql import validate_monorepo_codeql
-from tools.repo.github_governance.dependency_coverage import configured_dirs, update_for
+from tools.repo.github_governance.dependency_coverage import (
+    configured_dirs,
+    update_for,
+    validate_renovate_ownership,
+)
 from tools.repo.github_governance.git_paths import dirs_for_lock, tracked
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,6 +49,57 @@ class GitHubGovernanceModuleContracts(unittest.TestCase):
         config["updates"].append({"package-ecosystem": "npm", "directory": "/other"})
         with self.assertRaises(AssertionError):
             update_for(config, "npm")
+
+    def test_go_updater_partition_tracks_real_git_paths(self) -> None:
+        base = {"enabledManagers": ["pep621", "mise"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-qb", "main", str(repo)], check=True)
+            validate_renovate_ownership(repo, {"updates": []}, base)
+            for rel in ("go.mod", "owned/service/go.mod", "external-copy/go.mod"):
+                path = repo / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("module example.org/qualified\n", encoding="utf-8")
+            subprocess.run(
+                ["git", "-C", str(repo), "add", "--", "go.mod", "owned/service/go.mod"], check=True
+            )
+            native = {"package-ecosystem": "gomod", "directory": "/"}
+            hybrid = {
+                "enabledManagers": [*base["enabledManagers"], "gomod"],
+                "gomod": {"includePaths": ["owned/service/go.mod"]},
+            }
+            validate_renovate_ownership(repo, {"updates": [native]}, hybrid)
+            dependabot = {"package-ecosystem": "gomod", "directories": ["/", "/owned/service"]}
+            validate_renovate_ownership(repo, {"updates": [dependabot]}, base)
+
+            for name, updates, renovate in (
+                ("no updater", [], base),
+                ("duplicate across updaters", [dependabot], hybrid),
+                ("duplicate native directories", [native, native], hybrid),
+                ("duplicate renovate paths", [native], {**hybrid, "gomod": {
+                    "includePaths": ["owned/service/go.mod", "owned/service/go.mod"],
+                }}),
+                ("on disk but not tracked", [dependabot], {**hybrid, "gomod": {
+                    "includePaths": ["external-copy/go.mod"],
+                }}),
+                ("not a literal include", [native], {**hybrid, "gomod": {"includePaths": ["**/go.mod"]}}),
+                ("empty scope", [native], {**hybrid, "gomod": {"includePaths": []}}),
+                ("disabled Go manager", [native], {**hybrid, "gomod": {
+                    "includePaths": ["owned/service/go.mod"], "enabled": False,
+                }}),
+                ("duplicate npm manager", [dependabot], {"enabledManagers": ["pep621", "mise", "npm"]}),
+            ):
+                with self.subTest(name=name), self.assertRaises(AssertionError):
+                    validate_renovate_ownership(repo, {"updates": updates}, renovate)
+
+            subprocess.run(
+                ["git", "-C", str(repo), "rm", "--cached", "-f", "owned/service/go.mod"], check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            # The updater must be removed when the tracked manifest goes away.
+            with self.assertRaisesRegex(AssertionError, "untracked="):
+                validate_renovate_ownership(repo, {"updates": [native]}, hybrid)
+            validate_renovate_ownership(repo, {"updates": [native]}, base)
 
     def test_codeql_actual_behavior_and_fault_injection(self) -> None:
         source = (ROOT / ".github/workflows/codeql.yml").read_text(encoding="utf-8")
