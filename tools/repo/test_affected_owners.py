@@ -222,7 +222,7 @@ class ProjectRoleTests(unittest.TestCase):
                 "gaps": [{"path": path, "standing": "UNASSIGNED", "matches": []}],
             })
 
-        file.write_text('[tasks.verify]\nrun = "exit 97"\n')
+        file.write_text('[tasks.verify]\nrun = "exit 97"\nsources = ["../../shared/**"]\noutputs = []\n')
         rejected("--changed-file", path)
         valid = self.snapshot()
         rejected("--base", base, "--head", gap)
@@ -233,6 +233,46 @@ class ProjectRoleTests(unittest.TestCase):
         file.unlink()
         removed = self.snapshot()
         self.assertEqual(json.loads(select("--base", valid, "--head", removed).stdout)["owners"], [])
+
+        # One read-only CLI, three distinct claims. Pin project declarations
+        # independently of whether Git or a caller supplied the changed paths.
+        for options, basis in [
+            (("--all",), "ALL_OWNERS"),
+            (("--changed-file", path), "CALLER_DECLARED_PATHS"),
+            (("--base", gap), "GIT_COMMIT_RANGE"),
+        ]:
+            proc = select(*options, "--head", valid)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            result = json.loads(proc.stdout)
+            self.assertEqual(result["selectionBasis"], basis)
+            self.assertEqual(result["projectRevision"], valid)
+            self.assertEqual(result["sourceCut"] is None, basis != "GIT_COMMIT_RANGE")
+            owner = next(o for o in result["owners"] if o["name"] == "//tools/new")
+            self.assertEqual(owner["taskSource"], path)
+            self.assertEqual(owner["queueTaskSource"], path)
+            self.assertEqual(owner["selectionInputs"], ["shared/**"])
+        self.assertEqual(json.loads(select("--all").stdout)["projectRevision"], removed)
+        match = select("--changed-file", "shared/a/b.py", "--head", valid, "--format", "tasks")
+        self.assertEqual(match.stdout.splitlines(), ["//tools/new:verify"])
+        for options in [
+            ("--all", "--changed-file", path), ("--all", "--base", gap, "--head", valid),
+            ("--changed-file", path, "--base", gap), ("--all", "--head", "missing"),
+            ("--changed-file", path, "--head", "missing"), ("--all", "--head", ""),
+            ("--changed-file", ""), ("--base", gap), ("--head", valid),
+        ]:
+            failed = select(*options)
+            self.assertNotEqual(failed.returncode, 0, options)
+            self.assertFalse(failed.stdout)
+            self.assertNotIn("Traceback", failed.stderr)
+        # A nested source export cannot borrow an enclosing checkout's HEAD.
+        export = self.repo / "export/tools/repo"
+        shutil.copytree(self.policy.parent, export)
+        proc = subprocess.run(
+            [sys.executable, str(export / "affected_owners.py"), "--all", "--head", valid],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(proc.stdout)
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

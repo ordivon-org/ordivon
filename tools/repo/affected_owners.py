@@ -879,12 +879,16 @@ def changed_paths(
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Select monorepo owners affected by an exact Git range."
+        description="Inspect direct verification routes and their inputs without running project tasks.",
+        epilog="Only a Git range supplies sourceCut. selectionInputs combines both task roles "
+               "for routing and does not enumerate all execution dependencies.",
     )
-    parser.add_argument("--base")
-    parser.add_argument("--head")
-    parser.add_argument("--all", action="store_true")
-    parser.add_argument("--changed-file", action="append", default=[])
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--base", help="compare the merge base with --head")
+    mode.add_argument("--all", action="store_true", help="list every project verifier")
+    mode.add_argument("--changed-file", action="append", default=[],
+                      help="query a caller-supplied repository path (repeatable)")
+    parser.add_argument("--head", help="Git revision for project declarations (default HEAD, required with --base)")
     parser.add_argument(
         "--format",
         choices=("json", "names", "tasks", "queue-tasks"),
@@ -894,33 +898,38 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    args = _parser().parse_args()
+    parser = _parser()
+    args = parser.parse_args()
+    if args.base is not None and (not args.base or not args.head):
+        parser.error("a Git range requires both --base and --head")
+    if args.head == "" or "" in args.changed_file:
+        parser.error("expected a nonempty Git revision or repository path")
+
+    # Freeze declarations and relocation evidence together, even for a path
+    # hypothesis. A standalone archive has no Git revision to attest.
+    revision = None
+    if (SOURCE_REPO_ROOT / ".git").exists():
+        revision = _resolve_source_commit(args.head or "HEAD")
+    elif args.head is not None:
+        parser.error("--head requires a Git checkout at the project root")
     source_cut: dict[str, str] | None = None
-    if args.all:
-        selection_basis = "ALL_OWNERS"
-        try:
-            selected = verification_projects(SOURCE_REPO_ROOT)
-        except ValueError as exc:
-            raise SystemExit(str(exc)) from exc
-        paths: tuple[str, ...] = ()
-    else:
-        if args.changed_file:
-            selection_basis = "CALLER_DECLARED_PATHS"
-            paths = tuple(args.changed_file)
+    paths = tuple(args.changed_file)
+    try:
+        if args.all:
+            selection_basis = "ALL_OWNERS"
+            selected = verification_projects(SOURCE_REPO_ROOT, revision or "HEAD")
         else:
-            if not args.base or not args.head:
-                raise SystemExit("--base and --head are required unless --all or --changed-file is used")
-            selection_basis = "GIT_COMMIT_RANGE"
-            base = _resolve_source_commit(args.base)
-            head = _resolve_source_commit(args.head)
-            diff_base = _source_diff_base(base, head)
-            paths = changed_paths(diff_base, head)
-            source_cut = {"base": base, "head": head, "diffBase": diff_base}
-        try:
-            _, selected = select_changes(paths, repo=SOURCE_REPO_ROOT,
-                                         revision=source_cut["head"] if source_cut else None)
-        except ValueError as exc:
-            raise SystemExit(str(exc)) from exc
+            selection_basis = "CALLER_DECLARED_PATHS"
+            if args.base is not None:
+                assert revision is not None
+                selection_basis = "GIT_COMMIT_RANGE"
+                base = _resolve_source_commit(args.base)
+                diff_base = _source_diff_base(base, revision)
+                paths = changed_paths(diff_base, revision)
+                source_cut = {"base": base, "head": revision, "diffBase": diff_base}
+            _, selected = select_changes(paths, repo=SOURCE_REPO_ROOT, revision=revision)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
     if args.format == "names":
         for owner in selected:
@@ -936,6 +945,7 @@ def main() -> int:
             json.dumps(
                 {
                     "selectionBasis": selection_basis,
+                    "projectRevision": revision,
                     "sourceCut": source_cut,
                     "changedPaths": list(paths),
                     "owners": [
@@ -944,6 +954,9 @@ def main() -> int:
                             "root": owner.root,
                             "task": owner.task,
                             "queueTask": owner.queue_task,
+                            "taskSource": owner.task_source,
+                            "queueTaskSource": owner.queue_source,
+                            "selectionInputs": owner.sources,
                         }
                         for owner in selected
                     ],
@@ -955,4 +968,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(f"Git project selection failed (exit {exc.returncode})") from exc
