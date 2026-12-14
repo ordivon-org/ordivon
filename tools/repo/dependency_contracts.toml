@@ -194,9 +194,10 @@ contract_ref = "services/runtime/formal/RuntimeDispatchR1.trace-r1.json"
 from_owner = "//capabilities/artifact"
 to_owner = "//catalogs/authorities"
 source_glob = "capabilities/artifact/tests/test_artifact_publication_carrier_r1.py"
-allowed_fragment = "catalogs/authorities/venues/"
-kind = "TEST_ONLY_OWNER_LOCATOR"
-contract_ref = "docs/architecture/RESEARCH_PUBLICATION_CLOSURE_R1.md"
+allowed_fragment = "catalogs/authorities/venues/fse-2027-research-r1.json"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "capabilities/artifact/tests/test_artifact_publication_carrier_r1.py"
 
 # ELE imports dated studies through named read-only source projections only.
 # Authority, execution, admission and Domain acceptance stay in the originating Owners.

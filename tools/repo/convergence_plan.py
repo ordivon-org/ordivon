@@ -11,6 +11,7 @@ import tomllib
 from collections import deque
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Literal, TypedDict
 
 import affected_owners
 from pg_issuer_consumer import (
@@ -48,8 +49,8 @@ _GATEWAY_OBSERVATION_INPUTS = {
 
 
 def gateway_observation_project(
-    projects: Iterable[affected_owners.Owner], paths: Iterable[str]
-) -> affected_owners.Owner | None:
+    projects: Iterable[affected_owners.VerificationProject], paths: Iterable[str]
+) -> affected_owners.VerificationProject | None:
     if _GATEWAY_OBSERVATION_INPUTS.isdisjoint(map(affected_owners._normalize, paths)):
         return None
     return next((project for project in projects if project.root == "services/gateway/"), None)
@@ -87,8 +88,16 @@ def _authority_verifier_uses_composition(source: Path) -> bool:
         return False
 
 
+# A public contract, package or locator is read by its consumer. Changes
+# flow from provider to reader. Unclassified seams retain both directions.
+_READER_SEAMS = frozenset({
+    "PUBLIC_SOURCE_CONTRACT", "PUBLIC_PACKAGE_DEPENDENCY", "PUBLIC_OWNER_LOCATOR",
+    "E2E_OWNER_LOCATOR", "TEST_ONLY_ENVIRONMENT_BINDING", "TEST_ONLY_OWNER_LOCATOR",
+})
+
+
 def load_dependency_graph(
-    owners: tuple[affected_owners.Owner, ...] | None = None,
+    owners: tuple[affected_owners.VerificationProject, ...] | None = None,
     path: Path = DEPENDENCY_PATH,
     *, test_only_consumers: list[tuple[str, str, str, str]] | None = None,
     migration_consumers: list[tuple[str, str, str, str]] | None = None,
@@ -383,8 +392,9 @@ def load_dependency_graph(
             if test_only_consumers is not None:
                 test_only_consumers.append((left, right, fragment, selection_scope))
             continue
-        graph[left].add(right)
         graph[right].add(left)
+        if seam.get("kind") not in _READER_SEAMS:
+            graph[left].add(right)
     return graph
 
 
@@ -452,9 +462,35 @@ def _project_ci_lookup(name: str, rows: list[dict]) -> str | None:
     return lookup if marked else None
 
 
+def _independent_of_empty_tasks(
+    rows: list[dict], requested: list[str], warnings: set[str],
+) -> bool:
+    """Only independent inline runners can ignore another task's warning.
+
+    Use the same native inventory as binding. Mise deps omits run objects,
+    and validating a caller alone skips warnings on its callees.
+    """
+    names = {row.get("name") for row in rows}
+    if not warnings <= names:
+        return False
+    for task in requested:
+        keys = {task} if task.startswith("//") else {task, "//:" + task}
+        matches = [row for row in rows if row.get("name") in keys]
+        if len(matches) != 1 or keys & warnings:
+            return False
+        row = matches[0]
+        if (row.get("file") is not None
+                or any(row.get(field) != [] for field in ("depends", "depends_post", "wait_for"))
+                or not isinstance(row.get("run"), list) or not row["run"]
+                or not all(isinstance(step, str) and step.strip() and "mise" not in step
+                           for step in row["run"])):
+            return False
+    return True
+
+
 def _validate_task_bindings(
-    tasks: list[str], projects: dict[str, affected_owners.Owner],
-) -> Callable[[], None] | None:
+    tasks: list[str], projects: dict[str, affected_owners.VerificationProject],
+) -> tuple[Callable[[], None] | None, list[dict]]:
     repo = ROOT_TASKS_PATH.parent
     recheck = None
     if projects:
@@ -503,7 +539,7 @@ def _validate_task_bindings(
         info = _mise_tasks(repo, "info", lookup)
         if not isinstance(info, dict) or any(k not in info or info[k] != row.get(k) for k in fields):
             raise ValueError(f"native project task info mismatch: {lookup}")
-    return recheck
+    return recheck, rows
 
 
 def _finance_z3_changed(repo: Path, paths: tuple[str, ...], base: str | None, head: str | None) -> bool:
@@ -555,7 +591,7 @@ def validate_queue_task_selection(
 
 def _validate_queue_impact(
     selected_owners: list[str], requested_tasks: list[str],
-    projects: tuple[affected_owners.Owner, ...], impact: dict | None,
+    projects: tuple[affected_owners.VerificationProject, ...], impact: dict | None,
 ) -> None:
     canonical = {owner.name: owner.queue_task for owner in projects}
     changed_paths = impact["changedPaths"] if impact is not None else ()
@@ -590,7 +626,7 @@ def _validate_queue_impact(
         return
     repo = ROOT_TASKS_PATH.parent
     selected = {p.queue_task: p for p in projects if p.name in selected_owners}
-    recheck = _validate_task_bindings(requested_tasks, selected)
+    recheck, rows = _validate_task_bindings(requested_tasks, selected)
     direct = [repo / p.root for name, p in selected.items() if name.startswith("//")]
 
     # Native validation in the root alone never enters monorepo children.
@@ -598,18 +634,14 @@ def _validate_queue_impact(
         diagnostic = _mise_tasks(directory, "validate")
         if not isinstance(diagnostic, dict) or not isinstance(diagnostic.get("issues"), list):
             raise ValueError("selected queue tasks require structured native mise validation")
-        # A selected task may execute tasks named only in depends,
-        # depends_post, or object-valued run steps. Native mise validation
-        # reports an empty-script warning against the callee, not the queue
-        # task. Mise task deps omits run steps and is not a complete graph.
-        # Require the shared root task manifest to be free of native
-        # empty-script warnings whenever a CI queue is selected. Unrelated
-        # root tasks also block admission; no false closed reachability proof.
+        empty: set[str] = set()
         for issue in diagnostic["issues"]:
             if not isinstance(issue, dict) or not isinstance(issue.get("task"), str) or not isinstance(issue.get("category"), str):
                 raise ValueError("selected queue tasks have malformed native mise diagnostics")
             if issue["category"] == "empty-script":
-                raise ValueError(f"{directory}: native mise empty-script warning")
+                empty.add(issue["task"])
+        if empty and not _independent_of_empty_tasks(rows, requested_tasks, empty):
+            raise ValueError(f"{directory}: native mise empty-script warning")
 
     validate(repo)
     if len(direct) <= 1:
@@ -625,12 +657,44 @@ def _validate_queue_impact(
         recheck()
 
 
+SelectionReason = Literal["cross_cutting", "direct", "migration", "test", "formal", "dependency"]
+ProjectScope = Literal["core_service", "pilot", "study", "reference_catalog", "platform", "domain", "supporting", "unclassified"]
+
+
+def _project_scope(root: str) -> ProjectScope:
+    """Describe current source layout only. Never consumed by task selection."""
+    if root in {"services/runtime/", "services/host/", "services/gateway/", "services/harness/"}:
+        return "core_service"
+    if root in {"apps/web/", "apps/chaoxing-autosign/"}:
+        return "pilot"
+    if root.startswith("studies/"):
+        return "study"
+    if root.startswith("catalogs/"):
+        return "reference_catalog"
+    if root.startswith("platform/"):
+        return "platform"
+    if root.startswith("domains/"):
+        return "domain"
+    if root.startswith(("packages/", "extensions/", "capabilities/")):
+        return "supporting"
+    return "unclassified"
+
+
+class VerificationSelection(TypedDict):
+    project: str
+    root: str
+    scope: ProjectScope
+    reason: SelectionReason
+    verifyTask: str
+    queueTask: str
+
+
 def build_plan(
     *,
     base: str | None = None,
     head: str | None = None,
     changed_files: Iterable[str] = (),
-    owners: tuple[affected_owners.Owner, ...] | None = None,
+    owners: tuple[affected_owners.VerificationProject, ...] | None = None,
     dependency_path: Path = DEPENDENCY_PATH,
     source: tuple[Path, str] | None = None,
 ) -> dict[str, object]:
@@ -758,6 +822,26 @@ def build_plan(
         *(by_name[name].queue_task for name in verification_names),
         *formal_tasks,
     )
+    selections: list[VerificationSelection] = []
+    for name in verification_names:
+        project = by_name[name]
+        reason: SelectionReason
+        if cross_cutting:
+            reason = "cross_cutting"
+        elif name in direct_names:
+            reason = "direct"
+        elif name in migration_owners:
+            reason = "migration"
+        elif name in supplemental:
+            reason = "test"
+        elif project == gateway:
+            reason = "formal"
+        else:
+            reason = "dependency"
+        selections.append(VerificationSelection(
+            project=name, root=project.root, scope=_project_scope(project.root),
+            reason=reason, verifyTask=project.task, queueTask=project.queue_task,
+        ))
     declared_edges = sorted(
         {
             tuple(sorted((left, right)))
@@ -778,23 +862,29 @@ def build_plan(
         "changedPaths": list(paths),
         "directOwners": list(direct_names),
         "verificationOwners": list(verification_names),
+        "verificationProjects": selections,
+        "selectionEffect": "VERIFICATION_ONLY",
         "taskLocalTestConsumers": list(supplemental),
         "gatewayOwnerObservationFormal": gateway is not None,
         "verifyTasks": list(verify_tasks),
         "queueVerifyTasks": list(queue_verify_tasks),
         "scopeIds": list(scope_ids),
         "crossCutting": cross_cutting,
-        "dependencyStanding": "CONSERVATIVE_UNDIRECTED_CLOSURE_OF_DECLARED_OWNER_SEAMS",
+        "dependencyStanding": "PROVIDER_TO_CONSUMER_WITH_CONSERVATIVE_RECIPROCAL_FALLBACK",
         "independenceClaim": "NOT_ESTABLISHED_BY_THIS_PROJECTION",
         "ownerManifestDigest": _digest(affected_owners.MANIFEST_PATH),
         "dependencyContractDigest": _digest(dependency_path),
         "declaredInteractionEdges": [list(edge) for edge in declared_edges],
+        "directedVerificationEdges": [
+            [provider, consumer] for provider in sorted(graph)
+            for consumer in sorted(graph[provider]) if provider not in graph[consumer]
+        ],
     }
 
 
 def _native_readbacks(
     repo: Path, indexed: dict, selected: list[str],
-    projects: tuple[affected_owners.Owner, ...],
+    projects: tuple[affected_owners.VerificationProject, ...],
 ) -> dict[str, list[dict]]:
     """Selected Owner declarations only. No Mise execution or receipt qualification."""
     from functools import partial
@@ -802,7 +892,7 @@ def _native_readbacks(
     from selector_source_contract import _native
 
     routes: dict[str, list[dict]] = {name: [] for name in selected}
-    ids: dict[tuple[affected_owners.Owner, str], bytes] = {}
+    ids: dict[tuple[affected_owners.VerificationProject, str], bytes] = {}
     for owner in projects:
         if owner.name not in routes:
             continue
@@ -909,7 +999,8 @@ def explain_source_impacts(
     for name in (
         "queueClass", "directOwners", "verificationOwners", "verifyTasks",
         "queueVerifyTasks", "scopeIds", "crossCutting",
-        "taskLocalTestConsumers", "dependencyStanding",
+        "taskLocalTestConsumers", "dependencyStanding", "verificationProjects",
+        "declaredInteractionEdges", "directedVerificationEdges", "selectionEffect",
         "ownerManifestDigest", "dependencyContractDigest",
     ):
         if plan.get(name) != canonical[name]:
@@ -980,6 +1071,8 @@ def explain_source_impacts(
         "queueClass": plan["queueClass"],
         "directOwners": plan["directOwners"],
         "verificationOwners": verify_owners,
+        "verificationProjects": canonical["verificationProjects"],
+        "selectionEffect": canonical["selectionEffect"],
         "queueVerifyTasks": queue_tasks,
         "nativeReadbacks": readbacks,
         "gatewayOwnerObservationFormal": canonical["gatewayOwnerObservationFormal"],
