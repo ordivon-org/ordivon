@@ -180,14 +180,12 @@ impl Fixture {
     }
     fn install_workspace_activity(&mut self) {
         self.db
+            .batch_execute("SET ordivon.activity_writer_role TO 'runtime_app'")
+            .unwrap();
+        self.db
             .batch_execute(include_str!(
                 "../../ordivon-runtime-core/sql/pg_workspace_activity_generation_r1.sql"
             ))
-            .unwrap();
-        self.db
-            .batch_execute(
-                "GRANT SELECT, INSERT, UPDATE ON fresh.workspace_job_activity TO runtime_app",
-            )
             .unwrap();
     }
     fn endpoint(&mut self) -> String {
@@ -3769,16 +3767,7 @@ fn pg_workspace_action_intent_requires_durable_activity() {
 #[ignore = "launches an isolated native PostgreSQL cluster and real Git worktree"]
 fn pg_workspace_close_generation_binding_survives_exact_replay() {
     let mut fixture = Fixture::new();
-    fixture
-        .db
-        .batch_execute(include_str!(
-            "../../ordivon-runtime-core/sql/pg_workspace_activity_generation_r1.sql"
-        ))
-        .unwrap();
-    fixture
-        .db
-        .batch_execute("GRANT SELECT ON fresh.workspace_job_activity TO runtime_app")
-        .unwrap();
+    fixture.install_workspace_activity();
     let repo = fixture.repo();
     let endpoint = fixture.endpoint();
     let id = "ws-close-fence";
