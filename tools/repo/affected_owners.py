@@ -633,7 +633,7 @@ def select_changes(
         relocated = _deployed_relocation_origins(projects, repo)
     _require_execution_paths(paths, projects, relocated)
     source.check_coverage(paths)
-    return projects, _owners_for_paths(paths, projects, relocated)
+    return projects, _owners_for_paths(paths, projects, relocated, declarations=source.projects)
 
 
 def _relocated_path(path: str, source: str) -> bool:
@@ -731,17 +731,21 @@ _HISTORICAL_INPUTS = {
 def owners_for_paths(
     paths: Iterable[str], *, owners: tuple[Owner, ...] | None = None
 ) -> tuple[Owner, ...]:
+    # An alternate label set cannot transfer a physical project's inputs.
+    declarations = verification_projects()
     if owners is None:
-        owners = verification_projects()
-    return _owners_for_paths(paths, owners, _deployed_relocation_origins(owners))
+        owners = declarations
+    return _owners_for_paths(paths, owners, _deployed_relocation_origins(owners), declarations=declarations)
 
 
 def _owners_for_paths(
     paths: Iterable[str], owners: tuple[Owner, ...], relocated: _Relocations,
+    *, declarations: tuple[Owner, ...] | None = None,
 ) -> tuple[Owner, ...]:
     normalized = tuple(_normalize(path) for path in paths if path)
     if any(path in CROSS_CUTTING_PATHS for path in normalized):
         return owners
+    rules = {p.root: p.sources for p in (owners if declarations is None else declarations)}
     selected: list[Owner] = []
     for owner in owners:
         if (
@@ -752,7 +756,7 @@ def _owners_for_paths(
                 for path in normalized
                 if previous_owner.name == owner.name
             )
-            or any(any(map(_source_matcher(rule), normalized)) for rule in owner.sources)
+            or any(any(map(_source_matcher(rule), normalized)) for rule in rules.get(owner.root, ()))
         ):
             selected.append(owner)
     return tuple(selected)
