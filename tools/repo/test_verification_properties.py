@@ -29,19 +29,31 @@ TASKS_BY_OWNER = {
 }
 # A path-qualified dependency supplies its own expected project identity.
 # Derive the oracle from both ends of the edge, independently of discovery.
+ROOT_TASKS = tomllib.loads((HERE.parents[1] / "mise.toml").read_text())["tasks"]
 for project in sorted({seam[end] for seam in SEAMS for end in ("from_owner", "to_owner")
                        if seam[end].startswith("//")}):
     ROOTS[project] = project[2:] + "/"
-    TASKS_BY_OWNER[project] = project + ":verify"
+    # A bare local task name cannot opt a project into a special queue.
+    delegated = [project + suffix for suffix in (":queue", ":ci")
+                 for row in ROOT_TASKS.values() if row == {"depends": [project + suffix]}]
+    assert len(delegated) <= 1, project
+    TASKS_BY_OWNER[project] = delegated[0] if delegated else project + ":verify"
 TASKS = tuple(TASKS_BY_OWNER.values())
 EXACT_SEAMS = tuple(
     seam for seam in SOURCE_CONTRACTS if seam.get("selection_scope") == "PATH"
 )
+
+
+def provider_fragment(seam):
+    # Local package sources can name a directory without a trailing slash.
+    literal = seam["allowed_fragment"]
+    root = ROOTS[seam["to_owner"]]
+    return root if literal == root.rstrip("/") else literal
+
+
 PATH_CASES = tuple(sorted({
-    seam["allowed_fragment"] + (
-        "verification-probe.py" if seam["allowed_fragment"].endswith("/") else ""
-    )
-    for seam in EXACT_SEAMS
+    fragment + ("verification-probe.py" if fragment.endswith("/") else "")
+    for fragment in map(provider_fragment, EXACT_SEAMS)
 } | {root + "verification-probe.py" for root in ROOTS.values()}
   | {seam["contract_ref"] for seam in SEAMS
      if seam["kind"] == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"}))
@@ -71,7 +83,7 @@ def expected_source_consumers(paths):
     """Independent finite set oracle for the declared source-contract scope."""
     expected = set()
     for seam in SOURCE_CONTRACTS:
-        fragment = seam["allowed_fragment"]
+        fragment = provider_fragment(seam)
         provider_root = ROOTS[seam["to_owner"]]
         if seam.get("selection_scope", "OWNER") == "OWNER":
             relevant = any(path.startswith(provider_root) for path in paths)

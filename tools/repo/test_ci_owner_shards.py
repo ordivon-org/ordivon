@@ -55,18 +55,24 @@ class ShardQueueTests(unittest.TestCase):
 
     def test_qualified_mise_task_spans_preserve_the_project_path(self) -> None:
         from ci_owner_task_observation import observe_task_groups
-        run, job, plan, log = task_group_fixture()
-        names = ["//packages/probe:verify", "//services/probe:verify"]
-        for old, new in zip(plan["tasks"], names, strict=True):
-            log = log.replace(old.encode(), new.encode())
-        plan["tasks"] = names
-        result = observe_task_groups(run, job, plan, log)
-        self.assertEqual(result["taskMilliseconds"], dict(zip(names, [1250, 2750])))
+        def observe(names):
+            run, job, plan, log = task_group_fixture()
+            for old, new in zip(plan["tasks"], names, strict=True):
+                log = log.replace(old.encode(), new.encode())
+            return observe_task_groups(run, job, dict(plan, tasks=names), log)
+
+        for names in (
+            ["//packages/probe:verify", "//services/probe:verify"],
+            ["//studies/experimental-episodes/episode-store:verify", "//catalogs/authorities:verify"],
+            ["//services/harness:queue", "//platform/network:ci"],
+        ):
+            with self.subTest(names=names):
+                self.assertEqual(observe(names)["taskMilliseconds"], dict(zip(names, [1250, 2750])))
         for bad in ("//packages/probe:other", "//packages/*:verify", "//../probe:verify",
+                    "//packages/probe:queue:verify", "//packages/../probe:ci", "//services/*:queue",
                     "//packages//probe:verify", "//packages/probe:verify extra"):
             with self.subTest(task=bad), self.assertRaises(ValueError):
-                observe_task_groups(run, job, dict(plan, tasks=[bad, names[1]]),
-                                    log.replace(names[0].encode(), bad.encode()))
+                observe([bad, "//services/probe:verify"])
 
     def test_qualified_mise_task_requires_its_native_manifest(self) -> None:
         task = "//packages/probe:verify"
@@ -255,6 +261,15 @@ class ShardQueueTests(unittest.TestCase):
             (["security:verify"], None),
             (["gateway:verify", "security:verify"], None),
             (["//packages/data:verify"], ["packages/data", "tools/formal"]),
+            (["//services/harness:queue", "//services/host:queue"],
+             ["services/harness", "tools/formal", "services/host"]),
+            (["//platform/workstation:ci", "//platform/network:ci", "//capabilities/artifact:queue"],
+             ["platform/workstation", "platform/network", "capabilities/artifact"]),
+            (["//catalogs/authorities:verify", "//studies/experimental-episodes/episode-store:verify"],
+             ["catalogs/authorities", "studies/experimental-episodes/episode-store"]),
+            (["//services/harness:verify"], None),
+            (["//platform/workstation:verify"], None),
+            (["harness:queue", "//services/harness:queue"], None),
             ([], []),
         ):
             with self.subTest(selected=selected), tempfile.TemporaryDirectory() as td:
@@ -581,14 +596,17 @@ class ShardQueueTests(unittest.TestCase):
                     if target in current and alias not in current}
         self.assertTrue({"game:verify", "media:verify", "web:verify", "security:verify",
                          "runtime:verify", "finance:verify", "data:verify",
-                         "composition:verify", "skills:verify"} <= migrated.keys())
+                         "composition:verify", "skills:verify", "authority-catalog:verify",
+                         "experimental-episodes:verify", "host:queue", "harness:queue",
+                         "artifact:queue", "network:ci", "workstation:ci"} <= migrated.keys())
         for alias, target in migrated.items():
             with self.subTest(alias=alias):
-                if alias not in ci_owner_shards.HISTORICAL_SECONDS:
-                    self.assertEqual(ci_owner_shards.placement_seconds([target]),
-                                     {target: ci_owner_shards.DEFAULT_SECONDS})
+                seconds = ci_owner_shards.HISTORICAL_SECONDS.get(alias, ci_owner_shards.DEFAULT_SECONDS)
+                self.assertEqual(ci_owner_shards.placement_seconds([target]), {target: seconds})
                 with self.assertRaises(ValueError):
                     ci_owner_shards.shard_queue([alias])
+                with self.assertRaises(ValueError):
+                    ci_owner_shards.shard_queue([target, alias])
                 self.assertEqual(ci_owner_shards.shard_queue([target])["include"][0]["tasks"], [target])
                 with self.assertRaises(ValueError):
                     cost_frontier([alias, target], {alias: 1, target: 1}, 0)
@@ -616,8 +634,9 @@ class ShardQueueTests(unittest.TestCase):
         self.assertEqual(ci_owner_shards.HISTORICAL_SECONDS[legacy], 238)
         self.assertNotIn(native, ci_owner_shards.HISTORICAL_SECONDS)
         selected = ["//services/runtime:verify", native, "//domains/finance:verify",
-                    "//packages/composition:verify", "workstation:ci"]
-        expected = dict(zip(selected, [285, 238, 89, 29, 12], strict=True))
+                    "//packages/composition:verify", "//platform/workstation:ci",
+                    "//services/harness:queue", "//services/host:queue", "//platform/network:ci"]
+        expected = dict(zip(selected, [285, 238, 89, 29, 12, 79, 54, 21], strict=True))
         self.assertEqual(ci_owner_shards.placement_seconds(selected), expected)
         for cap in range(1, ci_owner_shards.MAX_SHARDS + 1):
             self.assertEqual(ci_owner_shards.shard_queue(selected, cap),

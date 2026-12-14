@@ -61,6 +61,21 @@ def _digest(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _authority_verifier_uses_composition(source: Path) -> bool:
+    """Verify the source-only uv dependency without scanning Python providers."""
+    try:
+        manifest = tomllib.loads(source.read_text(encoding="utf-8"))
+        dependencies = manifest["project"]["dependencies"]
+        uv = manifest["tool"]["uv"]
+        return (
+            isinstance(dependencies, list) and "ordivon-composition" in dependencies
+            and uv["package"] is False
+            and uv["sources"]["ordivon-composition"] == {"path": "../../packages/composition"}
+        )
+    except (KeyError, TypeError, tomllib.TOMLDecodeError):
+        return False
+
+
 def load_dependency_graph(
     owners: tuple[affected_owners.Owner, ...] | None = None,
     path: Path = DEPENDENCY_PATH,
@@ -261,7 +276,22 @@ def load_dependency_graph(
                 target = repo / path
                 return target.exists() and not target.is_symlink()
 
-            if not (
+            # This checker installs one local package. Its TOML
+            # source denotes the whole physical root, never a sibling prefix.
+            if source == "catalogs/authorities/pyproject.toml":
+                if not (
+                    consumer_root == "catalogs/authorities/"
+                    and provider_root == "packages/composition/"
+                    and fragment == provider_root.rstrip("/")
+                    and contract == "catalogs/authorities/scripts/check_authority_catalog_r1.py"
+                    and seam.get("selection_scope") == "PATH"
+                    and exact_regular_file(source) and exact_regular_file(contract)
+                    and scoped_provider_fragment(fragment)
+                    and _authority_verifier_uses_composition(repo / source)
+                ):
+                    raise ValueError("unapproved test-only source contract")
+                fragment = provider_root
+            elif not (
                 exact_regular_file(source)
                 and source.startswith(consumer_root)
                 and "tests" in source[len(consumer_root):].split("/")
@@ -411,7 +441,7 @@ def validate_queue_task_selection(
     _validate_task_bindings(requested_tasks, direct)
 
     # Native validation in the root alone never enters monorepo children.
-    for directory in [repo, *direct.values()]:
+    def validate(directory: Path) -> None:
         diagnostic = _mise_tasks(directory, "validate")
         if not isinstance(diagnostic, dict) or not isinstance(diagnostic.get("issues"), list):
             raise ValueError("selected queue tasks require structured native mise validation")
@@ -427,6 +457,18 @@ def validate_queue_task_selection(
                 raise ValueError("selected queue tasks have malformed native mise diagnostics")
             if issue["category"] == "empty-script":
                 raise ValueError(f"{directory}: native mise empty-script warning")
+
+    validate(repo)
+    if len(direct) <= 1:
+        for directory in direct.values():
+            validate(directory)
+        return
+    # Keep errors in selection order while independent Mise processes run.
+    # Each process can start its own workers, so bound the outer fan-out.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for _ in pool.map(validate, direct.values()):
+            pass
 
 
 def build_plan(

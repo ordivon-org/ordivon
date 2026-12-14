@@ -236,6 +236,14 @@ class MonorepoCodeQLTests(unittest.TestCase):
 
 
 class GovernanceAcceptanceTests(unittest.TestCase):
+    def assert_native_project(self, path: str, verify: str, queue: str) -> None:
+        from tools.repo.affected_owners import verification_projects
+
+        project, = (p for p in verification_projects(ROOT) if p.root == path + "/")
+        self.assertEqual(project.name, "//" + path)
+        self.assertEqual(project.task, f"//{path}:{verify}")
+        self.assertEqual(project.queue_task, f"//{path}:{queue}")
+
     def run_contract(
         self,
         *,
@@ -556,7 +564,7 @@ exit 0
                 ["2,45,token,domains/finance", "2,45,token,tools/formal"],
             )
             record.write_text("")
-            env["OWNER_TASKS_JSON"] = json.dumps(["network:ci"])
+            env["OWNER_TASKS_JSON"] = json.dumps(["//platform/network:ci"])
             only_network = subprocess.run(
                 ["/usr/bin/bash", "-c", script], cwd=ROOT, env=env,
                 capture_output=True, text=True, timeout=18,
@@ -904,11 +912,11 @@ exit 0
                 )
 
             ok = actual_queue(
-                ["//services/runtime:verify", "host:queue"], formal="true",
+                ["//services/runtime:verify", "//services/host:queue"], formal="true",
             )
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertEqual(
-                log.read_text().splitlines(), ["run //services/runtime:verify", "run host:queue"]
+                log.read_text().splitlines(), ["run //services/runtime:verify", "run //services/host:queue"]
             )
             dedicated = subprocess.run(
                 ["/usr/bin/bash", "-c", formal_step["run"]],
@@ -929,7 +937,7 @@ exit 0
             self.assertIs(published["proofReuseAdmissible"], False)
             self.assertEqual(
                 log.read_text().splitlines(),
-                ["run //services/runtime:verify", "run host:queue",
+                ["run //services/runtime:verify", "run //services/host:queue",
                  "install", "-C tools/formal exec -- kani --version", "run formal:verify"],
             )
 
@@ -1185,14 +1193,14 @@ exit 0
             self.assertNotEqual(mismatch.returncode, 0)
             self.assertNotIn("run formal:verify", log.read_text())
             failure = actual_queue(
-                ["//services/runtime:verify", "host:queue"],
+                ["//services/runtime:verify", "//services/host:queue"],
                 formal="true", failed_owner=True,
             )
             self.assertEqual(failure.returncode, 37)
             self.assertEqual(log.read_text().splitlines(), ["run //services/runtime:verify"])
-            no_formal = actual_queue(["host:queue"], formal="false")
+            no_formal = actual_queue(["//services/host:queue"], formal="false")
             self.assertEqual(no_formal.returncode, 0)
-            self.assertEqual(log.read_text().splitlines(), ["run host:queue"])
+            self.assertEqual(log.read_text().splitlines(), ["run //services/host:queue"])
 
     def test_real_queue_rejects_modified_root_task_script_before_exec(self) -> None:
         """Native GH bash consumers must not run task code outside Git HEAD."""
@@ -1600,7 +1608,9 @@ exit 0
                     result = invoke(script, OWNER_TASKS_JSON=json.dumps(lane["tasks"]))
                     self.assertEqual(result.returncode, 0, result.stderr)
             for rejected in ([native[0], native[0]], [f"//packages/{name}-missing:verify"],
-                             ["//services/host:verify"], ["game:verify"], ["runtime:verify"],
+                             ["//services/host:verify"], ["//capabilities/artifact:verify"],
+                             ["//platform/workstation:verify"], ["host:queue"], ["network:ci"],
+                             ["game:verify"], ["runtime:verify"],
                              ["finance:verify"], ["finance:verify", "//domains/finance:verify"]):
                 for script in (install, verify):
                     result = invoke(script, OWNER_TASKS_JSON=json.dumps(rejected))
@@ -1627,7 +1637,7 @@ exit 0
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
             lanes = json.loads(outputs["shards"])["include"]
             self.assertCountEqual([task for lane in lanes for task in lane["tasks"]],
-                                  ["//domains/game:verify", "workstation:ci"])
+                                  ["//domains/game:verify", "//platform/workstation:ci"])
 
     def test_actual_github_selector_qualifies_all_known_local_source_inputs(self) -> None:
         """Real GitHub selection script rejects any dirty direct producer or policy."""
@@ -1807,11 +1817,7 @@ exit 0
             (ROOT / "services/host/.github/workflows/ci.yml").exists(),
             "obsolete owner-local YAML is not discovered as a root Actions workflow"
         )
-        owners = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        host = [o for o in owners["owners"] if o["name"] == "host"]
-        self.assertEqual(len(host), 1)
-        self.assertEqual(host[0]["root"], "services/host/")
-        self.assertEqual(host[0]["queue_verify_task"], "host:queue")
+        self.assert_native_project("services/host", "verify", "queue")
         root = tomllib.loads((ROOT / "mise.toml").read_text())
         self.assertEqual(root["tasks"]["host:queue"]["depends"], ["//services/host:queue"])
         host_mise = tomllib.loads((ROOT / "services/host/mise.toml").read_text())
@@ -1839,7 +1845,19 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "host:queue")
+        self.assertEqual(result.stdout.strip(), "//services/host:queue")
+
+    def test_harness_native_queue_consumes_the_postgres_service(self) -> None:
+        import tomllib
+
+        self.assert_native_project("services/harness", "verify", "queue")
+        harness = ROOT / "services/harness"
+        native = tomllib.loads((harness / "mise.toml").read_text())
+        queue = native["tasks"]["queue"]["run"]
+        self.assertIn("HARNESS_PG_TEST_DSN", queue)
+        self.assertIn("bash crates/harness-pg/tests/run_isolated_pg18.sh --pg-consumers",
+                      [line.strip() for line in queue.splitlines()])
+        self.assertTrue((harness / "crates/harness-pg/tests/run_isolated_pg18.sh").is_file())
 
     def test_retired_next_delegates_to_native_catalog_queue(self) -> None:
         """Current Owner routing has no standalone Meta/Next source or task."""
@@ -1851,9 +1869,8 @@ exit 0
         manifest = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
         owners = {o["name"]: o for o in manifest["owners"]}
         self.assertNotIn("next", owners)
-        self.assertEqual(
-            owners["authority-catalog"]["root"], "catalogs/authorities/"
-        )
+        self.assert_native_project("catalogs/authorities", "verify", "verify")
+        self.assert_native_project("studies/experimental-episodes/episode-store", "verify", "verify")
         self.assertEqual(
             owners["capability-catalog"]["root"], "catalogs/capabilities/"
         )
@@ -1894,7 +1911,7 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(selected.returncode, 0, selected.stderr)
-        self.assertEqual(selected.stdout.strip(), "authority-catalog:verify")
+        self.assertEqual(selected.stdout.strip(), "//catalogs/authorities:verify")
 
     def assert_media_processing_qualification(self, script: str) -> None:
         # The current owner task uses simple standalone command lines. Compare
@@ -1989,7 +2006,8 @@ exit 0
             cwd=ROOT, text=True, timeout=20,
         )
         self.assertEqual(queue.splitlines(), [
-            "//capabilities/media:verify", "artifact:queue", "authority-catalog:verify", "workstation:ci",
+            "//capabilities/artifact:queue", "//capabilities/media:verify",
+            "//catalogs/authorities:verify", "//platform/workstation:ci",
         ])
 
     def test_network_shellcheck_uses_mature_root_queue_not_nested_action(self) -> None:
@@ -1999,11 +2017,7 @@ exit 0
 
         nested = ROOT / "platform/network/.github/workflows/shellcheck.yml"
         self.assertFalse(nested.exists(), "redundant undiscovered ShellCheck YAML")
-        manifest = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        network = [o for o in manifest["owners"] if o["name"] == "network"]
-        self.assertEqual(len(network), 1)
-        self.assertEqual(network[0]["root"], "platform/network/")
-        self.assertEqual(network[0]["verify_task"], "network:ci")
+        self.assert_native_project("platform/network", "ci", "ci")
         root_mise = tomllib.loads((ROOT / "mise.toml").read_text())
         self.assertEqual(root_mise["tasks"]["network:ci"]["depends"], ["//platform/network:ci"])
         native = tomllib.loads((ROOT / "platform/network/mise.toml").read_text())
@@ -2025,7 +2039,7 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "network:ci")
+        self.assertEqual(result.stdout.strip(), "//platform/network:ci")
     def test_distribution_queue_replaces_non_discovered_nested_ci(self) -> None:
         """GitHub root workflow invokes the Distribution's native current verification."""
         import tomllib
@@ -2956,12 +2970,7 @@ exit 0
         self.assertIn("  merge_group:", workflow)
         self.assertIn("root-verification:", workflow)
         self.assertLess(workflow.index("Select affected owners"), workflow.index("Verify affected owners"))
-        owners = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text(encoding="utf-8"))
-        artifact = [o for o in owners["owners"] if o["name"] == "artifact"]
-        self.assertEqual(len(artifact), 1)
-        self.assertEqual(artifact[0]["root"], "capabilities/artifact/")
-        self.assertEqual(artifact[0]["verify_task"], "artifact:verify")
-        self.assertEqual(artifact[0]["queue_verify_task"], "artifact:queue")
+        self.assert_native_project("capabilities/artifact", "verify", "queue")
         root = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))
         for task_name, native in (("artifact:queue", "queue"), ("artifact:verify", "verify")):
             self.assertEqual(root["tasks"][task_name]["depends"], [f"//capabilities/artifact:{native}"])
@@ -2980,7 +2989,7 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=25, check=False,
         )
         self.assertEqual(source_selection.returncode, 0, source_selection.stderr)
-        self.assertEqual(source_selection.stdout.strip(), "artifact:queue")
+        self.assertEqual(source_selection.stdout.strip(), "//capabilities/artifact:queue")
         self.assertIn("--deselect=", artifact_mise["tasks"]["queue"]["run"])
         self.assertNotIn("--deselect=", artifact_mise["tasks"]["verify"]["run"])
 
@@ -3001,11 +3010,7 @@ exit 0
         self.assertIn("  merge_group:", root_workflow)
         self.assertLess(root_workflow.index("Select affected owners"),
                         root_workflow.index("Verify affected owners"))
-        owners = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text(encoding="utf-8"))
-        records = [o for o in owners["owners"] if o["name"] == "workstation"]
-        self.assertEqual(len(records), 1)
-        self.assertEqual(records[0]["root"], "platform/workstation/")
-        self.assertEqual(records[0]["verify_task"], "workstation:ci")
+        self.assert_native_project("platform/workstation", "ci", "ci")
         root_mise = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))
         for outer, inner in (("workstation:ci", "ci"), ("workstation:verify", "verify")):
             self.assertEqual(root_mise["tasks"][outer]["depends"], [f"//platform/workstation:{inner}"])
@@ -3034,7 +3039,7 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=25, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "workstation:ci")
+        self.assertEqual(result.stdout.strip(), "//platform/workstation:ci")
 
 
     def test_security_and_decision_index_reuse_current_repo_governance(self) -> None:
@@ -3154,7 +3159,7 @@ class ParallelRootVerificationTests(unittest.TestCase):
         # branches which consume the dynamically assigned service port.
         condition, image_value = image.split(" && ", 1)
         self.assertEqual(condition, "$" + "{{ (contains(matrix.tasks, '//domains/finance:verify') || "
-                         "contains(matrix.tasks, 'harness:queue'))")
+                         "contains(matrix.tasks, '//services/harness:queue'))")
         # Verify the selection contract rather than freeze a historical PG version.
         self.assertRegex(image_value, r"^'postgres:[0-9][^'\s]*' \|\| '' \}\}$")
         self.assertEqual(runner["env"]["PAPER_PG_PORT"],
@@ -3189,10 +3194,15 @@ class ParallelRootVerificationTests(unittest.TestCase):
                     shutil.copy2(ROOT / "tools/repo" / name, registry / name)
             (repo / "mise.toml").write_text(
                 'monorepo_root = true\n[monorepo]\nconfig_roots = ["domains/*", "services/*"]\n'
+                '[tasks."harness:verify"]\ndepends = ["//services/harness:verify"]\n'
+                '[tasks."harness:queue"]\ndepends = ["//services/harness:queue"]\n'
             )
-            for path in ("domains/finance", "services/runtime"):
+            for path in ("domains/finance", "services/runtime", "services/harness"):
                 (repo / path).mkdir(parents=True)
-                (repo / path / "mise.toml").write_text('[tasks.verify]\nrun = "true"\n')
+                manifest = '[tasks.verify]\nrun = "true"\n'
+                if path == "services/harness":
+                    manifest += '[tasks.queue]\nrun = "true"\n'
+                (repo / path / "mise.toml").write_text(manifest)
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
             subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test",
@@ -3214,7 +3224,7 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 'elif [[ "$*" == "--cd domains/finance run verify:nonlive:nautilus" ]]; then\n'
                 '  [[ "$ORDIVON_CAPITAL_PAPER_PG_TEST_DSN" == *" port=45432 "* ]]\n'
                 '  [[ "$ORDIVON_FINANCE_REQUIRE_PHYSICAL_PG" == 1 ]]\n'
-                'elif [[ "$*" == "run harness:queue" ]]; then\n'
+                'elif [[ "$*" == "run //services/harness:queue" ]]; then\n'
                 '  [[ "$HARNESS_PG_TEST_DSN" == *" port=45432 "* ]]\n'
                 'fi\n'
                 'printf "%s\n" "$*" >> "$TRACE"\n'
@@ -3234,7 +3244,7 @@ class ParallelRootVerificationTests(unittest.TestCase):
                     capture_output=True, text=True, timeout=15)
                 return result, trace.read_text().splitlines()
 
-            for task in ("//domains/finance:verify", "harness:queue"):
+            for task in ("//domains/finance:verify", "//services/harness:queue"):
                 for invalid in ("", "0", "65536", "bad"):
                     with self.subTest(task=task, port=invalid):
                         result, calls = run(task, invalid)
@@ -3250,8 +3260,8 @@ class ParallelRootVerificationTests(unittest.TestCase):
                     result, calls = run(task, "45432", fail=failed)
                     self.assertEqual(result.returncode, 37, result.stderr)
                     self.assertEqual(calls, expected[:i + 1])
-            for retired in ("finance:verify", "runtime:verify"):
-                result, calls = run(retired, "45432")
+            for rejected in ("finance:verify", "runtime:verify", "harness:queue", "//services/harness:verify"):
+                result, calls = run(rejected, "45432")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(calls, [])
             result, calls = run("//services/runtime:verify", "")

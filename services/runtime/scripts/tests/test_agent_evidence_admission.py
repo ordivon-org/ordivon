@@ -365,17 +365,17 @@ class NativeProjectAdmissionTests(unittest.TestCase):
             return git("rev-parse", "HEAD")
 
         git("init", "-q")
-        # Seed the native endpoints required by the real selector's dependency graph.
-        roots = ["packages/*"]
-        for project in module.affected_owners.verification_projects():
-            if project.task.startswith("//"):
-                roots.append(project.root.rstrip("/"))
-                source = repo / project.root / "mise.toml"
-                source.parent.mkdir(parents=True, exist_ok=True)
-                source.write_text('[tasks.verify]\nrun = "false"\n')
-        (repo / "mise.toml").write_text(
-            f'monorepo_root = true\n[monorepo]\nconfig_roots = {json.dumps(roots)}\n'
-        )
+        # Commit the real entry points and root delegations as inert subject
+        # data. The selector reads Git objects and never executes these tasks.
+        selector = module.affected_owners
+        manifests = ["mise.toml", *(
+            project.root + "mise.toml" for project in selector.verification_projects()
+            if project.task.startswith("//")
+        )]
+        for relative in manifests:
+            target = repo / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((selector.SOURCE_REPO_ROOT / relative).read_bytes())
         packages = repo / "packages"
         packages.mkdir(exist_ok=True)
         project = Path(tempfile.mkdtemp(prefix="probe-", dir=packages))

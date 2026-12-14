@@ -30,10 +30,16 @@ def test_harness_queue_and_verify_require_formal_claim_model():
 def test_public_pinned_formal_toolchain_is_explicit():
     repo = ROOT.parents[1]
     seams = tomllib.loads((repo / "tools/repo/dependency_contracts.toml").read_text())["seams"]
-    assert any(
-        row["from_owner"] == "harness"
-        and row["to_owner"] == "runtime"
-        and row["source_glob"] == "services/harness/mise.toml"
+    formal = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]["formal:verify"]["run"]
+    project = ROOT.relative_to(repo).as_posix()
+    edge, = (
+        row for row in seams
+        if row["source_glob"] == project + "/mise.toml"
         and row["kind"] == "PUBLIC_PINNED_FORMAL_TOOLCHAIN"
-        for row in seams
     )
+    fragment = edge["allowed_fragment"]
+    assert f'runtime_root="$(realpath {fragment})"' in formal.splitlines()
+    provider = (ROOT / fragment).resolve(strict=True)
+    assert provider == repo / "services" / "runtime"
+    assert edge["from_owner"] == "//" + project
+    assert edge["to_owner"] == "//" + provider.relative_to(repo).as_posix()

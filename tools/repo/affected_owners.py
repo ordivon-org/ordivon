@@ -185,6 +185,45 @@ EXECUTABLE_OWNER_ROOTS = (
 )
 
 
+# These mixed-content trees support explicitly delegated projects, without
+# making unrelated catalog or study content require an executable owner.
+_PROJECT_PARENTS = (*EXECUTABLE_OWNER_ROOTS, "catalogs/", "studies/experimental-episodes/")
+
+
+def _project_verifier(
+    root: str, tasks: dict, wrappers: dict[str, str], declared: dict,
+) -> Owner | None:
+    name = "//" + root[:-1]
+    verify, queue, ci = (name + ":" + role for role in ("verify", "queue", "ci"))
+
+    def prefix(target: str) -> str:
+        label, _, suffix = wrappers.get(target, "").rpartition(":")
+        return label if suffix == target.rpartition(":")[2] else ""
+
+    def has(role: str) -> bool:
+        return isinstance(tasks.get(role), (str, list, dict))
+
+    # Local utility names do not change selection. Only explicit root routes
+    # can select a distinct CI or queue entry, never a mismatched pair.
+    group = prefix(verify)
+    use_queue = queue in wrappers or (bool(group) and group + ":queue" in declared)
+    use_ci = ci in wrappers or (bool(group) and group + ":ci" in declared)
+    if not root.startswith(EXECUTABLE_OWNER_ROOTS) and (not group or use_queue or use_ci):
+        return None
+    if use_ci:
+        ci_group = prefix(ci)
+        if (use_queue or not has("ci") or not ci_group
+                or ("verify" in tasks and ci_group != group)
+                or ("verify" not in tasks and ci_group + ":verify" in wrappers.values())):
+            return None
+        return Owner(name, root, ci, ci, delegated_by=wrappers[ci])
+    if not has("verify"):
+        return None
+    if use_queue and (not has("queue") or not group or prefix(queue) != group):
+        return None
+    return Owner(name, root, verify, queue if use_queue else verify, delegated_by=wrappers.get(verify))
+
+
 def _native_verifiers(repo: Path, revision: str, roots: tuple[str, ...]) -> tuple[Owner, ...]:
     """Discover direct verification targets without evaluating project code."""
     if revision == "HEAD" and not (repo / ".git").exists():
@@ -216,8 +255,9 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
                 files[os.fsdecode(path)] = oid
     candidates = {
         path.removesuffix("mise.toml"): oid for path, oid in files.items()
-        if path.startswith(EXECUTABLE_OWNER_ROOTS) and not path.startswith(roots)
-        and re.fullmatch(r"[^/]+/[a-zA-Z0-9_.-]+/mise\.toml", path) and "..." not in path
+        if path.endswith("/mise.toml") and not path.startswith(roots)
+        and (directory := PurePosixPath(path).parent).parent.as_posix() + "/" in _PROJECT_PARENTS
+        and re.fullmatch(r"[a-zA-Z0-9_.-]+", directory.name) and "..." not in path
     }
     if not candidates or "mise.toml" not in files:
         return ()
@@ -240,20 +280,18 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
     projects = {
         root: oid for root, oid in candidates.items()
         if not any(path.startswith(root) or root.startswith(path) for path in excluded)
-        and (root[:-1] in configured or root.split("/")[0] + "/*" in configured)
+        and (root[:-1] in configured or root[:-1].rpartition("/")[0] + "/*" in configured)
     }
     load_git_blobs(git, list(projects.values()), blobs)
     declared = config.get("tasks", {})
-    wrappers = {
-        target: name for name, target in root_delegates(declared).items()
-    } if isinstance(declared, dict) else {}
+    if not isinstance(declared, dict):
+        declared = {}
+    wrappers = {target: name for name, target in root_delegates(declared).items()}
     result = []
     for root, oid in sorted(projects.items()):
         tasks = tomllib.loads(blobs[oid].decode()).get("tasks")
-        if isinstance(tasks, dict) and isinstance(tasks.get("verify"), (str, list, dict)):
-            name = "//" + root[:-1]
-            task = name + ":verify"
-            result.append(Owner(name, root, task, task, delegated_by=wrappers.get(task)))
+        if isinstance(tasks, dict) and (project := _project_verifier(root, tasks, wrappers, declared)):
+            result.append(project)
     return tuple(result)
 
 
@@ -261,7 +299,9 @@ def verification_manifest(repo: Path, revision: str, manifest: dict) -> dict:
     rows = manifest.get("owners", [])
     extra = _native_verifiers(repo, revision, tuple(row["root"] for row in rows))
     return {**manifest, "owners": [*rows, *(
-        {"name": o.name, "root": o.root, "verify_task": o.task} for o in extra
+        {"name": o.name, "root": o.root, "verify_task": o.task,
+         **({"queue_verify_task": o.queue_task} if o.queue_task != o.task else {})}
+        for o in extra
     )]}
 
 

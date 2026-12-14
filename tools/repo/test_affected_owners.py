@@ -157,26 +157,128 @@ class AffectedOwnersTests(unittest.TestCase):
                 self.assertEqual(self.tasks(path), [f"//{root}:verify"])
                 self.assertEqual(self.queue_tasks(path), [f"//{root}:verify"])
 
+    def test_workstation_does_not_route_ci_to_host_verification(self) -> None:
+        workstation, = MODULE.owners_for_paths(["platform/workstation/mise.toml"])
+        self.assertEqual(workstation.delegated_by, "workstation:ci")
+        self.assertEqual(workstation.task, "//platform/workstation:ci")
+        self.assertEqual(workstation.queue_task, "//platform/workstation:ci")
+        self.assertNotIn(
+            "//platform/workstation:verify",
+            [o.queue_task for o in MODULE.verification_projects()],
+        )
+
+    def test_git_delegates_select_only_exact_compatible_roles(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            policy = repo / "tools/repo/owners.toml"
+            policy.parent.mkdir(parents=True)
+            policy.write_text('[[source_regions]]\npaths = ["catalogs/content/"]\n')
+            header = (
+                'monorepo_root = true\n[monorepo]\n'
+                'config_roots = ["services/*", "catalogs/public", "catalogs/content", '
+                '"studies/experimental-episodes/*", "tools/*", "services/group/*"]\n'
+            )
+            config = repo / "mise.toml"
+
+            def commit(body: str) -> str:
+                config.write_text(header + body)
+                for args in (("add", "."), ("commit", "-qm", "routes"), ("rev-parse", "HEAD")):
+                    cut = subprocess.check_output(
+                        ["git", "-C", folder, "-c", "user.name=Test", "-c",
+                         "user.email=test@example.invalid", *args], text=True,
+                    ).strip()
+                return cut
+
+            subprocess.run(["git", "init", "-q", folder], check=True)
+            for root, roles in (
+                ("services/local", "verify queue ci"), ("services/split", "verify queue"),
+                ("services/both", "verify ci"), ("services/only", "ci"),
+                ("catalogs/public", "verify"), ("catalogs/content", "verify"),
+                ("catalogs/other", "verify"),
+                ("studies/experimental-episodes/sample", "verify"),
+                ("services/group/nested", "verify"), ("tools/other", "verify"),
+            ):
+                project = repo / root
+                project.mkdir(parents=True)
+                (project / "mise.toml").write_text(
+                    "".join(f'[tasks.{role}]\nrun = "exit 97"\n' for role in roles.split())
+                )
+            body = "".join(
+                f'[tasks."{prefix}:{role}"]\ndepends = ["//{root}:{role}"]\n'
+                for prefix, root, roles in (
+                    ("a", "services/split", "verify queue"), ("b", "services/both", "verify ci"),
+                    ("c", "services/only", "ci"), ("d", "catalogs/public", "verify"),
+                    ("e", "studies/experimental-episodes/sample", "verify"),
+                    ("f", "catalogs/content", "verify"), ("g", "tools/other", "verify"),
+                    ("h", "catalogs/other", "verify"),
+                )
+                for role in roles.split()
+            )
+            expected = {
+                "services/local": ("verify", "verify"), "services/split": ("verify", "queue"),
+                "services/both": ("ci", "ci"), "services/only": ("ci", "ci"),
+                "catalogs/public": ("verify", "verify"),
+                "studies/experimental-episodes/sample": ("verify", "verify"),
+            }
+
+            def check(cut: str, wanted: dict[str, tuple[str, str]]) -> None:
+                projects = MODULE.verification_projects(repo, cut, owners=())
+                expected_rows = [
+                    (f"//{root}", root + "/", f"//{root}:{task}", f"//{root}:{queue}")
+                    for root, (task, queue) in sorted(wanted.items())
+                ]
+                self.assertEqual([(o.name, o.root, o.task, o.queue_task) for o in projects], expected_rows)
+                rows = MODULE.verification_manifest(repo, cut, {})["owners"]
+                self.assertEqual([(r["name"], r["root"], r["verify_task"],
+                                   r.get("queue_verify_task", r["verify_task"])) for r in rows], expected_rows)
+
+            good = commit(body)
+            check(good, expected)
+            local = body + '[tasks."local:verify"]\ndepends = ["//services/local:verify"]\n'
+            check(commit(local), expected)
+            for root, bad in (
+                ("services/split", body.replace("a:queue", "wrong:queue")),
+                ("services/split", body.replace("//services/split:queue", "//services/missing:queue")),
+                ("services/split", body + '[tasks."extra:queue"]\ndepends = ["//services/split:queue"]\n'),
+                ("services/split", body.replace('[tasks."a:queue"]', '[tasks."a:queue"]\nrun = "false"')),
+                ("services/both", body.replace("b:ci", "b:other")),
+                ("services/both", body.replace("b:ci", "wrong:ci")),
+                ("services/only", body + '[tasks."c:verify"]\ndepends = ["//services/other:verify"]\n'),
+                ("services/local", local + '[tasks."local:ci"]\ndepends = ["//services/local:ci"]\n'
+                 '[tasks."local:queue"]\ndepends = ["//services/local:queue"]\n'),
+                ("catalogs/public", body.replace("d:verify", "d:queue")),
+            ):
+                with self.subTest(root=root, delta=set(bad.splitlines()) - set(body.splitlines())):
+                    cut = commit(bad)
+                    config.write_text(header + body)
+                    check(cut, {k: v for k, v in expected.items() if k != root})
+            absent = commit("")
+            check(absent, {"services/local": ("verify", "verify"),
+                           "services/split": ("verify", "verify"), "services/both": ("verify", "verify")})
+            check(good, expected)
+            MODULE.require_registered_execution_paths(["catalogs/other/doc", "studies/other/doc"], owners=())
+
     def test_existing_consumer_task_contract_matrix(self) -> None:
         for path, task, queue in (
-            ("catalogs/authorities/README.md", "authority-catalog:verify", "authority-catalog:verify"),
-            ("services/host/README.md", "host:verify", "host:queue"),
-            ("services/harness/README.md", "harness:verify", "harness:queue"),
+            ("catalogs/authorities/README.md", "//catalogs/authorities:verify", "//catalogs/authorities:verify"),
+            ("studies/experimental-episodes/episode-store/mise.toml",
+             "//studies/experimental-episodes/episode-store:verify", None),
+            ("services/host/README.md", "//services/host:verify", "//services/host:queue"),
+            ("services/harness/README.md", "//services/harness:verify", "//services/harness:queue"),
             ("services/gateway/src/ordivon_gateway/service.py", "gateway:verify", "gateway:verify"),
-            ("capabilities/artifact/README.md", "artifact:verify", "artifact:queue"),
+            ("capabilities/artifact/README.md", "//capabilities/artifact:verify", "//capabilities/artifact:queue"),
             ("extensions/ordivon-control-plane/plugin.json", "control-plugin:verify", None),
             ("capabilities/preservation/SOURCE_BOUNDARY.json", "preservation:verify", None),
-            ("platform/network/config/sing-box/direct.json", "network:ci", None),
-            ("platform/workstation/tests/test_service_profiles.py", "workstation:ci", None),
+            ("platform/network/config/sing-box/direct.json", "//platform/network:ci", None),
+            ("platform/workstation/tests/test_service_profiles.py", "//platform/workstation:ci", None),
         ):
             with self.subTest(path=path):
                 self.assertEqual(self.tasks(path), [task])
-                if queue is not None:
-                    self.assertEqual(self.queue_tasks(path), [queue])
+                self.assertEqual(self.queue_tasks(path), [queue or task])
         self.assertEqual(self.names("extensions/chatgpt-skills-mcp/src/ordivon_skills/catalog.py"), ["//extensions/chatgpt-skills-mcp"])
         self.assertEqual(self.names("domains/game/package.json",
                                     "services/runtime/crates/ordivon-runtime-core/src/lib.rs",
-                                    "services/host/src/ordivon_host/api.py"), ["host", "//domains/game", "//services/runtime"])
+                                    "services/host/src/ordivon_host/api.py"), ["//domains/game", "//services/host", "//services/runtime"])
 
     def test_cross_cutting_contract_matrix(self) -> None:
         expected = [owner.name for owner in MODULE.verification_projects()]
@@ -244,7 +346,7 @@ class AffectedOwnersTests(unittest.TestCase):
         # The native Formal source readset consumes this exact Harness adapter.
         # A Harness-only change must invalidate the proof task as well.
         source = "services/harness/src/ordivon_harness/plugin_gateway_effect.py"
-        self.assertEqual(self.names(source), ["harness"])
+        self.assertEqual(self.names(source), ["//services/harness"])
         self.assertTrue(MODULE.requires_core_formal_verification((source,)))
         self.assertFalse(MODULE.requires_core_formal_verification((
             "services/harness/README.md",
@@ -293,8 +395,17 @@ class AffectedOwnersTests(unittest.TestCase):
         composition = selected(
             "packages/composition/src/ordivon_composition/verification_obligation_r1.py"
         )
-        self.assertEqual(history["queueVerifyTasks"], composition["queueVerifyTasks"])
-        self.assertEqual(history["verificationOwners"], composition["verificationOwners"])
+        # Authority installs the physical package. It does not consume the
+        # external source-history producer that Composition itself invokes.
+        authority = "//catalogs/authorities"
+        self.assertEqual(history["scopeIds"], composition["scopeIds"])
+        self.assertEqual(history["taskLocalTestConsumers"], [])
+        self.assertEqual(composition["taskLocalTestConsumers"], [authority])
+        self.assertNotIn(authority, history["verificationOwners"])
+        self.assertEqual(composition["verificationOwners"],
+                         sorted([authority, *history["verificationOwners"]]))
+        self.assertEqual(composition["queueVerifyTasks"],
+                         sorted([authority + ":verify", *history["queueVerifyTasks"]]))
         self.assertIn("//packages/composition:verify", history["queueVerifyTasks"])
         self.assertNotIn("formal:verify", history["queueVerifyTasks"])
 
@@ -539,8 +650,8 @@ class AffectedOwnersTests(unittest.TestCase):
     def test_manifest_text_and_file_share_typed_contract(self) -> None:
         text = MODULE.MANIFEST_PATH.read_text(encoding="utf-8")
         self.assertEqual(MODULE.parse_owners(text), MODULE.load_owners())
-        invalid = text.replace('root = "catalogs/authorities/"',
-                               'root = "catalogs/capabilities/"', 1)
+        first, second = MODULE.OWNERS[:2]
+        invalid = text.replace(f'root = "{first.root}"', f'root = "{second.root}"', 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "owners.toml"
             path.write_text(invalid, encoding="utf-8")
@@ -605,7 +716,7 @@ verify_task = "y:verify"
 
     def test_manifest_rejects_parent_traversal_root(self) -> None:
         content = MODULE.MANIFEST_PATH.read_text(encoding="utf-8").replace(
-            'root = "catalogs/authorities/"', 'root = "catalogs/../authorities/"', 1
+            f'root = "{MODULE.OWNERS[0].root}"', 'root = "catalogs/../authorities/"', 1
         )
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "owners.toml"

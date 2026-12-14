@@ -705,8 +705,8 @@ def test_native_provider_rerun_artifact_attempt_is_unqualified(native_provider_p
 def test_cross_sha_prior_pass_uses_native_owner_impact_not_false_reuse(monkeypatch):
     native = {
         "changedPaths": ["services/gateway/src/ordivon_gateway/mcp_server.py"],
-        "verificationOwners": ["gateway", "harness"],
-        "queueVerifyTasks": ["gateway:verify", "harness:queue"],
+        "verificationOwners": ["//services/harness", "gateway"],
+        "queueVerifyTasks": ["//services/harness:queue", "gateway:verify"],
         "proofReuseAdmissible": False,
     }
     called = Mock(return_value=native)
@@ -828,7 +828,7 @@ def test_shared_selector_contract_qualifies_membership_presence_and_modes(tmp_pa
 [[seams]]
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
 from_owner = "//services/runtime"
-to_owner = "harness"
+to_owner = "//services/harness"
 source_glob = "{RUNTIME_PG_CORE_ROOT}"
 contract_ref = "{issuer}"
 """)
@@ -914,6 +914,8 @@ contract_ref = "{issuer}"
     for original_value, other_value in (
         ("//services/runtime", "runtime"),
         ("//services/runtime", "//services/other"),
+        ("//services/harness", "harness"),
+        ("//services/harness", "//services/other"),
         (RUNTIME_PG_CORE_ROOT, RUNTIME_PG_CORE_ROOT.rstrip("/") + "-other/"),
         (issuer, "tools/repo/source_content_facets.py"),
     ):
@@ -3044,7 +3046,7 @@ allowed_fragment = "services/harness/provider.py"
 [[seams]]
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
 from_owner = "//services/runtime"
-to_owner = "harness"
+to_owner = "//services/harness"
 source_glob = "{RUNTIME_PG_CORE_ROOT}"
 contract_ref = "{issuer.relative_to(repo).as_posix()}"
 ''')

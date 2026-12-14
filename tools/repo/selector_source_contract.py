@@ -192,7 +192,7 @@ def qualify_selector_source(
             # This reader also runs standalone from a committed blob on stdin.
             # Direct project identities must bind the exact Runtime scanner.
             if (kind, seam.get("from_owner"), seam.get("to_owner"), source, seam.get("contract_ref")) != (
-                "TEST_ONLY_NATIVE_RUNTIME_CONSUMER", "//services/runtime", "harness",
+                "TEST_ONLY_NATIVE_RUNTIME_CONSUMER", "//services/runtime", "//services/harness",
                 "services/runtime/crates/ordivon-runtime-core/src/pg_admission/",
                 "services/harness/tests/original_pg_issuer_native_fixture.py",
             ):
