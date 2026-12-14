@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import json
 import tomllib
-from collections import Counter
 from pathlib import Path
 
 import affected_owners
@@ -37,13 +36,7 @@ def root_delegates() -> dict[str, str]:
     """Unambiguous single-target root wrappers, without any other behavior."""
     with (Path(__file__).resolve().parents[2] / "mise.toml").open("rb") as stream:
         declared = tomllib.load(stream)["tasks"]
-    delegates = {}
-    for name, row in declared.items():
-        match row:
-            case {"depends": [str(target)]} if len(row) == 1 and target.startswith("//"):
-                delegates[name] = target
-    counts = Counter(delegates.values())
-    return {name: target for name, target in delegates.items() if counts[target] == 1}
+    return affected_owners.root_delegates(declared)
 
 
 def placement_seconds(tasks: list[str]) -> dict[str, int]:

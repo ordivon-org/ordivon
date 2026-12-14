@@ -39,6 +39,9 @@ class RegistrationTests(unittest.TestCase):
             source.parent.mkdir(parents=True)
             source.write_text("value = 1\n")
             project = source.parent / "mise.toml"
+            provider = root / "packages/provider/mise.toml"
+            provider.parent.mkdir()
+            provider.write_text('[tasks.verify]\nrun="exit 98"\n')
             git(root, "init", "-q")
             cuts = []
             for task in ("inspect", "verify"):
@@ -61,8 +64,8 @@ class RegistrationTests(unittest.TestCase):
             with (patch.object(MODULE, "ROOT", root), patch.object(MODULE, "MANIFEST_PATH", manifest),
                   patch.object(MODULE, "load_policy", return_value=())):
                 self.assertEqual(MODULE.main(), 0)
-                source.write_text('other = "services/runtime"\n')
-                with self.assertRaisesRegex(AssertionError, "//packages/probe->runtime"):
+                source.write_text('other = "packages/provider"\n')
+                with self.assertRaisesRegex(AssertionError, "//packages/probe->//packages/provider"):
                     MODULE.main()
 
     def test_unknown_and_ambiguous_paths_have_distinct_structured_errors(self):
@@ -212,9 +215,9 @@ class OwnerBoundaryTests(unittest.TestCase):
             "prefixservices/runtime-src\n"
         )
         actual = MODULE.findings_for_text(source, text, OWNERS)
-        expected = [(2, "runtime")] + [
+        expected = [(2, "//services/runtime")] + [
             (4, owner.name) for owner in OWNERS
-            if owner.name in {"gateway", "runtime"}
+            if owner.root in {"services/gateway/", "services/runtime/"}
         ]
         self.assertEqual([(f.line, f.to_owner) for f in actual], expected)
 
@@ -262,6 +265,13 @@ class OwnerBoundaryTests(unittest.TestCase):
             with patch.object(MODULE, "ROOT", root):
                 known = observed(first)
                 self.assertEqual(len(known), 3)
+                from dataclasses import replace
+                for edge in seams:
+                    for invalid in (replace(edge, from_owner="runtime"),
+                                    replace(edge, to_owner="host")):
+                        self.assertFalse(MODULE._source_matches_registered_consumer(
+                            known[0], invalid, lambda: known[0].source_path
+                        ))
                 # The mandatory production CLI scans all active files and
                 # rejects stale, ambiguous and unregistered seams. Exercise
                 # the independent lookup-amortization obligation here instead
@@ -441,7 +451,7 @@ harness = { package = "ordivon-harness-core", version = "0.1" }
         )
         self.assertEqual(len(findings), 1)
         self.assertEqual(
-            (findings[0].from_owner, findings[0].to_owner), ("runtime", "harness")
+            (findings[0].from_owner, findings[0].to_owner), ("//services/runtime", "harness")
         )
         self.assertIn("ordivon-harness-core", findings[0].text)
         self.assertFalse(MODULE._allowed(findings[0], SEAMS))

@@ -198,7 +198,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           runtime=false
           for selected in "${owners[@]-}"; do
-            [[ "$selected" == "runtime" ]] && runtime=true
+            [[ "$selected" == "//services/runtime" ]] && runtime=true
           done
           printf 'runtime=%s\n' "$runtime" >> "$GITHUB_OUTPUT"
           # Core Formal proof sources have an executable verifier even though
@@ -714,7 +714,7 @@ jobs:
       paper_postgres:
         # Native GitHub service admission: only these explicit DSN consumers
         # need this ephemeral service. Empty image means no container.
-        image: ${{ (contains(matrix.tasks, 'finance:verify') || contains(matrix.tasks, 'harness:queue')) && 'postgres:18.7' || '' }}
+        image: ${{ (contains(matrix.tasks, '//domains/finance:verify') || contains(matrix.tasks, 'harness:queue')) && 'postgres:18.7' || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_DB: ordivon_paper
@@ -853,7 +853,7 @@ jobs:
             python3 "$witness"
             # A missing service port cannot fall back to libpq's default port.
             case "$task" in
-              finance:verify|harness:queue)
+              //domains/finance:verify|harness:queue)
                 if ! [[ "${PAPER_PG_PORT:-}" =~ ^[1-9][0-9]{0,4}$ ]] ||
                    (( PAPER_PG_PORT > 65535 )); then
                   echo "ERROR: selected Owner requires its native CI PostgreSQL service port" >&2
@@ -862,7 +862,7 @@ jobs:
                 ;;
             esac
             # The selected task must not consume the following queue entries.
-            if [[ "$task" == "finance:verify" ]]; then
+            if [[ "$task" == "//domains/finance:verify" ]]; then
               # A positive Paper DSN causes all database consumers to run;
               # failed connection is a failing test, never a hidden skip.
               # Container and credentials exist only in this GitHub job.

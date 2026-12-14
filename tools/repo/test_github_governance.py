@@ -507,7 +507,7 @@ exit 0
                 "RECORD": str(record),
                 "DELAYS": str(delays),
                 "GITHUB_TOKEN": "bounded-test-read-only-token",
-                "OWNER_TASKS_JSON": json.dumps(["runtime:verify", "//domains/game:verify"]),
+                "OWNER_TASKS_JSON": json.dumps(["//services/runtime:verify", "//domains/game:verify"]),
             })
             success = subprocess.run(
                 ["/usr/bin/bash", "-c", script], cwd=ROOT, env=env,
@@ -527,7 +527,7 @@ exit 0
             delays.write_text("")
             record.write_text("")
             env["ALWAYS_FAIL"] = "1"
-            env["OWNER_TASKS_JSON"] = json.dumps(["runtime:verify"])
+            env["OWNER_TASKS_JSON"] = json.dumps(["//services/runtime:verify"])
             failure = subprocess.run(
                 ["/usr/bin/bash", "-c", script], cwd=ROOT, env=env,
                 capture_output=True, text=True, timeout=18,
@@ -541,7 +541,7 @@ exit 0
             delays.write_text("")
             record.write_text("")
             env["ALWAYS_FAIL"] = "0"
-            env["OWNER_TASKS_JSON"] = json.dumps(["finance:verify"])
+            env["OWNER_TASKS_JSON"] = json.dumps(["//domains/finance:verify"])
             nested = subprocess.run(
                 ["/usr/bin/bash", "-c", script], cwd=ROOT, env=env,
                 capture_output=True, text=True, timeout=18,
@@ -828,7 +828,7 @@ exit 0
                 'if [[ "$1" == -C && "$2" == tools/formal && "$3" == exec '
                 '&& "$4" == -- && "$5" == kani && "$6" == --version '
                 '&& "${MOCK_FAIL_KANI_BOOTSTRAP:-0}" == 1 ]]; then exit 53; fi\n'
-                'if [[ "$1" == run && "$2" == runtime:verify && '
+                'if [[ "$1" == run && "$2" == //services/runtime:verify && '
                 '"$' + '{MOCK_FAIL_RUNTIME:-0}" == 1 ]]; then exit 37; fi\n'
                 'if [[ "$1" == run && "$2" == formal:verify && '
                 '"$' + '{MOCK_FAIL_FORMAL:-0}" == 1 ]]; then exit 41; fi\n',
@@ -904,11 +904,11 @@ exit 0
                 )
 
             ok = actual_queue(
-                ["runtime:verify", "host:queue"], formal="true",
+                ["//services/runtime:verify", "host:queue"], formal="true",
             )
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertEqual(
-                log.read_text().splitlines(), ["run runtime:verify", "run host:queue"]
+                log.read_text().splitlines(), ["run //services/runtime:verify", "run host:queue"]
             )
             dedicated = subprocess.run(
                 ["/usr/bin/bash", "-c", formal_step["run"]],
@@ -929,7 +929,7 @@ exit 0
             self.assertIs(published["proofReuseAdmissible"], False)
             self.assertEqual(
                 log.read_text().splitlines(),
-                ["run runtime:verify", "run host:queue",
+                ["run //services/runtime:verify", "run host:queue",
                  "install", "-C tools/formal exec -- kani --version", "run formal:verify"],
             )
 
@@ -1185,11 +1185,11 @@ exit 0
             self.assertNotEqual(mismatch.returncode, 0)
             self.assertNotIn("run formal:verify", log.read_text())
             failure = actual_queue(
-                ["runtime:verify", "host:queue"],
+                ["//services/runtime:verify", "host:queue"],
                 formal="true", failed_owner=True,
             )
             self.assertEqual(failure.returncode, 37)
-            self.assertEqual(log.read_text().splitlines(), ["run runtime:verify"])
+            self.assertEqual(log.read_text().splitlines(), ["run //services/runtime:verify"])
             no_formal = actual_queue(["host:queue"], formal="false")
             self.assertEqual(no_formal.returncode, 0)
             self.assertEqual(log.read_text().splitlines(), ["run host:queue"])
@@ -1223,8 +1223,11 @@ exit 0
             repo.mkdir()
             (repo / "tools/formal").mkdir(parents=True)
             manifest = repo / "mise.toml"
-            exact = b'[tasks."formal:verify"]\nrun = "echo harmless"\n'
+            exact = (b'monorepo_root = true\n[monorepo]\nconfig_roots = ["services/*"]\n'
+                     b'[tasks."formal:verify"]\nrun = "echo harmless"\n')
             manifest.write_bytes(exact)
+            (repo / "services/runtime").mkdir(parents=True)
+            (repo / "services/runtime/mise.toml").write_text('[tasks.verify]\nrun = "true"\n')
             (repo / "tools/formal/mise.toml").write_text(
                 '[tasks.verify]\nrun = "python3 verify.py"\n', encoding="utf-8"
             )
@@ -1320,11 +1323,11 @@ exit 0
             )
             report.write_text(json.dumps(example_receipt), encoding="utf-8")
             tasks = work / "ordivon-affected-tasks.txt"
-            tasks.write_text("runtime:verify\n", encoding="utf-8")
+            tasks.write_text("//services/runtime:verify\n", encoding="utf-8")
             record = work / "mise-record.txt"
             env = os.environ.copy()
             env["RUNNER_TEMP"] = str(work)
-            env["OWNER_TASKS_JSON"] = json.dumps(["runtime:verify"])
+            env["OWNER_TASKS_JSON"] = json.dumps(["//services/runtime:verify"])
             env["MISE_RECORD"] = str(record)
             env["FORMAL_MOCK_RECEIPT"] = str(report)
             env["FORMAL_FAKE_BINARY_DIR"] = str(work / "fake-formal-tool-binaries")
@@ -1352,7 +1355,7 @@ exit 0
                 )
 
             for script, calls in (
-                (queue_script, ["run runtime:verify"]),
+                (queue_script, ["run //services/runtime:verify"]),
                 (formal_script, ["install", "-C tools/formal exec -- kani --version", "run formal:verify"]),
             ):
                 accepted = invoke(script)
@@ -1539,7 +1542,7 @@ exit 0
                 [sys.executable, "tools/repo/affected_owners.py", "--all", "--format", "queue-tasks"],
                 cwd=repo, text=True, timeout=15,
             ).splitlines()
-            for path in ("domains/game", "capabilities/distribution"):
+            for path in ("domains/game", "capabilities/distribution", "domains/finance", "services/runtime"):
                 self.assertEqual(previous.count("//" + path + ":verify"), 1)
                 self.assertNotIn(path.split("/")[1] + ":verify", previous)
             name = root.name
@@ -1586,6 +1589,7 @@ exit 0
                 outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
                 self.assertEqual(outputs["has_owner_tasks"], "true")
                 self.assertEqual(outputs["formal"], "false" if event == "merge_group" else "true")
+                self.assertEqual(outputs["runtime"], "false" if event == "merge_group" else "true")
                 matrix = json.loads(outputs["shards"])
                 tasks = [task for lane in matrix["include"] for task in lane["tasks"]]
                 self.assertCountEqual(tasks, native if event == "merge_group" else previous + native, event)
@@ -1596,7 +1600,8 @@ exit 0
                     result = invoke(script, OWNER_TASKS_JSON=json.dumps(lane["tasks"]))
                     self.assertEqual(result.returncode, 0, result.stderr)
             for rejected in ([native[0], native[0]], [f"//packages/{name}-missing:verify"],
-                             ["//services/runtime:verify"], ["game:verify"]):
+                             ["//services/host:verify"], ["game:verify"], ["runtime:verify"],
+                             ["finance:verify"], ["finance:verify", "//domains/finance:verify"]):
                 for script in (install, verify):
                     result = invoke(script, OWNER_TASKS_JSON=json.dumps(rejected))
                     self.assertNotEqual(result.returncode, 0, rejected)
@@ -1755,15 +1760,15 @@ exit 0
 
         nested = ROOT / "domains/finance/.github/workflows/ci.yml"
         self.assertFalse(nested.exists(), "obsolete nested Finance workflow persists")
-        owners = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        rows = [x for x in owners["owners"] if x["name"] == "finance"]
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["root"], "domains/finance/")
-        self.assertEqual(rows[0]["verify_task"], "finance:verify")
-        self.assertEqual(rows[0].get("queue_verify_task", "finance:verify"), "finance:verify")
+        from tools.repo.affected_owners import verification_projects
+
+        finance, = (p for p in verification_projects(ROOT) if p.root == "domains/finance/")
+        self.assertEqual(finance.name, "//domains/finance")
+        self.assertEqual(finance.task, "//domains/finance:verify")
+        self.assertEqual(finance.queue_task, finance.task)
 
         root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
-        self.assertEqual(root_tasks["finance:verify"]["depends"], ["//domains/finance:verify"])
+        self.assertEqual(root_tasks["finance:verify"], {"depends": ["//domains/finance:verify"]})
         capital_mise = tomllib.loads((ROOT / "domains/finance/mise.toml").read_text())
         self.assertEqual(capital_mise["tools"]["python"], "3.15.1")
         verify = capital_mise["tasks"]["verify"]["run"]
@@ -1788,7 +1793,7 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "finance:verify")
+        self.assertEqual(result.stdout.strip(), "//domains/finance:verify")
 
     def test_host_queue_replaces_non_discovered_nested_host_ci(self) -> None:
         """Root GitHub Actions must consume the Host's native current queue.
@@ -3148,7 +3153,7 @@ class ParallelRootVerificationTests(unittest.TestCase):
         # Native matrix predicate is intentionally restricted to the two
         # branches which consume the dynamically assigned service port.
         condition, image_value = image.split(" && ", 1)
-        self.assertEqual(condition, "$" + "{{ (contains(matrix.tasks, 'finance:verify') || "
+        self.assertEqual(condition, "$" + "{{ (contains(matrix.tasks, '//domains/finance:verify') || "
                          "contains(matrix.tasks, 'harness:queue'))")
         # Verify the selection contract rather than freeze a historical PG version.
         self.assertRegex(image_value, r"^'postgres:[0-9][^'\s]*' \|\| '' \}\}$")
@@ -3182,7 +3187,12 @@ class ParallelRootVerificationTests(unittest.TestCase):
             for name in ("affected_owners.py", "owners.toml", "ci_mise_source_witness.py"):
                 if (ROOT / "tools/repo" / name).exists():
                     shutil.copy2(ROOT / "tools/repo" / name, registry / name)
-            (repo / "mise.toml").write_text('[tasks.verify]\nrun = "echo fixture"\n')
+            (repo / "mise.toml").write_text(
+                'monorepo_root = true\n[monorepo]\nconfig_roots = ["domains/*", "services/*"]\n'
+            )
+            for path in ("domains/finance", "services/runtime"):
+                (repo / path).mkdir(parents=True)
+                (repo / path / "mise.toml").write_text('[tasks.verify]\nrun = "true"\n')
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
             subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test",
@@ -3198,7 +3208,7 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 'set -euo pipefail\n'
                 'if [[ "$1" == --cd && "$3" == config && "$4" == ls ]]; then '
                 'exec "$NATIVE_MISE" "$@"; fi\n'
-                'if [[ "$*" == "run finance:verify" ]]; then\n'
+                'if [[ "$*" == "run //domains/finance:verify" ]]; then\n'
                 '  [[ "$ORDIVON_CAPITAL_PG_TEST_DSN" == *" port=45432 "* ]]\n'
                 '  [[ "$ORDIVON_CAPITAL_PAPER_PG_TEST_DSN" == *" port=45432 "* ]]\n'
                 'elif [[ "$*" == "--cd domains/finance run verify:nonlive:nautilus" ]]; then\n'
@@ -3207,7 +3217,8 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 'elif [[ "$*" == "run harness:queue" ]]; then\n'
                 '  [[ "$HARNESS_PG_TEST_DSN" == *" port=45432 "* ]]\n'
                 'fi\n'
-                'printf "%s\n" "$*" >> "$TRACE"\n')
+                'printf "%s\n" "$*" >> "$TRACE"\n'
+                'if [[ "$*" == "$FAIL_TASK" ]]; then exit 37; fi\n')
             mock.chmod(0o755)
             trace = folder / "trace"
             env = dict(os.environ, PATH=str(binary)+os.pathsep+os.environ["PATH"],
@@ -3215,15 +3226,15 @@ class ParallelRootVerificationTests(unittest.TestCase):
                        MISE_TRUSTED_CONFIG_PATHS=str(repo))
             env.pop("GITHUB_SHA", None)
 
-            def run(task, port):
+            def run(task, port, *, fail=""):
                 trace.write_text("")
                 result = subprocess.run(
                     ["/usr/bin/bash", "-c", script], cwd=repo,
-                    env=dict(env, OWNER_TASKS_JSON=json.dumps([task]), PAPER_PG_PORT=port),
+                    env=dict(env, OWNER_TASKS_JSON=json.dumps([task]), PAPER_PG_PORT=port, FAIL_TASK=fail),
                     capture_output=True, text=True, timeout=15)
                 return result, trace.read_text().splitlines()
 
-            for task in ("finance:verify", "harness:queue"):
+            for task in ("//domains/finance:verify", "harness:queue"):
                 for invalid in ("", "0", "65536", "bad"):
                     with self.subTest(task=task, port=invalid):
                         result, calls = run(task, invalid)
@@ -3232,12 +3243,20 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 result, calls = run(task, "45432")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 expected = ["run " + task]
-                if task == "finance:verify":
+                if task == "//domains/finance:verify":
                     expected.append("--cd domains/finance run verify:nonlive:nautilus")
                 self.assertEqual(calls, expected)
-            result, calls = run("runtime:verify", "")
+                for i, failed in enumerate(expected):
+                    result, calls = run(task, "45432", fail=failed)
+                    self.assertEqual(result.returncode, 37, result.stderr)
+                    self.assertEqual(calls, expected[:i + 1])
+            for retired in ("finance:verify", "runtime:verify"):
+                result, calls = run(retired, "45432")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(calls, [])
+            result, calls = run("//services/runtime:verify", "")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(calls, ["run runtime:verify"])
+            self.assertEqual(calls, ["run //services/runtime:verify"])
 
     def test_required_check_fails_on_any_failed_or_skipped_required_lane(self) -> None:
         import os

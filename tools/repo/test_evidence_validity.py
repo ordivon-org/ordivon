@@ -798,8 +798,10 @@ def test_selector_control_inputs_use_actual_git_blobs(monkeypatch, tmp_path):
 
 def test_shared_selector_contract_qualifies_membership_presence_and_modes(tmp_path):
     """All three real consumers reject the same bounded Git input mutations."""
+    import json
     import subprocess
 
+    from pg_issuer_consumer import RUNTIME_PG_CORE_ROOT
     from selector_source_contract import control_inputs, qualify_selector_source
 
     repo = tmp_path.resolve()
@@ -821,30 +823,32 @@ def test_shared_selector_contract_qualifies_membership_presence_and_modes(tmp_pa
     git("config", "user.email", "selector-fixture@example.invalid")
     for relative in sorted({p for scope in scopes for p in control_inputs(scope)}):
         write(relative, "bounded fixture source\n")
-    write("tools/repo/dependency_contracts.toml", """
+    issuer = "services/harness/tests/original_pg_issuer_native_fixture.py"
+    write("tools/repo/dependency_contracts.toml", f"""
 [[seams]]
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
-from_owner = "runtime"
+from_owner = "//services/runtime"
 to_owner = "harness"
-source_glob = "fixture/runtime/"
-contract_ref = "fixture/harness.py"
+source_glob = "{RUNTIME_PG_CORE_ROOT}"
+contract_ref = "{issuer}"
 """)
-    write("docs/architecture/structure-r2-transition-r1.json",
-          '{"mappings":[{"mode":"move","standing":"DEPLOYED",'
-          '"sourcePaths":["old/root/"],"targetPaths":["fixture/runtime/"]}]}')
+    write("docs/architecture/structure-r2-transition-r1.json", json.dumps({"mappings": [{
+        "mode": "move", "standing": "DEPLOYED", "sourcePaths": ["old/root/"],
+        "targetPaths": [RUNTIME_PG_CORE_ROOT],
+    }]}))
     # Lexicographically adjacent paths are not descendants of the old root.
     write("old/root-other/neighbor.txt", "not a descendant")
     write("old/root0/neighbor.txt", "not a descendant")
-    write("fixture/runtime-other/outside.rs", "// outside scanner root")
-    rust = write("fixture/runtime/issuer.rs", "// original test\n")
-    odd = write("fixture/runtime/数据\nsecond line.rs", "// exact path\n")
+    write(RUNTIME_PG_CORE_ROOT.rstrip("/") + "-other/outside.rs", "// outside scanner root")
+    rust = write(RUNTIME_PG_CORE_ROOT + "issuer.rs", "// original test\n")
+    odd = write(RUNTIME_PG_CORE_ROOT + "数据\nsecond line.rs", "// exact path\n")
     # Exercise more than one bounded native hash batch, with a late
     # member that cannot be accepted based on the earlier batch.
     for index in range(65):
-        write(f"fixture/runtime/member_{index:02d}.rs", f"// member {index}\n")
-    late = repo / "fixture/runtime/member_64.rs"
+        write(RUNTIME_PG_CORE_ROOT + f"member_{index:02d}.rs", f"// member {index}\n")
+    late = repo / RUNTIME_PG_CORE_ROOT / "member_64.rs"
     reader = write("tools/repo/source_content_facets.py", "# native Git reader\n")
-    write("fixture/harness.py", "# witness\n")
+    write(issuer, "# witness\n")
     git("add", ".")
     git("commit", "-qm", "qualified source fixture")
     cut = git("rev-parse", "HEAD")
@@ -888,7 +892,7 @@ contract_ref = "fixture/harness.py"
     late.write_bytes(late_original + b"changed")
     all_reject("differs from exact Git SourceCut")
     late.write_bytes(late_original)
-    extra = write("fixture/runtime/extra.rs", "// new member\n")
+    extra = write(RUNTIME_PG_CORE_ROOT + "extra.rs", "// new member\n")
     all_reject("Rust membership differs")
     extra.unlink()
     rust.unlink()
@@ -903,6 +907,21 @@ contract_ref = "fixture/harness.py"
     all_reject("source presence differs")
     old.rmdir()
     all_clean()
+
+    # Valid committed bytes alone cannot widen the native directory scanner.
+    manifest = repo / "tools/repo/dependency_contracts.toml"
+    original_seam = manifest.read_text()
+    for original_value, other_value in (
+        ("//services/runtime", "runtime"),
+        ("//services/runtime", "//services/other"),
+        (RUNTIME_PG_CORE_ROOT, RUNTIME_PG_CORE_ROOT.rstrip("/") + "-other/"),
+        (issuer, "tools/repo/source_content_facets.py"),
+    ):
+        manifest.write_text(original_seam.replace(original_value, other_value))
+        git("add", ".")
+        git("commit", "-qm", "Change the registered scanner binding")
+        cut = git("rev-parse", "HEAD")
+        all_reject("unqualified selector directory readset")
 
 
 def test_no_known_source_impact_does_not_prove_cross_cut_reuse(monkeypatch):
@@ -3014,6 +3033,7 @@ def test_selector_seam_inputs_derive_from_native_manifest(monkeypatch, tmp_path)
     source = write("services/gateway/tests/consumer.py", "provider fragment\n")
     contract = write("services/harness/contract.md", "contract\n")
     provider = write("services/harness/provider.py", "provider\n")
+    issuer = write("services/harness/tests/original_pg_issuer_native_fixture.py", "# witness\n")
     rust = write(RUNTIME_PG_CORE_ROOT + "issuer.rs", "// scanner input\n")
     unrelated = write("docs/unrelated.md", "unrelated\n")
     write("tools/repo/dependency_contracts.toml", f'''[[seams]]
@@ -3023,16 +3043,16 @@ contract_ref = "services/harness/contract.md"
 allowed_fragment = "services/harness/provider.py"
 [[seams]]
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
-from_owner = "runtime"
+from_owner = "//services/runtime"
 to_owner = "harness"
 source_glob = "{RUNTIME_PG_CORE_ROOT}"
-contract_ref = "services/harness/contract.md"
+contract_ref = "{issuer.relative_to(repo).as_posix()}"
 ''')
     git("add", ".")
     git("commit", "-qm", "exact seam fixture")
     cut = git("rev-parse", "HEAD")
     policy.qualify_current_selector(repo, cut)
-    for path in (source, contract, rust):
+    for path in (source, contract, issuer, rust):
         original = path.read_bytes()
         path.write_bytes(original + b"changed")
         with pytest.raises(ValueError, match="differs from exact Git SourceCut"):

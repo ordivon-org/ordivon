@@ -146,7 +146,7 @@ def _source_matches_registered_consumer(
     if seam.source_glob == pg_issuer_consumer.RUNTIME_PG_CORE_ROOT:
         if not (
             seam.kind == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
-            and (seam.from_owner, seam.to_owner) == ("runtime", "harness")
+            and (seam.from_owner, seam.to_owner) == ("//services/runtime", "harness")
             and seam.contract_ref
             == "services/harness/tests/original_pg_issuer_native_fixture.py"
             and seam.allowed_fragment in {

@@ -1,5 +1,6 @@
 """Behavioral laws at the actual repository verification selector and sharder."""
 from collections import Counter
+import json
 from pathlib import Path
 import sys
 import tomllib
@@ -112,10 +113,29 @@ def selection(paths):
     )
 
 
+def test_network_formal_consumes_only_exact_management_units():
+    # Read the proof inputs independently of the declared dependency edges.
+    bindings = HERE.parents[1] / "platform/network/tests/control-plane-source-bindings.json"
+    units = json.loads(bindings.read_text(encoding="utf-8"))["managementUnits"]
+    paths = {unit["sourcePath"] for unit in units}
+    assert len(paths) == len(units) == 3
+    network, = (name for name, root in ROOTS.items() if root == "platform/network/")
+    for path in sorted(paths):
+        exact = convergence_plan.build_plan(changed_files=[path])
+        adjacent = convergence_plan.build_plan(changed_files=[path + ".old"])
+        # OrdivonR21.impact_relabel_test_delta adds a test, never a product edge.
+        for key in ("directOwners", "scopeIds", "declaredInteractionEdges"):
+            assert exact[key] == adjacent[key]
+        assert set(exact["taskLocalTestConsumers"]) == set(adjacent["taskLocalTestConsumers"]) | {network}
+        assert exact["queueVerifyTasks"].count(TASKS_BY_OWNER[network]) == 1
+        assert network not in adjacent["verificationOwners"]
+        assert set(exact["verificationOwners"]) == set(adjacent["verificationOwners"]) | {network}
+
+
 def test_exact_finance_consumer_survives_equivalent_path():
     path = "domains/finance/scripts/strategic_contribution_brief.py"
     original = selection([path])
-    assert "composition:verify" in original[3]
+    assert "//packages/composition:verify" in original[3]
     assert selection(["./" + path]) == original
 
 

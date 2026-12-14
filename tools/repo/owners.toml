@@ -13,19 +13,9 @@ root = "catalogs/capabilities/"
 verify_task = "capability-catalog:verify"
 
 [[owners]]
-name = "composition"
-root = "packages/composition/"
-verify_task = "composition:verify"
-
-[[owners]]
 name = "control-plugin"
 root = "extensions/ordivon-control-plane/"
 verify_task = "control-plugin:verify"
-
-[[owners]]
-name = "runtime"
-root = "services/runtime/"
-verify_task = "runtime:verify"
 
 [[owners]]
 name = "host"
@@ -43,11 +33,6 @@ queue_verify_task = "harness:queue"
 name = "gateway"
 root = "services/gateway/"
 verify_task = "gateway:verify"
-
-[[owners]]
-name = "skills"
-root = "extensions/chatgpt-skills-mcp/"
-verify_task = "skills:verify"
 
 [[owners]]
 name = "workstation"
@@ -69,16 +54,6 @@ queue_verify_task = "artifact:queue"
 name = "preservation"
 root = "capabilities/preservation/"
 verify_task = "preservation:verify"
-
-[[owners]]
-name = "finance"
-root = "domains/finance/"
-verify_task = "finance:verify"
-
-[[owners]]
-name = "data"
-root = "packages/data/"
-verify_task = "data:verify"
 
 [[owners]]
 name = "chaoxing-autosign"

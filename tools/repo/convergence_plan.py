@@ -70,8 +70,8 @@ def load_dependency_graph(
     # call supplies the subject explicitly, including a possibly empty tuple.
     if owners is None:
         owners = affected_owners.verification_projects()
-    names = {owner.name for owner in owners}
-    graph = {name: set() for name in names}
+    roots = {owner.name: owner.root for owner in owners}
+    graph = {name: set() for name in roots}
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     if data.get("schema_version") != 1:
         raise ValueError("dependency contract schema_version must be 1")
@@ -86,10 +86,11 @@ def load_dependency_graph(
             raise ValueError(f"dependency seam {index} must be a table")
         left = seam.get("from_owner")
         right = seam.get("to_owner")
-        if left not in names or right not in names:
+        if left not in roots or right not in roots:
             raise ValueError(f"dependency seam {index} references unknown owner: {left!r}->{right!r}")
         if left == right:
             raise ValueError(f"dependency seam {index} must cross owner boundaries")
+        consumer_root, provider_root = roots[left], roots[right]
         # A pinned upstream verifier is a Tool dependency, not a live
         # Runtime/Composition consumer edge. Admit only its exact declared
         # public toolchain source; other kinds retain conservative closure.
@@ -99,16 +100,16 @@ def load_dependency_graph(
             # wildcard (which could erase an actual Runtime dependency).
             approved_tool_consumers = {
                 (
-                    "composition", "runtime", "packages/composition/mise.toml",
+                    "packages/composition/", "services/runtime/", "packages/composition/mise.toml",
                     "../../services/runtime", "services/runtime/formal/README.md",
                 ),
                 (
-                    "harness", "runtime", "services/harness/mise.toml",
+                    "services/harness/", "services/runtime/", "services/harness/mise.toml",
                     "../../services/runtime", "services/runtime/formal/README.md",
                 ),
             }
             declared = (
-                left, right, seam.get("source_glob"),
+                consumer_root, provider_root, seam.get("source_glob"),
                 seam.get("allowed_fragment"), seam.get("contract_ref"),
             )
             if declared not in approved_tool_consumers:
@@ -120,15 +121,12 @@ def load_dependency_graph(
             # to downgrade a live Owner dependency to read-only. Existing
             # READ_ONLY_OWNER_PROJECTION runtime consumers retain their graph
             # edge and mandatory verification closure.
-            reference_root = next(
-                owner.root for owner in owners if owner.name == right
-            )
             if (
-                left != "capability-catalog"
+                consumer_root != "catalogs/capabilities/"
                 or seam.get("source_glob") != "catalogs/capabilities/ele/studies.py"
                 or seam.get("contract_ref") != "catalogs/capabilities/ele/README.md"
                 or not isinstance(seam.get("allowed_fragment"), str)
-                or not seam["allowed_fragment"].startswith(reference_root)
+                or not seam["allowed_fragment"].startswith(provider_root)
             ):
                 raise ValueError("unapproved source-only research projection seam")
             continue
@@ -139,7 +137,7 @@ def load_dependency_graph(
         # source+module+contract witness rather than an Owner-pair wildcard.
         if (
             seam.get("kind") == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
-            and (left, right) == ("gateway", "harness")
+            and (consumer_root, provider_root) == ("services/gateway/", "services/harness/")
         ):
             source = "services/gateway/tests/test_pg_real_runtime_owner.py"
             contract = (
@@ -177,7 +175,7 @@ def load_dependency_graph(
         # production Runtime-Harness owner-component dependency.
         if (
             seam.get("kind") == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
-            and (left, right) == ("runtime", "harness")
+            and (consumer_root, provider_root) == ("services/runtime/", "services/harness/")
         ):
             # The original Harness issuer is a *physical test behavior*,
             # not a permanent file address. Its bounded Rust owner source
@@ -226,12 +224,6 @@ def load_dependency_graph(
             # contract without establishing a bidirectional business edge.
             # Derive the finite consumer/provider roots from the existing
             # mechanical Owner manifest, not one hard-coded test filename.
-            consumer_root = next(
-                owner.root for owner in owners if owner.name == left
-            )
-            provider_root = next(
-                owner.root for owner in owners if owner.name == right
-            )
             source = seam.get("source_glob")
             fragment = seam.get("allowed_fragment")
             contract = seam.get("contract_ref")

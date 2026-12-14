@@ -7,7 +7,8 @@ import os
 import re
 import subprocess
 import tomllib
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Iterable
@@ -22,6 +23,19 @@ class Owner:
     root: str
     task: str
     queue_task: str
+    # Only the queried Git tree can witness a retired route's root wrapper.
+    delegated_by: str | None = field(default=None, kw_only=True, compare=False)
+
+
+def root_delegates(declared: dict) -> dict[str, str]:
+    """Unambiguous single-target root wrappers, without any other behavior."""
+    delegates = {}
+    for name, row in declared.items():
+        match row:
+            case {"depends": [str(target)]} if len(row) == 1 and target.startswith("//"):
+                delegates[name] = target
+    counts = Counter(delegates.values())
+    return {name: target for name, target in delegates.items() if counts[target] == 1}
 
 
 def load_owners(path: Path = MANIFEST_PATH) -> tuple[Owner, ...]:
@@ -143,8 +157,17 @@ def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> tuple[tuple[str, 
     for row in mapping["mappings"]:
         for old, new in deployed_source_moves(row):
             owner = by_root.get(new)
-            if owner is None or owner.name != row.get("owner"):
+            if owner is None:
                 continue
+            former = row.get("owner")
+            if owner.name != former:
+                tasks = row.get("verifyTasks")
+                if (not isinstance(former, str) or not former
+                        or owner.name != "//" + new.rstrip("/")
+                        or owner.task != owner.name + ":verify"
+                        or owner.delegated_by != former + ":verify"
+                        or not isinstance(tasks, list) or owner.delegated_by not in tasks):
+                    continue
             if (root / old).exists() or not (root / new).is_dir():
                 continue
             aliases.append((old, owner))
@@ -220,12 +243,17 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
         and (root[:-1] in configured or root.split("/")[0] + "/*" in configured)
     }
     load_git_blobs(git, list(projects.values()), blobs)
+    declared = config.get("tasks", {})
+    wrappers = {
+        target: name for name, target in root_delegates(declared).items()
+    } if isinstance(declared, dict) else {}
     result = []
     for root, oid in sorted(projects.items()):
         tasks = tomllib.loads(blobs[oid].decode()).get("tasks")
         if isinstance(tasks, dict) and isinstance(tasks.get("verify"), (str, list, dict)):
             name = "//" + root[:-1]
-            result.append(Owner(name, root, name + ":verify", name + ":verify"))
+            task = name + ":verify"
+            result.append(Owner(name, root, task, task, delegated_by=wrappers.get(task)))
     return tuple(result)
 
 
@@ -361,14 +389,14 @@ def owners_for_paths(
                 for path in normalized
                 if previous_owner.name == owner.name
             )
-            or (history_consumer_changed and owner.name == "composition")
-            or (project_skill_consumer_changed and owner.name == "skills")
-            or (knowledge_catalog_consumer_changed and owner.name == "composition")
-            or (episode_input_changed and owner.name == "experimental-episode-store")
-            or (data_input_changed and owner.name == "data")
+            or ((history_consumer_changed or knowledge_catalog_consumer_changed)
+                and owner.root == "packages/composition/")
+            or (project_skill_consumer_changed and owner.root == "extensions/chatgpt-skills-mcp/")
+            or (episode_input_changed and owner.root == "studies/experimental-episodes/episode-store/")
+            or (data_input_changed and owner.root == "packages/data/")
             # Tagged Runtime release builds and attests Runtime artifacts.
             or (
-                owner.name == "runtime"
+                owner.root == "services/runtime/"
                 and ".github/workflows/runtime-release.yml" in normalized
             )
         ):

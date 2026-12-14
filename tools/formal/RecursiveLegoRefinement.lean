@@ -970,6 +970,21 @@ theorem impact_relabel {α β : Type} (f : α → β)
       exact ImpactReach.successor a b (ih a ha) ((he a b).mpr (by rw [ha, eq]; exact e))
   exact or_congr ⟨forward x, fun h => back (f x) h x rfl⟩ (ht x)
 
+-- A newly observed test read adds only its consumer. Even after changing
+-- project names, there is no closure step from the added tests to products.
+theorem impact_relabel_test_delta {α β : Type} (f : α → β)
+    (covers : ∀ y, ∃ x, f x = y)
+    (edge : α → α → Prop) (edge' : β → β → Prop)
+    (roots tests : α → Prop) (roots' tests' added : β → Prop)
+    (hr : ∀ x, roots x ↔ roots' (f x))
+    (he : ∀ x y, edge x y ↔ edge' (f x) (f y))
+    (ht : ∀ x, tests' (f x) ↔ tests x ∨ added (f x)) (x : α) :
+    (ImpactReach edge' roots' (f x) ∨ tests' (f x)) ↔
+      (ImpactReach edge roots x ∨ tests x) ∨ added (f x) := by
+  have transport := impact_relabel f covers edge edge' roots
+    (fun a => tests a ∨ added (f a)) roots' tests' hr he (fun a => (ht a).symm) x
+  exact transport.symm.trans or_assoc.symm
+
 -- The three-valued result distinguishes RECHECK, UNKNOWN and mere reuse
 -- CANDIDATE. The logical status is not a verifier PASS or proof-admission.
 inductive ImpactStanding where
@@ -1059,6 +1074,7 @@ end OrdivonR21
 #print axioms OrdivonR21.impact_monotone_in_declared_edges
 #print axioms OrdivonR21.impact_add_closed_roots
 #print axioms OrdivonR21.impact_relabel
+#print axioms OrdivonR21.impact_relabel_test_delta
 #print axioms OrdivonR21.recheck_dominates_unknown
 #print axioms OrdivonR21.unrelated_lego_not_impacted
 

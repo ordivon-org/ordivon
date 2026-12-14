@@ -73,7 +73,7 @@ class ShardQueueTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "required native tool manifest absent"):
             ci_owner_toolroots.project([task], {task: "packages/probe"}, {}.get)
         with self.assertRaisesRegex(ValueError, "unknown selected"):
-            ci_owner_shards.shard_queue(["//services/runtime:verify"])
+            ci_owner_shards.shard_queue(["//services/host:verify"])
 
     def test_native_task_group_observation_rejects_unqualified_frames(self) -> None:
         from ci_owner_task_observation import observe_task_groups
@@ -254,7 +254,7 @@ class ShardQueueTests(unittest.TestCase):
             ([security], security_roots),
             (["security:verify"], None),
             (["gateway:verify", "security:verify"], None),
-            (["data:verify"], ["packages/data", "tools/formal"]),
+            (["//packages/data:verify"], ["packages/data", "tools/formal"]),
             ([], []),
         ):
             with self.subTest(selected=selected), tempfile.TemporaryDirectory() as td:
@@ -449,10 +449,12 @@ class ShardQueueTests(unittest.TestCase):
             registry.mkdir(parents=True)
             for name in ("ci_owner_toolroots.py", "ci_mise_source_witness.py", "affected_owners.py", "owners.toml"):
                 shutil.copy2(root / "tools/repo" / name, registry / name)
-            (repo / "mise.toml").write_text("monorepo_root = true\n")
+            (repo / "mise.toml").write_text(
+                'monorepo_root = true\n[monorepo]\nconfig_roots = ["services/*"]\n'
+            )
             runtime = repo / "services/runtime/mise.toml"
             runtime.parent.mkdir(parents=True)
-            runtime.write_text('[tools]\npython = "current"\n')
+            runtime.write_text('[tools]\npython = "current"\n[tasks.verify]\nrun = "true"\n')
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
             subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test",
@@ -466,7 +468,7 @@ class ShardQueueTests(unittest.TestCase):
             trace = temp / "trace"
             env = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"],
                        RUNNER_TEMP=str(temp), TRACE=str(trace),
-                       OWNER_TASKS_JSON=json.dumps(["runtime:verify"]))
+                       OWNER_TASKS_JSON=json.dumps(["//services/runtime:verify"]))
             env.pop("GITHUB_SHA", None)
             def invoke():
                 trace.write_text("")
@@ -574,13 +576,17 @@ class ShardQueueTests(unittest.TestCase):
         from unittest.mock import patch
         from ci_owner_cost_frontier import cost_frontier
 
-        for alias, target in (
-            ("web:verify", "//apps/web:verify"),
-            ("media:verify", "//capabilities/media:verify"),
-            ("security:verify", "//platform/security:verify"),
-        ):
+        current = {p.queue_task for p in affected_owners.verification_projects()}
+        migrated = {alias: target for alias, target in ci_owner_shards.root_delegates().items()
+                    if target in current and alias not in current}
+        self.assertTrue({"game:verify", "media:verify", "web:verify", "security:verify",
+                         "runtime:verify", "finance:verify", "data:verify",
+                         "composition:verify", "skills:verify"} <= migrated.keys())
+        for alias, target in migrated.items():
             with self.subTest(alias=alias):
-                self.assertNotIn(alias, ci_owner_shards.HISTORICAL_SECONDS)
+                if alias not in ci_owner_shards.HISTORICAL_SECONDS:
+                    self.assertEqual(ci_owner_shards.placement_seconds([target]),
+                                     {target: ci_owner_shards.DEFAULT_SECONDS})
                 with self.assertRaises(ValueError):
                     ci_owner_shards.shard_queue([alias])
                 self.assertEqual(ci_owner_shards.shard_queue([target])["include"][0]["tasks"], [target])
@@ -595,7 +601,7 @@ class ShardQueueTests(unittest.TestCase):
             {}, {"web:verify": {**pure, "run": "extra"}},
             {"web:verify": {"depends": ["//apps/web:verify", "other"]}},
             {"web:verify": {"depends": ["//apps/missing:verify"]}},
-            {"web:verify": {"depends": ["//services/runtime:verify"]}},
+            {"web:verify": {"depends": ["//services/host:verify"]}},
             {"web:verify": pure, "other:verify": pure},
         ):
             with self.subTest(declared=declared), patch.object(
@@ -609,8 +615,9 @@ class ShardQueueTests(unittest.TestCase):
         legacy, native = "game:verify", "//domains/game:verify"
         self.assertEqual(ci_owner_shards.HISTORICAL_SECONDS[legacy], 238)
         self.assertNotIn(native, ci_owner_shards.HISTORICAL_SECONDS)
-        selected = ["runtime:verify", native, "finance:verify", "workstation:ci"]
-        expected = dict(zip(selected, [285, 238, 89, 12]))
+        selected = ["//services/runtime:verify", native, "//domains/finance:verify",
+                    "//packages/composition:verify", "workstation:ci"]
+        expected = dict(zip(selected, [285, 238, 89, 29, 12], strict=True))
         self.assertEqual(ci_owner_shards.placement_seconds(selected), expected)
         for cap in range(1, ci_owner_shards.MAX_SHARDS + 1):
             self.assertEqual(ci_owner_shards.shard_queue(selected, cap),
@@ -636,20 +643,20 @@ class ShardQueueTests(unittest.TestCase):
                 cost_frontier(rejected, dict.fromkeys(rejected, 1), 0)
 
     def test_explicit_cost_scenario_changes_placement_not_obligations(self) -> None:
-        tasks = ["runtime:verify", "//domains/game:verify", "finance:verify"]
+        tasks = ["//services/runtime:verify", "//domains/game:verify", "//domains/finance:verify"]
         weights = dict(zip(tasks, (100, 900, 300)))
         result = ci_owner_shards.shard_queue(tasks, 2, task_weights=weights)
         self.assertEqual(result["include"], [
             {"shard": 0, "tasks": ["//domains/game:verify"]},
-            {"shard": 1, "tasks": ["finance:verify", "runtime:verify"]},
+            {"shard": 1, "tasks": ["//domains/finance:verify", "//services/runtime:verify"]},
         ])
         self.assertEqual(result, ci_owner_shards.shard_queue(
             list(reversed(tasks)) + ["formal:verify"], 2, task_weights=weights))
         for bad in ({}, {**weights, "formal:verify": 1},
-                    {**weights, "runtime:verify": True},
-                    {**weights, "runtime:verify": -1},
-                    {**weights, "runtime:verify": 0},
-                    {**weights, "runtime:verify": 1.0}):
+                    {**weights, "//services/runtime:verify": True},
+                    {**weights, "//services/runtime:verify": -1},
+                    {**weights, "//services/runtime:verify": 0},
+                    {**weights, "//services/runtime:verify": 1.0}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 ci_owner_shards.shard_queue(tasks, 2, task_weights=bad)
 
