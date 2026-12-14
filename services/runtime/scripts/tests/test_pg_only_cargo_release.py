@@ -3,11 +3,16 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from runtime_test_git_fixtures import initialize_git_repository, write_executable
+from runtime_test_release_fixtures import cargo_fixture_target_setup, fake_cargo_for_default_release
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -31,24 +36,68 @@ class PgOnlyReleaseBuildContract(unittest.TestCase):
                 data = tomllib.loads((crates / name / "Cargo.toml").read_text())
                 self.assertEqual(data["features"]["default"], features)
 
-    def test_two_native_binaries_do_not_share_all_features_invocation(self) -> None:
+    def test_explicit_native_targets_select_only_their_own_cargo_invocations(self) -> None:
         cargo = Path("/opt/cargo/bin/cargo")
         dest = Path("/var/cache/ordivon/commit/release")
-        cmds = _deploy["candidate_build_commands"](
-            cargo, dest, ["ordivon-runtime-pg", "ordivon-runtime-runner"],
-            explicit_binary_selection=True,
-        )
-        self.assertEqual(len(cmds), 2)
-        for cmd in cmds:
-            self.assertEqual(cmd[:3], [str(cargo), "build", "--release"])
-            self.assertIn("--locked", cmd)
-            self.assertIn("--no-default-features", cmd)
-            self.assertNotIn("--all-features", cmd)
-            self.assertEqual(cmd[-2:], ["--target-dir", str(dest.parent)])
-        self.assertEqual(cmds[0][cmds[0].index("-p") + 1], "ordivon-runtime-mcp")
-        self.assertEqual(cmds[0][cmds[0].index("--features") + 1], "postgres-runtime")
-        self.assertEqual(cmds[1][cmds[1].index("-p") + 1], "ordivon-runtime-core")
-        self.assertEqual(cmds[1][cmds[1].index("--features") + 1], "postgres-registry-admission")
+        pg, runner = "ordivon-runtime-pg", "ordivon-runtime-runner"
+        expected = {
+            pg: [str(cargo), "build", "--release", "--locked", "-p",
+                 "ordivon-runtime-mcp", "--bin", pg, "--no-default-features",
+                 "--features", "postgres-runtime", "--target-dir", str(dest.parent)],
+            runner: [str(cargo), "build", "--release", "--locked", "-p",
+                     "ordivon-runtime-core", "--bin", runner, "--no-default-features",
+                     "--features", "postgres-registry-admission", "--target-dir", str(dest.parent)],
+        }
+        for names in ([pg], [runner], [pg, runner], [runner, pg]):
+            with self.subTest(names=names):
+                cmds = _deploy["candidate_build_commands"](
+                    cargo, dest, names, explicit_binary_selection=True,
+                )
+                self.assertEqual(cmds, [expected[name] for name in (pg, runner) if name in names])
+
+    def test_prepare_publishes_only_the_requested_native_artifact(self) -> None:
+        for binary, package, feature in (
+            ("ordivon-runtime-pg", "ordivon-runtime-mcp", "postgres-runtime"),
+            ("ordivon-runtime-runner", "ordivon-runtime-core", "postgres-registry-admission"),
+        ):
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                repo = root / "repo"
+                initialize_git_repository(repo, remote=False)
+                commit = subprocess.check_output(
+                    ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True,
+                ).strip()
+                cargo = fake_cargo_for_default_release(root)
+                # Substitute only compilation; retain real Git, prepare and manifest publication.
+                expected = f"build --release --locked -p {package} --bin {binary} --no-default-features --features {feature} --target-dir "
+                write_executable(
+                    cargo,
+                    "#!/bin/sh\nset -eu\n"
+                    'if [ "${1:-}" = --version ]; then printf "cargo 1.95.0 (test)\\nrelease: 1.95.0\\n"; exit 0; fi\n'
+                    '[ "$#" -eq 12 ] || exit 65\n'
+                    f'case "$*" in "{expected}"*) ;; *) exit 65;; esac\n'
+                    + cargo_fixture_target_setup(root)
+                    + f'printf "{binary}-candidate" > "$target/release/{binary}"\n'
+                    + f'chmod 755 "$target/release/{binary}"\n',
+                )
+                candidate = root / "candidate/release"
+                manifest = root / "manifest.json"
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "ordivon-runtime-deploy"), "prepare",
+                     "--source-repo", str(repo), "--commit", commit,
+                     "--candidate-dir", str(candidate), "--candidate-manifest", str(manifest),
+                     "--cargo", str(cargo), "--binary", binary],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                record = json.loads(manifest.read_text())
+                self.assertEqual([row["name"] for row in record["artifacts"]], [binary])
+                self.assertEqual([row["name"] for row in record["binaries"]], [binary])
+                self.assertEqual(sorted(x.name for x in candidate.iterdir()), [binary])
+                artifact = candidate / binary
+                self.assertEqual(record["artifacts"][0]["digest"],
+                                 "sha256:" + hashlib.sha256(artifact.read_bytes()).hexdigest())
+                self.assertNotIn("runtimePolicy", record)
 
     def test_legacy_profiles_keep_the_previous_build_contract(self) -> None:
         cargo = Path("/opt/cargo/bin/cargo")
