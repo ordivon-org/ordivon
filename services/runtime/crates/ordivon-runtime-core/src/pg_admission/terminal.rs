@@ -1,5 +1,6 @@
 //! PostgreSQL admission owner: terminal.
 use super::*;
+use crate::runtime::{AttemptState, ReservationContract, ReservationState};
 
 impl PgAdmissionStore {
     /// Exact no-Artifact terminal/Job/reservation/event atomicity, no runner or
@@ -39,13 +40,27 @@ impl PgAdmissionStore {
                 .expected_source_sha256
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit())
-            || !matches!(
-                i.terminal_state.as_str(),
-                "succeeded" | "failed" | "timed_out" | "cancelled" | "lost" | "orphaned"
-            )
         {
             return Err(PgAdmissionError::InvalidInput);
         }
+        let target = AttemptState::known_db_state(&i.terminal_state)
+            .and_then(|state| ReservationContract::terminal_target(state).ok())
+            .ok_or(PgAdmissionError::InvalidInput)?;
+        // The proposal is frozen evidence. Re-read the current writer epoch,
+        // Attempt/CAS fences and any competing result in a fresh transaction.
+        // Never re-run the Launcher, native observation or publication here.
+        retry_aborted_transaction(
+            || self.commit_terminal_once(i, artifacts, target),
+            |e| matches!(e, PgAdmissionError::Database(err) if serialization_abort(err)),
+            std::thread::sleep,
+        )
+    }
+    fn commit_terminal_once(
+        &mut self,
+        i: &PgTerminalNoArtifacts,
+        artifacts: &[PgArtifactRegistration],
+        target: ReservationState,
+    ) -> Result<PgTerminalOutcome, PgAdmissionError> {
         let mut tx = self
             .client
             .build_transaction()
@@ -65,14 +80,14 @@ impl PgAdmissionStore {
         }
         require_pg_writer_epoch(&mut tx, &i.expected_source_sha256, true)?;
         let current=tx.query_opt(
-            "SELECT job_id,state,result_digest,row_version,unit_name,launch_token_digest,bundle_digest FROM attempts WHERE attempt_id=$1 FOR UPDATE",
+            "SELECT job_id,state,result_digest,row_version,unit_name,launch_token_digest,bundle_digest,termination_intent,started_at_ms FROM attempts WHERE attempt_id=$1 FOR UPDATE",
             &[&i.attempt_id])?.ok_or(PgAdmissionError::InvalidInput)?;
         let job_id: String = current.get(0);
         let previous: String = current.get(1);
         let digest: Option<String> = current.get(2);
         let version: i64 = current.get(3);
         let job = tx.query_one(
-            "SELECT resolution,current_attempt_id,workspace_snapshot_json FROM jobs WHERE job_id=$1 FOR UPDATE",
+            "SELECT resolution,current_attempt_id,workspace_snapshot_json,desired_state FROM jobs WHERE job_id=$1 FOR UPDATE",
             &[&job_id],
         )?;
         let job_resolution: Option<String> = job.get(0);
@@ -97,16 +112,18 @@ impl PgAdmissionStore {
                     && row.get::<_, bool>(6) == a.truncated
                     && row.get::<_, i64>(7) == a.created_at_ms
             });
-        if matches!(
-            previous.as_str(),
-            "succeeded" | "failed" | "timed_out" | "cancelled" | "lost" | "orphaned"
-        ) {
+        if AttemptState::known_db_state(&previous).is_some_and(AttemptState::is_terminal) {
             if previous == i.terminal_state
                 && digest.as_deref() == Some(&i.result_digest)
                 && job_resolution.as_deref() == Some(&i.terminal_state)
                 && same_artifacts
             {
-                tx.commit().map_err(|_| PgAdmissionError::UnknownCommit)?;
+                if current_attempt.is_some()
+                    || Self::coherent_reservation(&mut tx, &i.attempt_id)? != Some(target)
+                {
+                    return Err(PgAdmissionError::Blocked);
+                }
+                tx.commit().map_err(terminal_commit_error)?;
                 return Ok(PgTerminalOutcome::Existing(job_id));
             }
             return Err(PgAdmissionError::IdempotencyConflict);
@@ -146,11 +163,42 @@ impl PgAdmissionStore {
             == Some("windows_native_launcher_v1");
         let native_name = format!("Ordivon.{}", i.attempt_id);
         let original_native: String = current.get(4);
+        let mut windows_admission_cancel = false;
         if declared_native || original_native == native_name {
             if original_native != native_name {
                 return Err(PgAdmissionError::Blocked);
             }
-            if matches!(
+            if previous == "accepted" && i.terminal_state == "cancelled" {
+                // The dispatch fence, not a nonexistent Windows process, is the
+                // authority for this distinct terminal case. Validate the original
+                // stop event and exact receipt inside the same terminal CAS.
+                if job.get::<_, String>(3) != "cancelled"
+                    || current.get::<_, String>(7) != "stop_requested"
+                    || current.get::<_, Option<i64>>(8).is_some()
+                    || i.reason_code != "CANCELLED_BEFORE_DISPATCH"
+                    || i.exit_code.is_some()
+                {
+                    return Err(PgAdmissionError::Blocked);
+                }
+                if !pre_dispatch_stop_fence(
+                    &mut tx,
+                    &job_id,
+                    &i.attempt_id,
+                    i.finished_at_ms,
+                    None,
+                )? {
+                    return Err(PgAdmissionError::Blocked);
+                }
+                let (_, expected) =
+                    pre_dispatch_cancel_evidence(&job_id, &i.attempt_id, i.finished_at_ms)
+                        .map_err(|_| PgAdmissionError::InvalidInput)?;
+                if i.result_digest != expected.digest
+                    || artifacts != std::slice::from_ref(&expected)
+                {
+                    return Err(PgAdmissionError::Blocked);
+                }
+                windows_admission_cancel = true;
+            } else if matches!(
                 i.terminal_state.as_str(),
                 "succeeded" | "failed" | "timed_out" | "cancelled"
             ) {
@@ -187,26 +235,27 @@ impl PgAdmissionStore {
                 &a.digest,&a.media_type,&a.byte_length,&a.truncated,&a.created_at_ms],
             )?;
         }
-        if i.terminal_state == "orphaned" {
-            let count=tx.execute(
-                "UPDATE concurrency_reservations SET state='held_orphaned',release_reason=$1,state_observed_at_ms=$2 WHERE attempt_id=$3 AND state IN ('active','held_orphaned')",
-                &[&i.reason_code,&i.finished_at_ms,&i.attempt_id])?;
-            if count != 1 {
-                return Err(PgAdmissionError::Blocked);
-            }
-        } else {
-            let count=tx.execute(
-                "UPDATE concurrency_reservations SET state='released',released_at_ms=$1,release_reason=$2,state_observed_at_ms=$1 WHERE attempt_id=$3 AND state IN ('active','held_orphaned')",
-                &[&i.finished_at_ms,&i.reason_code,&i.attempt_id])?;
-            if count != 1 {
-                return Err(PgAdmissionError::Blocked);
-            }
-        }
-        tx.execute("UPDATE job_allocations SET state='released',released_at_ms=$1 WHERE attempt_id=$2 AND state='active'", &[&i.finished_at_ms,&i.attempt_id])?;
-        tx.query_one(
-            "SELECT pg_notify('ordivon_runtime_schedule',current_schema())",
-            &[],
+        // A terminal Attempt need not be physically quiet. While held,
+        // keep any exact resource / GPU / Workspace lease charged to its
+        // original owner. Never fabricate one for a pre-allocation Attempt.
+        let released_at = (target == ReservationState::Released).then_some(i.finished_at_ms);
+        let changed = tx.execute(
+            "UPDATE concurrency_reservations SET state=$1,released_at_ms=$2,release_reason=$3,state_observed_at_ms=$4
+             WHERE attempt_id=$5 AND state='active' AND released_at_ms IS NULL
+             AND NOT EXISTS(SELECT 1 FROM job_allocations WHERE attempt_id=$5
+                 AND (state<>'active' OR released_at_ms IS NOT NULL))",
+            &[&target.as_db(), &released_at, &i.reason_code, &i.finished_at_ms, &i.attempt_id],
         )?;
+        if changed != 1 {
+            return Err(PgAdmissionError::Blocked);
+        }
+        if let Some(released_at) = released_at {
+            tx.execute("UPDATE job_allocations SET state='released',released_at_ms=$1 WHERE attempt_id=$2 AND state='active'", &[&released_at,&i.attempt_id])?;
+            tx.query_one(
+                "SELECT pg_notify('ordivon_runtime_schedule',current_schema())",
+                &[],
+            )?;
+        }
         let changed=tx.execute(
             "UPDATE jobs SET resolution=$1,current_attempt_id=NULL,row_version=row_version+1 WHERE job_id=$2 AND resolution IS NULL",
             &[&i.terminal_state,&job_id])?;
@@ -221,9 +270,26 @@ impl PgAdmissionStore {
             .get(0);
         let items = [
             (
-                "PROCESS_EXITED",
-                "SYSTEM_OBSERVED",
-                if artifacts.is_empty() {
+                if windows_admission_cancel {
+                    "NATIVE_HANDOFF_PREVENTED"
+                } else if target == ReservationState::HeldOrphaned {
+                    "RESERVATION_HELD_ORPHANED"
+                } else {
+                    "PROCESS_EXITED"
+                },
+                if windows_admission_cancel || target == ReservationState::HeldOrphaned {
+                    "SYSTEM_DERIVED"
+                } else {
+                    "SYSTEM_OBSERVED"
+                },
+                if windows_admission_cancel {
+                    serde_json::json!({
+                        "resultDigest":i.result_digest,
+                        "dispatchIssued":false,
+                        "nativeCallIssued":false,
+                        "artifactSetDigest":pg_artifact_manifest_digest(artifacts)
+                    })
+                } else if artifacts.is_empty() {
                     serde_json::json!({"resultDigest":i.result_digest,"exitCode":i.exit_code})
                 } else {
                     serde_json::json!({
@@ -248,7 +314,21 @@ impl PgAdmissionStore {
                   &(start+n as i64),event_type,origin,&previous,&i.terminal_state,
                   &i.reason_code,&encoded,&digest,&i.finished_at_ms])?;
         }
-        tx.commit().map_err(|_| PgAdmissionError::UnknownCommit)?;
+        tx.commit().map_err(terminal_commit_error)?;
         Ok(PgTerminalOutcome::Committed(job_id))
+    }
+}
+
+fn serialization_abort(error: &postgres::Error) -> bool {
+    error.code() == Some(&postgres::error::SqlState::T_R_SERIALIZATION_FAILURE)
+}
+
+fn terminal_commit_error(error: postgres::Error) -> PgAdmissionError {
+    // A server-reported 40001 at COMMIT also proves rollback. A connection
+    // failure does not: keep the unknown outcome for explicit reconciliation.
+    if serialization_abort(&error) {
+        PgAdmissionError::Database(error)
+    } else {
+        PgAdmissionError::UnknownCommit
     }
 }

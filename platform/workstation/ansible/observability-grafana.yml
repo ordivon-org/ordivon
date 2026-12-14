@@ -98,11 +98,20 @@
         masked: false
         state: stopped
         daemon_reload: true
+      when: not (ordivon_heavy_observability_acceptance | bool)
 
     - name: Require explicit heavy observability activation before Grafana acceptance
       ansible.builtin.command:
         argv: [/usr/bin/systemctl, is-active, --quiet, ordivon-observability-heavy.target]
       changed_when: false
+      when: ordivon_heavy_observability_acceptance | bool
+
+    - name: Ensure Grafana is running for explicit profile acceptance
+      ansible.builtin.systemd_service:
+        name: ordivon-grafana.service
+        masked: false
+        state: started
+        daemon_reload: true
       when: ordivon_heavy_observability_acceptance | bool
 
     - name: Wait for Grafana health endpoint

@@ -27,19 +27,12 @@ impl RuntimeServer {
         let runtime = self.state.runtime.clone();
         let global_execution_limit = self.state.execution.global_limit;
         let structured_release_configured = self.state.release.is_some();
-        let input_ingress_authorities = self
-            .state
-            .input_ingress
-            .as_ref()
-            .map(|config| config.authorities.clone())
-            .unwrap_or_default();
         let credential_materialization_bindings = self.credential_materialization_binding_names();
         self.run_core("runtime.describe", move || {
             Ok(RuntimeDescribeResult::from_capabilities(
                 runtime.capabilities(),
                 global_execution_limit,
                 structured_release_configured,
-                input_ingress_authorities,
                 credential_materialization_bindings,
             ))
         })
@@ -68,28 +61,6 @@ impl RuntimeServer {
             server.perform_credential_materialization(&principal.principal, request)
         })
         .await
-    }
-
-    #[tool(
-        name = "input.ingest",
-        description = "Admit one exact external file into an explicitly ingress-enabled operator InputAuthority through a private Runtime staging boundary and Workstation-owned digest-fenced materializer. This adapter is disabled unless separately operator-configured; ordinary InputAuthority presence never grants upload authority. The temporary download URL is not persisted or passed to Workstation. expectedSha256 is verified before Workstation commit, and Workstation independently enforces no-overwrite/path/digest rules. A committed receipt proves byte materialization only, not domain acceptance or provider identity.",
-        output_schema = rmcp::handler::server::tool::schema_for_output::<ToolOutcome<InputIngressToolResult>>(),
-        annotations(
-            title = "Ingest exact external input",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = true
-        )
-    )]
-    async fn input_ingest(
-        &self,
-        Parameters(request): Parameters<InputIngressToolRequest>,
-    ) -> ToolOutcome<InputIngressToolResult> {
-        match self.perform_input_ingress(request).await {
-            Ok(result) => ToolOutcome::Success(result),
-            Err(error) => ToolOutcome::Error(error),
-        }
     }
 
     #[tool(
@@ -356,7 +327,7 @@ impl RuntimeServer {
 
     #[tool(
         name = "workspace.open",
-        description = "Resolve a local revision and create one detached Git Workspace. On PostgreSQL Linux Runtime, read the returned retentionNotice: four hours is a minimum idle threshold, not a lease; cleanup cadence is operator-configured, not necessarily hourly. Publish deliverables to Git/Artifact. The caller MUST choose and persist a stable workspaceId before sending the open request; omitting it is rejected to prevent duplicate Worktrees after lost responses. Repeating workspace.open is not a general idempotent replay: after an uncertain response, first use workspace.get on that original ID. If it reports an unfinished durable opening, the exact original workspace.open request with that ID can reconcile the pre-recorded Git operation; unrecorded or mismatched physical directories remain rejected. This tool does not fetch remote refs.",
+        description = "Resolve a local revision and create one detached Git Workspace. On PostgreSQL Linux Runtime, read the returned retentionNotice: four hours is a minimum idle threshold, not a lease; cleanup cadence is operator-configured, not necessarily hourly. Publish deliverables to Git/Artifact. The caller MUST choose and persist a stable workspaceId before sending the open request; omitting it is rejected to prevent duplicate Worktrees after lost responses. Repeating workspace.open is not a general idempotent replay: after an uncertain response, first use workspace.get on that original ID. If it reports an unfinished durable opening, the exact original workspace.open request with that ID can reconcile the pre-recorded Git operation; unrecorded or mismatched physical directories remain rejected. This tool does not fetch remote refs. Optional initialClaim is supported only by qualified Linux PG Runtime: the original principal/request-bound Claim must commit before OPEN publication; recover an uncertain birth using the same workspaceId and Claim key. This neither grants Job execution nor Claim release.",
         output_schema = rmcp::handler::server::tool::schema_for_output::<ToolOutcome<CompactWorkspaceOpenResult>>(),
         annotations(
             title = "Open isolated workspace",
@@ -371,8 +342,15 @@ impl RuntimeServer {
         Parameters(request): Parameters<WorkspaceOpenRequest>,
     ) -> ToolOutcome<CompactWorkspaceOpenResult> {
         let runtime = self.state.runtime.clone();
+        let initial_claim = request.initial_claim.is_some();
         let request = request.bind();
         self.run_core("workspace.open", move || {
+            if initial_claim {
+                return Err(ToolError::invalid(
+                    "initialClaim requires the qualified PostgreSQL Runtime",
+                    "initialClaim",
+                ));
+            }
             runtime.open_workspace(&request).map_err(ToolError::from)
         })
         .await

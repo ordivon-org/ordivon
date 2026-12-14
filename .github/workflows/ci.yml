@@ -24,6 +24,7 @@ jobs:
     name: repo-preflight
     outputs:
       shards: ${{ steps.affected.outputs.shards }}
+      gateway_observation_formal: ${{ steps.affected.outputs.gateway_observation_formal }}
       formal: ${{ steps.affected.outputs.formal }}
       has_owner_tasks: ${{ steps.affected.outputs.has_owner_tasks }}
     runs-on: ubuntu-latest
@@ -77,18 +78,15 @@ jobs:
           # producer/contract readset to THIS checked-out Git provider cut.
           # Subject PR_BASE...PR_HEAD is a separate change range, not HEAD.
           qualify_selector_source() {
-            local rel entry
-            if [[ -n "${GITHUB_SHA:-}" ]] &&
-               [[ "$(git --no-replace-objects rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            local cut
+            cut="$(git --no-replace-objects rev-parse HEAD)" || return 1
+            if [[ -n "${GITHUB_SHA:-}" && "$cut" != "$GITHUB_SHA" ]]; then
               return 1
             fi
-            for rel in .github/workflows/ci.yml tools/repo/ci_owner_shards.py tools/repo/ci_pr_execution_range.py tools/repo/convergence_plan.py tools/repo/affected_owners.py tools/repo/pg_issuer_consumer.py tools/repo/owners.toml tools/repo/dependency_contracts.toml tools/formal/verify.py docs/architecture/structure-r2-transition-r1.json mise.toml; do
-              [[ -f "$rel" && ! -L "$rel" ]] || return 1
-              entry="$(git --no-replace-objects ls-tree HEAD -- "$rel")" || return 1
-              [[ "$entry" =~ ^100(644|755)\ blob\ [[:xdigit:]]{40,64}[[:space:]] ]] || return 1
-              [[ "${entry##*$'\t'}" == "$rel" ]] || return 1
-              git --no-replace-objects show "HEAD:$rel" | cmp -s - "$rel" || return 1
-            done
+            # Execute the exact committed qualification code, not a mutable
+            # worktree copy; it qualifies itself and known control inputs.
+            git --no-replace-objects show "$cut:tools/repo/selector_source_contract.py" |
+              python3 - --source-cut "$cut" --scope ci
           }
           qualify_selector_source || {
             echo "ERROR: source selection producer differs from exact Git checkout" >&2
@@ -97,8 +95,11 @@ jobs:
           owners_file="$RUNNER_TEMP/ordivon-affected-owners.txt"
           tasks_file="$RUNNER_TEMP/ordivon-affected-tasks.txt"
           # A conservative full-scope fallback must not consume a stale plan.
+          gateway_witness=true  # Full-scope mode already selects every Owner.
           rm -f -- "$RUNNER_TEMP/ordivon-convergence-plan.json"
           if [[ "$EVENT_NAME" == "workflow_dispatch" || "$EVENT_NAME" == "schedule" ]]; then
+            base=""
+            head=""
             python3 tools/repo/affected_owners.py --all --format names > "$owners_file"
             python3 tools/repo/affected_owners.py --all --format queue-tasks > "$tasks_file"
           else
@@ -125,6 +126,25 @@ jobs:
             else
               plan="$RUNNER_TEMP/ordivon-convergence-plan.json"
               python3 tools/repo/convergence_plan.py --base "$base" --head "$head" > "$plan"
+              gateway_witness=$(python3 - "$plan" <<'PY'
+          import json, sys
+          sys.path.insert(0, "tools/repo")
+          import affected_owners
+          import convergence_plan
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              plan = json.load(handle)
+          required = plan["gatewayOwnerObservationFormal"]
+          gateway = convergence_plan.gateway_observation_project(
+              affected_owners.verification_projects(), plan["changedPaths"]
+          )
+          if required is not (gateway is not None) or (gateway is not None and (
+              gateway.name not in plan["verificationOwners"] or gateway.queue_task not in plan["queueVerifyTasks"]
+          )):
+              raise SystemExit("invalid Gateway witness selection")
+          print(str(required).lower())
+          PY
+              )
               python3 -c 'import json,sys; print(*json.load(open(sys.argv[1], encoding="utf-8"))["verificationOwners"], sep="\n")' "$plan" > "$owners_file"
               python3 -c 'import json,sys; print(*json.load(open(sys.argv[1], encoding="utf-8"))["queueVerifyTasks"], sep="\n")' "$plan" > "$tasks_file"
             fi
@@ -139,13 +159,21 @@ jobs:
           # existing Formal checker is a source-only task, not a fake Owner:
           # exact Formal source, the source-bound Harness adapter, or root
           # Formal task wiring can append formal:verify.
+          # A partial path projection cannot serve as an event-range receipt.
+          if [[ -f "$RUNNER_TEMP/ordivon-convergence-plan.json" ]]; then
+            : "${base:?missing selection base}" "${head:?missing selection head}"
+          elif [[ -n "${base:-}" && ! "$base" =~ ^0+$ ]]; then
+            echo "missing event selection plan" >&2
+            exit 43
+          fi
           # Reuse the same native validator as the repository regression tests.
-          python3 - "$owners_file" "$tasks_file" "$RUNNER_TEMP/ordivon-convergence-plan.json" <<'PY'
+          python3 - "$owners_file" "$tasks_file" "$RUNNER_TEMP/ordivon-convergence-plan.json" "${base:-}" "${head:-}" <<'PY'
           import json
           import sys
           from pathlib import Path
 
           sys.path.insert(0, "tools/repo")
+          import affected_owners
           import convergence_plan
 
           def read_selection(path):
@@ -159,9 +187,14 @@ jobs:
               json.loads(plan_path.read_text(encoding="utf-8"))["changedPaths"]
               if plan_path.is_file() else []
           )
+          base, head = sys.argv[4:] if plan_path.is_file() else (None, None)
           try:
+              if not plan_path.is_file():
+                  projects = affected_owners.verification_projects()
+                  if selected != [project.name for project in projects]:
+                      raise ValueError("incomplete full-scope verification project selection")
               convergence_plan.validate_queue_task_selection(
-                  selected, requested, changed_paths
+                  selected, requested, changed_paths, base=base, head=head,
               )
           except ValueError as exc:
               raise SystemExit(str(exc)) from exc
@@ -177,11 +210,14 @@ jobs:
               has_owner_tasks=true
             fi
           done
-          printf 'has_owner_tasks=%s\n' "$has_owner_tasks" >> "$GITHUB_OUTPUT"
-          printf 'owners=%s\n' "$(IFS=,; echo "${owners[*]-}")" >> "$GITHUB_OUTPUT"
+          {
+            printf 'has_owner_tasks=%s\n' "$has_owner_tasks"
+            printf 'gateway_observation_formal=%s\n' "$gateway_witness"
+            printf 'owners=%s\n' "$(IFS=,; echo "${owners[*]-}")"
+          } >> "$GITHUB_OUTPUT"
           runtime=false
           for selected in "${owners[@]-}"; do
-            [[ "$selected" == "runtime" ]] && runtime=true
+            [[ "$selected" == "//services/runtime" ]] && runtime=true
           done
           printf 'runtime=%s\n' "$runtime" >> "$GITHUB_OUTPUT"
           # Core Formal proof sources have an executable verifier even though
@@ -246,81 +282,23 @@ jobs:
           # The actual Formal executable prefix is ROOT Mise → nested Mise →
           # verify.py. A successful root task name alone proves none of it.
           qualify_formal_prefix() {
-            local rel entry
-            if [[ -n "${GITHUB_SHA:-}" ]] &&
-               [[ "$(git --no-replace-objects rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
-              return 1
-            fi
-            for rel in mise.toml tools/formal/mise.toml tools/formal/verify.py; do
-              [[ -f "$rel" && ! -L "$rel" ]] || return 1
-              entry="$(git --no-replace-objects ls-tree HEAD -- "$rel")" || return 1
-              [[ "$entry" =~ ^100(644|755)\ blob\ [[:xdigit:]]{40,64}[[:space:]] ]] || return 1
-              [[ "${entry##*$'\t'}" == "$rel" ]] || return 1
-              git --no-replace-objects show "HEAD:$rel" | cmp -s - "$rel" || return 1
-            done
-            # Native Mise may load a higher-priority untracked local override.
-            # Qualify the EFFECTIVE in-repo readset as well as the three known
-            # executable files; external global config remains an assumption.
-            python3 - <<'PYMISE'
-          import json
-          import re
-          import subprocess
-          import sys
-          from pathlib import Path
-
-          repo = Path.cwd().resolve()
-          try:
-              observed = subprocess.run(
-                  ["mise", "--cd", str(repo / "tools/formal"),
-                   "config", "ls", "--json"],
-                  check=True, capture_output=True, text=True, timeout=20,
-              )
-              configs = json.loads(observed.stdout)
-              if not isinstance(configs, list) or not configs:
-                  raise ValueError("no native Formal Mise configs")
-              in_repo = set()
-              for item in configs:
-                  if not isinstance(item, dict) or not isinstance(item.get("path"), str):
-                      raise ValueError("invalid native Formal Mise config entry")
-                  path = Path(item["path"])
-                  if not path.is_absolute():
-                      raise ValueError("nonabsolute native Formal Mise config path")
-                  try:
-                      rel = path.relative_to(repo).as_posix()
-                  except ValueError:
-                      # Global/home configuration is not qualified by this source cut.
-                      continue
-                  if (path.is_symlink() or not path.resolve().is_relative_to(repo)
-                          or not path.is_file()):
-                      raise ValueError("nonregular native Formal Mise config: " + rel)
-                  entry = subprocess.check_output(
-                      ["git", "--no-replace-objects", "ls-tree", "HEAD", "--", rel],
-                      text=True, stderr=subprocess.PIPE,
-                  ).strip()
-                  if re.fullmatch(
-                      r"(100644|100755) blob ([0-9a-f]{40}|[0-9a-f]{64})\t"
-                      + re.escape(rel), entry,
-                  ) is None:
-                      raise ValueError("untracked native Formal Mise config: " + rel)
-                  committed = subprocess.check_output(
-                      ["git", "--no-replace-objects", "show", "HEAD:" + rel],
-                      stderr=subprocess.PIPE,
-                  )
-                  if path.read_bytes() != committed:
-                      raise ValueError("dirty native Formal Mise config: " + rel)
-                  in_repo.add(rel)
-              if not {"mise.toml", "tools/formal/mise.toml"} <= in_repo:
-                  raise ValueError("required Formal Mise configs not actually loaded")
-          except (OSError, ValueError, subprocess.SubprocessError) as exc:
-              print("ERROR: effective Formal Mise config differs from Git HEAD: "
-                    + str(exc), file=sys.stderr)
-              raise SystemExit(43) from exc
-          PYMISE
+            # Use the same source witness as the Owner runner, restricted to
+            # the Formal executable prefix and its effective native configs.
+            local witness=tools/repo/ci_mise_source_witness.py
+            [[ -f "$witness" && ! -L "$witness" ]] || return 1
+            git --no-replace-objects ls-tree HEAD -- "$witness" | grep -E '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]tools/repo/ci_mise_source_witness\.py$' >/dev/null || return 1
+            git --no-replace-objects show "HEAD:$witness" | cmp -s - "$witness" || return 1
+            python3 "$witness" --formal
           }
           qualify_formal_prefix || {
             echo "ERROR: Formal executable source differs from exact Git HEAD" >&2
             exit 43
           }
+          # Qualify the actual native execution cut before proof work.
+          # Exact original event attestation remains a distinct receipt type.
+          cut="$(git --no-replace-objects rev-parse HEAD)"
+          git --no-replace-objects show "$cut:tools/repo/formal_github_origin.py" |
+            python3 - --execution-cut --check-only
           cd tools/formal
           mise install
           cd ../..
@@ -328,11 +306,9 @@ jobs:
             echo "ERROR: Formal executable source differs from exact Git HEAD" >&2
             exit 43
           }
-          # Verus invokes rustup's pinned compiler, not just the mise-resolved
-          # verifier executable. Fresh GitHub runners lack this exact toolchain
-          # even when the Formal mise install has succeeded. Preserve the
-          # native proof gate and install its prerequisite instead of skipping.
-          rustup toolchain install 1.99.1 --profile minimal
+          # The verified Verus release, not Runtime, owns its Rust ABI.
+          verus_toolchain="$(python3 -I tools/formal/verify.py --verus-toolchain)"
+          rustup toolchain install "$verus_toolchain" --profile minimal
           # Kani 0.68.0's pinned proxy auto-installs its release bundle and
           # rustup toolchain on first invocation. Do this BEFORE the 90-second
           # mathematical proof timeouts; never count network/bootstrap as
@@ -363,6 +339,8 @@ jobs:
               "Lean kernel consumer-owned R2.1 retirement closure challenge": 0,
               "Leanchecker replays consumer-owned retirement challenge": 0,
               "Leanchecker replays R2.1 variation declarations": 0,
+              "Lean kernel Composition claim support and withdrawal": 0,
+              "Leanchecker replays Composition claim support": 0,
               "Lean compiler accepts forged axiom-free proof when kernel skipped": 0,
               "Leanchecker rejects forged false declaration": 1,
               "Lean kernel Media processing admission model": 0,
@@ -387,54 +365,7 @@ jobs:
               "Quint rejects type error": "NONZERO",
               "Alloy finite SAT model": 0,
           }
-          REQUIRED_SOURCE_FILES = {
-              "mise.toml",
-              "tools/formal/mise.toml",
-              "tools/formal/verify.py",
-              "tools/repo/affected_owners.py",
-              "tools/repo/test_affected_owners.py",
-              "tools/repo/test_formal_source_contract.py",
-              "tools/formal/RecursiveLegoRefinement.lean",
-              "tools/formal/RecursiveLegoVariationFrame.lean",
-              "tools/formal/RecursiveLegoRetirementChallenge.lean",
-              "capabilities/media/formal/MediaNativeProcessingAdmission.lean",
-              "capabilities/media/formal/CreativeLibraryAcceptance.lean",
-              "capabilities/media/formal/TimedTextDeliveryPrecision.lean",
-              "capabilities/media/src/ordivon_studio/timed_text.py",
-              "capabilities/media/tests/test_timed_text.py",
-              "capabilities/media/formal/ProductionOutputByteIdentity.lean",
-              "capabilities/media/formal/ProductionDependencyImpact.lean",
-              "capabilities/media/formal/ArchiveVisualSourcePreservation.lean",
-              "capabilities/media/productions/archive-archipelago-001/archive_source.py",
-              "capabilities/media/productions/archive-archipelago-001/generate.py",
-              "capabilities/media/productions/archive-archipelago-001/generate_owner_summary_vegalite.py",
-              "capabilities/media/tests/test_archive_graphics_source_truth.py",
-              "capabilities/media/tests/test_archive_vegalite_spec.py",
-              "capabilities/media/schemas/operation-lineage.schema.json",
-              "capabilities/media/src/ordivon_studio/operation_impact.py",
-              "capabilities/media/tests/test_operation_impact.py",
-              "capabilities/media/productions/convergence-sonic-ident/operation-lineage.json",
-              "capabilities/media/productions/convergence-sonic-ident/production.json",
-              "capabilities/media/src/ordivon_studio/production_context.py",
-              "capabilities/media/tests/test_production_context.py",
-              "capabilities/media/src/ordivon_studio/production_validation.py",
-              "capabilities/media/schemas/production.schema.json",
-              "capabilities/media/tests/test_models.py",
-              "capabilities/media/src/ordivon_studio/agent_surface.py",
-              "capabilities/media/src/ordivon_studio/agent_surface_contracts.py",
-              "capabilities/media/tests/test_agent_surface.py",
-              "capabilities/media/formal/LoudnessProfileSafety.smt2",
-              "capabilities/media/src/ordivon_studio/agent_processing.py",
-              "capabilities/media/src/ordivon_studio/creative_index_library.py",
-              "capabilities/media/tests/test_creative_index.py",
-              "capabilities/media/src/ordivon_studio/qc.py",
-              "tools/formal/Proof.rs",
-              "tools/formal/Proof.dfy",
-              "tools/formal/ProofKani.rs",
-              "tools/formal/Proof.qnt",
-              "tools/formal/Proof.als",
-              "services/harness/src/ordivon_harness/plugin_gateway_effect.py",
-          }
+          SOURCE_SCOPE = "tools/formal/source-files.json"
           REQUIRED_TOOLS = {"lean", "leanchecker", "z3", "cvc5", "verus", "dafny", "kani", "quint", "alloy"}
 
           def reject_duplicate_keys(pairs):
@@ -455,8 +386,29 @@ jobs:
               expected = subprocess.check_output(
                   ["git", "--no-replace-objects", "rev-parse", "HEAD"], text=True
               ).strip()
+              # Expectations come from reviewed data at the execution cut, not from
+              # the worktree, the producer, or whichever paths its receipt lists.
+              required = json.loads(subprocess.check_output(
+                  ["git", "--no-replace-objects", "show", expected + ":" + SOURCE_SCOPE],
+                  stderr=subprocess.PIPE,
+              ))
+              if (not isinstance(required, list) or not 1 <= len(required) <= 1000
+                      or not all(isinstance(path, str) and re.fullmatch(r"[A-Za-z0-9_./-]+", path)
+                                 and not any(p in {"", ".", ".."} for p in path.split("/"))
+                                 for path in required)
+                      or len(set(required)) != len(required)
+                      or not {SOURCE_SCOPE, "tools/formal/verify.py"} <= set(required)):
+                  return False
               probes = report.get("probes")
               sources = report.get("sourceBlobs")
+              if not isinstance(sources, dict):
+                  return False
+              missing = set(required) - sources.keys()
+              extra = sources.keys() - set(required)
+              if missing or extra:
+                  print("Formal scope mismatch: missing=" + repr(sorted(missing)[:10])
+                        + "; unexpected=" + repr(sorted(extra)[:10]), file=sys.stderr)
+                  return False
               tools = report.get("toolBinaries")
               resources = report.get("toolResources")
               oid_len = {"sha1": 40, "sha256": 64}.get(report.get("gitObjectFormat"))
@@ -499,7 +451,6 @@ jobs:
                   and type(report.get("count")) is int
                   and report["count"] == len(EXPECTED_PROBES)
                   and isinstance(probes, list) and len(probes) == len(EXPECTED_PROBES)
-                  and isinstance(sources, dict) and set(sources) == REQUIRED_SOURCE_FILES
                   and isinstance(tools, dict) and set(tools) == REQUIRED_TOOLS
                   and isinstance(resources, dict)
                   and set(resources) == {"alloyAppJar", "alloyJvm"}
@@ -604,6 +555,11 @@ jobs:
               raise SystemExit("ERROR: Formal execution lacks a valid scoped PASS receipt")
           print("Native Formal scoped verifier PASS; proof reuse remains unadmitted")
           PY
+          # Preserve the original event's bounded coordinates before GitHub
+          # drops its PR association. Execute committed producer bytes only.
+          cut="$(git --no-replace-objects rev-parse HEAD)"
+          git --no-replace-objects show "$cut:tools/repo/formal_github_origin.py" |
+            python3 - --execution-cut "$receipt"
 
       # Preserve the ALREADY VERIFIED native Formal producer receipt for
       # later Agent/source consumers; do not re-run any solvers to recover it.
@@ -612,7 +568,7 @@ jobs:
         if: steps.affected.outputs.formal == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ordivon-core-formal-${{ github.sha }}
+          name: ordivon-core-formal-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ordivon-core-formal-report.json
           if-no-files-found: error
           retention-days: 30
@@ -678,22 +634,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Historical provenance belongs to its registration SourceCut. A path
-      # migration must not rewrite it simply to make paths resolve at HEAD.
-      - name: Preserve Authority registration history across Git changes
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push'
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-          GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_HEAD: ${{ github.sha }}
-        run: |
-          bash tools/repo/verify_authority_history.sh
-
       - name: Setup root verification
         uses: ./.github/actions/setup-root-verification
 
@@ -708,7 +648,7 @@ jobs:
             exit 43
           fi
           if [[ ! -f mise.toml || -L mise.toml ]] ||
-             ! git --no-replace-objects ls-tree HEAD -- mise.toml | grep -Eq '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]mise\.toml$' ||
+             ! git --no-replace-objects ls-tree HEAD -- mise.toml | grep -E '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]mise\.toml$' >/dev/null ||
              ! git --no-replace-objects show HEAD:mise.toml | cmp -s - mise.toml; then
             echo "ERROR: root task source differs from exact Git HEAD" >&2
             exit 43
@@ -730,7 +670,7 @@ jobs:
       paper_postgres:
         # Native GitHub service admission: only these explicit DSN consumers
         # need this ephemeral service. Empty image means no container.
-        image: ${{ (contains(matrix.tasks, 'capital:verify') || contains(matrix.tasks, 'harness:queue')) && 'postgres:18.6' || '' }}
+        image: ${{ (contains(matrix.tasks, '//domains/finance:verify') || contains(matrix.tasks, '//services/harness:queue')) && 'postgres:18.7' || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_DB: ordivon_paper
@@ -742,28 +682,27 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 12
+      runtime_postgres:
+        # Reuse the qualified upstream OCI service; no TCP port is exposed.
+        image: ${{ contains(matrix.tasks, '//services/runtime:verify') && 'postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328' || '' }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+          POSTGRES_PASSWORD: ${{ github.run_id }}
+          POSTGRES_INITDB_ARGS: "-c listen_addresses="
+        volumes:
+          - /var/tmp/ordivon-runtime-ci-pg:/var/run/postgresql
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
     steps:
       - name: Checkout exact revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      # Historical provenance belongs to its registration SourceCut. A path
-      # migration must not rewrite it simply to make paths resolve at HEAD.
-      - name: Preserve Authority registration history across Git changes
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push'
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-          GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_HEAD: ${{ github.sha }}
-        run: |
-          bash tools/repo/verify_authority_history.sh
 
       - name: Setup root verification
         uses: ./.github/actions/setup-root-verification
@@ -781,9 +720,9 @@ jobs:
           # Only resolve native tool manifests for the exact selected tasks.
           selected_roots="$RUNNER_TEMP/ordivon-selected-owner-toolroots.txt"
           # Source-qualify the selector before using it for native installs.
-          for source in tools/repo/ci_owner_toolroots.py tools/repo/affected_owners.py tools/repo/owners.toml; do
+          for source in mise.toml tools/repo/ci_owner_toolroots.py tools/repo/ci_mise_source_witness.py tools/repo/affected_owners.py tools/repo/owners.toml; do
             if [[ ! -f "$source" || -L "$source" ]] ||
-               ! git --no-replace-objects ls-tree HEAD -- "$source" | grep -Eq '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]' ||
+               ! git --no-replace-objects ls-tree HEAD -- "$source" | grep -E '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]' >/dev/null ||
                ! git --no-replace-objects show "HEAD:$source" | cmp -s - "$source"; then
               echo "ERROR: selected Owner toolroot source differs from exact Git HEAD: $source" >&2
               exit 43
@@ -807,16 +746,29 @@ jobs:
             done
           done < "$selected_roots"
 
+      - name: Prepare native Runtime test databases
+        if: contains(matrix.tasks, '//services/runtime:verify')
+        shell: bash
+        run: |
+          set -euo pipefail
+          socket=/var/tmp/ordivon-runtime-ci-pg
+          test -S "$socket/.s.PGSQL.5432"
+          [[ "$(psql -X -h "$socket" -p 5432 -U postgres -d postgres -Atc "SELECT current_setting('server_version_num'),inet_server_addr() IS NULL,current_setting('listen_addresses')=''")" == '180007|t|t' ]]
+          psql -X -v ON_ERROR_STOP=1 -h "$socket" -p 5432 -U postgres -d postgres \
+            -c 'CREATE DATABASE ordivon_reclaim_test' -c 'CREATE DATABASE ordivon_buildcache_test'
+
       - name: Verify affected owners
         shell: bash
         env:
           OWNER_TASKS_JSON: ${{ toJSON(matrix.tasks) }}
+          GATEWAY_OBSERVATION_FORMAL: ${{ needs.root-preflight.outputs.gateway_observation_formal }}
           PAPER_PG_PORT: ${{ job.services.paper_postgres.ports['5432'] }}
+          RUNTIME_PG_SOCKET: /var/tmp/ordivon-runtime-ci-pg
         run: |
           set -euo pipefail
           # GitHub's matrix data is a JSON array from the verified preflight.
           # No word splitting, eval, shell sourcing, or loss of owner identity.
-          python3 - "$RUNNER_TEMP/ordivon-affected-tasks.txt" <<'PYTASKS'
+          gateway_task=$(python3 - "$RUNNER_TEMP/ordivon-affected-tasks.txt" <<'PYTASKS'
           import json
           import os
           import sys
@@ -830,13 +782,15 @@ jobs:
               raise SystemExit("invalid Owner shard task identities")
           if len(tasks) != len(set(tasks)):
               raise SystemExit("duplicate Owner shard task")
-          allowed = {owner.queue_task for owner in affected_owners.OWNERS}
-          if not all(isinstance(task, str) and task in allowed for task in tasks):
-              raise SystemExit("unregistered or non-Owner task in shard")
+          allowed = {project.queue_task: project.root for project in affected_owners.verification_projects()}
+          if set(tasks) - allowed.keys():
+              raise SystemExit("unknown verification task in shard")
           Path(sys.argv[1]).write_text(
               "".join(task + "\n" for task in tasks), encoding="utf-8"
           )
+          print(next((task for task in tasks if allowed[task] == "services/gateway/"), ""))
           PYTASKS
+          )
           while IFS= read -r task || [[ -n "$task" ]]; do
             [[ -z "$task" ]] && continue
             if [[ "$task" == "formal:verify" ]]; then
@@ -861,7 +815,7 @@ jobs:
               exit 43
             fi
             if [[ ! -f mise.toml || -L mise.toml ]] ||
-               ! git --no-replace-objects ls-tree HEAD -- mise.toml | grep -Eq '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]mise\.toml$' ||
+               ! git --no-replace-objects ls-tree HEAD -- mise.toml | grep -E '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]mise\.toml$' >/dev/null ||
                ! git --no-replace-objects show HEAD:mise.toml | cmp -s - mise.toml; then
               echo "ERROR: root task source differs from exact Git HEAD" >&2
               exit 43
@@ -876,7 +830,7 @@ jobs:
             # Qualify the extracted executable before handing it the readset.
             witness=tools/repo/ci_mise_source_witness.py
             if [[ ! -f "$witness" || -L "$witness" ]] ||
-               ! git --no-replace-objects ls-tree HEAD -- "$witness" | grep -Eq '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]tools/repo/ci_mise_source_witness\.py$' ||
+               ! git --no-replace-objects ls-tree HEAD -- "$witness" | grep -E '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]tools/repo/ci_mise_source_witness\.py$' >/dev/null ||
                ! git --no-replace-objects show "HEAD:$witness" | cmp -s - "$witness"; then
               echo "ERROR: nested Mise task source differs from exact Git HEAD: witness" >&2
               exit 43
@@ -884,16 +838,23 @@ jobs:
             python3 "$witness"
             # A missing service port cannot fall back to libpq's default port.
             case "$task" in
-              capital:verify|harness:queue)
+              //domains/finance:verify|//services/harness:queue)
                 if ! [[ "${PAPER_PG_PORT:-}" =~ ^[1-9][0-9]{0,4}$ ]] ||
                    (( PAPER_PG_PORT > 65535 )); then
                   echo "ERROR: selected Owner requires its native CI PostgreSQL service port" >&2
                   exit 44
                 fi
                 ;;
+              //services/runtime:verify)
+                if [[ "${RUNTIME_PG_SOCKET:-}" != /* ]] ||
+                   [[ ! -S "$RUNTIME_PG_SOCKET/.s.PGSQL.5432" ]]; then
+                  echo "ERROR: selected Runtime Owner requires its native CI PostgreSQL socket" >&2
+                  exit 44
+                fi
+                ;;
             esac
             # The selected task must not consume the following queue entries.
-            if [[ "$task" == "capital:verify" ]]; then
+            if [[ "$task" == "//domains/finance:verify" ]]; then
               # A positive Paper DSN causes all database consumers to run;
               # failed connection is a failing test, never a hidden skip.
               # Container and credentials exist only in this GitHub job.
@@ -908,15 +869,35 @@ jobs:
               # not. Fail if its physical PG consumer would be silently skipped.
               ORDIVON_CAPITAL_PAPER_PG_TEST_DSN="dbname=ordivon_paper user=postgres password=${{ github.run_id }} host=127.0.0.1 port=$PAPER_PG_PORT connect_timeout=10" \
               ORDIVON_FINANCE_REQUIRE_PHYSICAL_PG=1 \
-              mise --cd domains/capital run verify:nonlive:nautilus </dev/null
-            elif [[ "$task" == "harness:queue" ]]; then
+              mise --cd domains/finance run verify:nonlive:nautilus </dev/null
+            elif [[ "$task" == "//services/harness:queue" ]]; then
               # Reuse disposable CI PostgreSQL, admitting only isolated Harness
               # test schemas; no production state or SQLite migration.
               # The DSN makes the PG consumers actual tests, not skipped tests.
               HARNESS_PG_TEST_DSN="dbname=ordivon_paper user=postgres password=${{ github.run_id }} host=127.0.0.1 port=$PAPER_PG_PORT connect_timeout=10" \
               mise run "$task" </dev/null
+            elif [[ "$task" == "//services/runtime:verify" ]]; then
+              # Preserve ordinary verification and the complete native inventory.
+              mise run "$task" </dev/null
+              ORDIVON_PG_TEST_DSN="dbname=postgres user=postgres host=$RUNTIME_PG_SOCKET port=5432 connect_timeout=10" \
+              mise --cd services/runtime run test:postgres-registry:hosted </dev/null
+              ORDIVON_PG_TEST_DSN="dbname=postgres user=postgres host=$RUNTIME_PG_SOCKET port=5432 connect_timeout=10" \
+              mise --cd services/runtime run test:postgres-registry:quint-physical </dev/null
+              ORDIVON_PG_RECLAIM_TEST_DSN="dbname=ordivon_reclaim_test user=postgres host=$RUNTIME_PG_SOCKET port=5432 connect_timeout=10" \
+              ORDIVON_PG_BUILDCACHE_TEST_DSN="dbname=ordivon_buildcache_test user=postgres host=$RUNTIME_PG_SOCKET port=5432 connect_timeout=10" \
+              mise --cd services/runtime run test:postgres-registry:operator-physical </dev/null
             else
               mise run "$task" </dev/null
+            fi
+            if [[ "$task" == "$gateway_task" ]]; then
+              case "$GATEWAY_OBSERVATION_FORMAL" in
+                true)
+                  services/runtime/scripts/tla-formal ensure >/dev/null
+                  mise run gateway:formal:verify </dev/null
+                  ;;
+                false) ;;
+                *) echo "Missing Gateway witness selection" >&2; exit 1 ;;
+              esac
             fi
             echo "::endgroup::"
           done < "$RUNNER_TEMP/ordivon-affected-tasks.txt"

@@ -44,6 +44,14 @@ class ResearchValidityTest(unittest.TestCase):
         self.assertNotIn("sealed-fixture", str(registration))
         self.assertEqual(validate_registration(registration)["registrationDigest"], registration["registrationDigest"])
 
+    def test_unrepresentable_holdout_commitments_are_rejected_at_registration(self) -> None:
+        for commitment in ("sha256:" + "g" * 64, "sha256:" + "A" * 64, "sha256:" + "0" * 63, ""):
+            with self.subTest(commitment=commitment), self.assertRaisesRegex(ValueError, "SHA-256"):
+                build_null_registration(
+                    mode="static", attempt_budget=2, visible_seed="visible",
+                    holdout_seed_commitment=commitment,
+                )
+
     def test_sqlite_path_cannot_be_accepted_as_pg_proof(self) -> None:
         """A local SQLite path must not silently masquerade as a PostgreSQL DSN."""
         with tempfile.TemporaryDirectory() as temporary:
@@ -201,6 +209,18 @@ class ResearchValidityTest(unittest.TestCase):
                     registration, winner, holdout_seed="sealed-fixture", ledger=ledger
                 )
             self.assertEqual(ledger.summary()["eventCounts"]["trial.holdout_revealed"], 1)
+        finally:
+            ledger.close()
+
+    @unittest.skipUnless(PG_DSN, "real PostgreSQL test DSN is required")
+    def test_search_rejects_mismatched_pg_ledger_before_append(self) -> None:
+        registration = self.registration(budget=2)
+        ledger = TrialLedger(PG_DSN, search_id=f"experiment:unrelated:{uuid4().hex}")
+        try:
+            before = ledger.summary()
+            with self.assertRaisesRegex(ValueError, "ledger search identity differs"):
+                run_registered_search(registration, ledger)
+            self.assertEqual(ledger.summary(), before)
         finally:
             ledger.close()
 

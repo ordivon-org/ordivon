@@ -12,13 +12,14 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def invoke_mode(tmp_path, mode, fail_phase=""):
+def invoke_mode(tmp_path, mode, fail_phase="", pg=False):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     shutil.copy2(ROOT / "scripts/verify-harness", scripts / "verify-harness")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "calls.tsv"
+    log.touch()
     # Substitute only tool processes in this scratch checkout. The shared
     # production verification script itself runs without modification.
     stub = '''#!/bin/bash
@@ -43,6 +44,14 @@ fi
         "GATE_LOG": str(log),
         "GATE_FAIL_PHASE": fail_phase,
     }
+    env.pop("HARNESS_PG_TEST_DSN", None)
+    if pg:
+        pg_script = tmp_path / "crates/harness-pg/tests/run_isolated_pg18.sh"
+        pg_script.parent.mkdir(parents=True)
+        pg_script.write_text(
+            '#!/bin/bash\nprintf "pg-consumer\\t%s\\n" "$@" >> "$GATE_LOG"\n'
+        )
+        env["HARNESS_PG_TEST_DSN"] = "fixture-only-not-a-database"
     task = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"][mode]["run"]
     result = subprocess.run(
         ["/bin/bash", "-c", task], cwd=tmp_path, env=env,
@@ -93,3 +102,10 @@ def test_failure_stops_later_verification(tmp_path):
     assert result.returncode == 17
     assert calls[-1] == ("mise", "run", "formal:verify")
     assert not any("pytest" in call or "check_wheel.py" in " ".join(call) for call in calls)
+
+
+@pytest.mark.parametrize("mode", ["queue", "verify"])
+def test_pg_consumer_stays_queue_only_when_configured(tmp_path, mode):
+    result, calls = invoke_mode(tmp_path, mode, pg=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls.count(("pg-consumer", "--pg-consumers")) == (mode == "queue")

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
-from pathlib import Path
-import tempfile
 import unittest
 
 from anc_canonical import canonical_bytes, canonical_digest
@@ -20,7 +18,8 @@ from ordivon_harness.ordivon.model import (
 )
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from ordivon_harness.ordivon.runtime_bridge import HarnessRuntimeBridge
-from ordivon_harness.sqlite_store import SQLiteHarnessStore
+from ordivon_harness.postgres_store import PostgresHarnessStore
+from tests.pg_test_support import isolated_harness_schema
 from ordivon_harness.working_view import (
     HarnessWorkingSetPin,
     HarnessWorkingSetSpec,
@@ -235,7 +234,7 @@ class EpistemicControlTests(unittest.TestCase):
 
     def initialize(
         self,
-        root: Path,
+        store: PostgresHarnessStore,
         suffix: str,
         *,
         max_model_calls: int,
@@ -247,7 +246,6 @@ class EpistemicControlTests(unittest.TestCase):
             max_model_calls=max_model_calls,
             max_tool_calls=max_tool_calls,
         )
-        store = SQLiteHarnessStore.initialize(root)
         store.create_run(run_contract)
         clock = FixedClock()
         continuity = EventSourcedRunContinuity(
@@ -288,7 +286,7 @@ class EpistemicControlTests(unittest.TestCase):
         return store, clock, run_contract, continuity, bridge, projector, source
 
     def test_multi_tool_exchange_is_complete_on_next_projected_turn(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
             runtime = FakeRuntime("direct")
             (
                 store,
@@ -299,7 +297,7 @@ class EpistemicControlTests(unittest.TestCase):
                 projector,
                 source,
             ) = self.initialize(
-                Path(directory) / "state",
+                store,
                 "multi-exchange",
                 max_model_calls=2,
                 max_tool_calls=2,
@@ -350,10 +348,9 @@ class EpistemicControlTests(unittest.TestCase):
             )
             self.assertTrue(all(message["role"] == "tool" for message in second.messages[2:]))
             self.assertTrue(continuity.doctor()["healthy"])
-            store.close()
 
     def test_soft_observation_gate_gives_agent_closure_turn(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
             runtime = FakeRuntime("direct")
             (
                 store,
@@ -364,7 +361,7 @@ class EpistemicControlTests(unittest.TestCase):
                 projector,
                 _,
             ) = self.initialize(
-                Path(directory) / "state",
+                store,
                 "soft-gate",
                 max_model_calls=2,
                 max_tool_calls=2,
@@ -406,10 +403,9 @@ class EpistemicControlTests(unittest.TestCase):
             self.assertEqual(adapter.requests[1].tools, ())
             self.assertEqual(adapter.requests[1].remaining_budget["toolCalls"], 1)
             self.assertTrue(continuity.doctor()["healthy"])
-            store.close()
 
     def test_hard_tool_gate_corrects_historical_tool_without_redispatch(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
             runtime = FakeRuntime("direct")
             (
                 store,
@@ -420,7 +416,7 @@ class EpistemicControlTests(unittest.TestCase):
                 projector,
                 _,
             ) = self.initialize(
-                Path(directory) / "state",
+                store,
                 "hard-gate",
                 max_model_calls=3,
                 max_tool_calls=1,
@@ -470,7 +466,6 @@ class EpistemicControlTests(unittest.TestCase):
             self.assertEqual(error["commitState"], "not_started")
             self.assertIn("external Tool Call budget is exhausted", error["message"])
             self.assertTrue(continuity.doctor()["healthy"])
-            store.close()
 
 
 if __name__ == "__main__":

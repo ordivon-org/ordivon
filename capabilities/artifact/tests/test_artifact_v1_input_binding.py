@@ -58,7 +58,7 @@ def test_v1_native_result_cannot_be_rebound_to_replaced_subject_or_profile() -> 
                 continue
             assert result["status"] == "FAIL", (drift, result)
             assert not result["profileVerificationComplete"]
-            assert result["standingCoverage"]["verificationStatus"] == "UNKNOWN"
+            assert result["standingCoverage"]["verificationStatus"] == "EVIDENCE_REJECTED"
             assert not (directory / "evidence/structural.vsa.json").exists()
 
 
@@ -94,7 +94,7 @@ def test_v1_final_observation_cannot_promote_a_later_replaced_subject() -> None:
             result = stage.execute_verify_stage(profile, subject, directory / "evidence", hooks=hooks)
         assert result["status"] == "FAIL"
         assert not result["profileVerificationComplete"]
-        assert result["standingCoverage"]["verificationStatus"] == "UNKNOWN"
+        assert result["standingCoverage"]["verificationStatus"] == "EVIDENCE_REJECTED"
         assert result["inputIdentity"]["sourcePathContinuity"] == "NOT_CLAIMED"
 
 
@@ -121,4 +121,4 @@ def test_v1_profile_drift_during_validation_stops_native_verification() -> None:
         hooks.verify_openxml_artifact.assert_not_called()
         assert result["status"] == "FAIL"
         assert not result["profileVerificationComplete"]
-        assert result["standingCoverage"]["verificationStatus"] == "UNKNOWN"
+        assert result["standingCoverage"]["verificationStatus"] == "EVIDENCE_REJECTED"

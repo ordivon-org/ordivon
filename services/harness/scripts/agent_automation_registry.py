@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Current CampaignSpec registry with read-only observation of retired fields."""
+"""Current CampaignSpec registry with strict schema and content-addressed identity."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 import rfc8785
 from jsonschema import Draft202012Validator
@@ -24,11 +24,42 @@ class AgentAutomationRegistryError(RuntimeError):
     pass
 
 
+class CampaignDescriptor(TypedDict):
+    mediaType: str
+    digest: str
+    size: int
+
+
+class RejectedCampaignReadback(TypedDict):
+    kind: Literal["verified_content_rejected"]
+    campaignRef: str
+    descriptor: CampaignDescriptor
+    currentSpec: Literal["rejected"]
+    admissionEvaluated: Literal[False]
+
+
+class CampaignInspectionRejected(AgentAutomationRegistryError):
+    """Verified content identity does not imply a current executable specification."""
+
+    def __init__(self, error: AgentAutomationRegistryError, descriptor: CampaignDescriptor):
+        super().__init__(str(error))
+        self.readback: RejectedCampaignReadback = {
+            "kind": "verified_content_rejected",
+            "campaignRef": descriptor["digest"],
+            "descriptor": descriptor,
+            "currentSpec": "rejected",
+            "admissionEvaluated": False,
+        }
+
+    @staticmethod
+    def public_detail() -> str:
+        return "Verified registered content does not satisfy the current CampaignSpec contract."
+
+
 ROOT = Path(__file__).resolve().parents[1]
 CURRENT_SCHEMA_PATH = ROOT / "schemas" / "agent-automation" / "campaign-spec-v2.schema.json"
 CURRENT_MEDIA_TYPE = "application/vnd.ordivon.agent-campaign.v2+json"
 CURRENT_SCHEMA_ID = "urn:ordivon:schema:agent-campaign-spec:2"
-RETIRED_FIELDS = frozenset({"sharedAttachments", "workBinding"})
 
 
 def _load_current_schema() -> dict[str, Any]:
@@ -74,7 +105,7 @@ def _jcs_bytes(value: dict[str, Any]) -> bytes:
         ) from error
 
 
-def _sha256_descriptor(raw: bytes) -> dict[str, Any]:
+def _sha256_descriptor(raw: bytes) -> CampaignDescriptor:
     return {
         "mediaType": CURRENT_MEDIA_TYPE,
         "digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
@@ -178,7 +209,7 @@ class CampaignRegistry:
             spec, campaign_ref=descriptor["digest"], disposition=disposition, descriptor=descriptor
         )
 
-    def _read_verified_blob(self, digest_hex: str) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    def _read_verified_blob(self, digest_hex: str) -> tuple[Path, dict[str, Any], CampaignDescriptor]:
         path = self.blob_root / digest_hex
         if not path.is_file() or path.is_symlink():
             raise AgentAutomationRegistryError("campaignRef is not registered")
@@ -228,41 +259,31 @@ class CampaignRegistry:
     def inspect(self, campaign_ref: str) -> dict[str, Any]:
         digest_hex = self._parse_ref(campaign_ref)
         _, value, descriptor = self._read_verified_blob(digest_hex)
-        retired = RETIRED_FIELDS.intersection(value)
-        if retired:
-            # This projection is ONLY for a metadata observation. The original
-            # bytes and identity remain intact; retired field values are not
-            # validated, returned or interpreted as an executable spec.
-            spec = self._current_spec({k: v for k, v in value.items() if k not in retired})
-            return {
-                **self._registration_view(
-                    spec, campaign_ref=campaign_ref,
-                    disposition="retired-read-only", descriptor=descriptor,
-                ),
-                "schema": None,
-                "standing": "RETIRED_FIELDS_PRESENT_NOT_RUNNABLE",
-                "runnable": False,
-                "retiredFields": sorted(retired),
-            }
-        spec = self._current_spec(value)
+        try:
+            spec = self._current_spec(value)
+        except AgentAutomationRegistryError as error:
+            # This evidence is emitted only after digest, JSON object and JCS
+            # validation. Registration and execution resolution remain strict.
+            raise CampaignInspectionRejected(error, descriptor) from error
         return self._registration_view(
             spec, campaign_ref=campaign_ref, disposition="observed", descriptor=descriptor,
         )
 
     def list_registered(self) -> dict[str, Any]:
         rows: list[dict[str, Any]] = []
-        issues: list[dict[str, str]] = []
-        retired: list[dict[str, Any]] = []
+        issues: list[dict[str, Any]] = []
         for path in sorted(self.blob_root.iterdir()):
             if not path.is_file() or path.is_symlink():
                 continue
             ref = self.PREFIX + path.name
             try:
-                view = self.inspect(ref)
-                if view.get("runnable") is False:
-                    retired.append(view)
-                else:
-                    rows.append(view)
+                rows.append(self.inspect(ref))
+            except CampaignInspectionRejected as error:
+                issues.append({
+                    "campaignRef": ref,
+                    "error": error.public_detail(),
+                    "registryReadback": error.readback,
+                })
             except Exception as error:
                 issues.append({"campaignRef": ref, "error": f"{type(error).__name__}: {error}"})
         return {
@@ -270,6 +291,5 @@ class CampaignRegistry:
             "kind": "ordivon.agent-automation-campaign-registry-census",
             "registered": len(rows),
             "campaigns": rows,
-            "retiredReadOnly": retired,
             "issues": issues,
         }

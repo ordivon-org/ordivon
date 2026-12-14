@@ -3,16 +3,17 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from itertools import permutations, product
 from pathlib import Path
 
-from ordivon_studio.cognition_sections import extract_learning
+from ordivon_studio.cognition_sections import cognition_sections, extract_learning
 from ordivon_studio.production_validation import _validate_cognition_record
 
 STAGES = ("FRAME", "BIND", "EXPRESS", "RENDER", "AUDIT", "DECIDE", "LEARNING")
 
 
-def document(stages):
-    return "\n\n".join(f"## {stage}\n\nbody-{stage}" for stage in stages)
+def document(stages, closing=""):
+    return "\n\n".join(f"## {stage}{closing}\n\nbody-{stage}" for stage in stages)
 
 
 class CognitionStructureTests(unittest.TestCase):
@@ -66,3 +67,26 @@ class CognitionStructureTests(unittest.TestCase):
         self.assertEqual(extract_learning(source),
                          "retained\n\n```md\n## FAKE\n```\n\n> ## QUOTE\n\n### Scope\n\nlocal only")
         self.assertIsNone(extract_learning("## LEARNING\n\na\n\n## LEARNING\n\nb"))
+
+    def test_projection_preserves_every_stage_permutation(self):
+        for stages in permutations(STAGES):
+            sections = cognition_sections(document(stages))
+            self.assertEqual(tuple((s.title, s.body) for s in sections),
+                             tuple((stage, f"body-{stage}") for stage in stages))
+
+    def test_representation_and_composition_preserve_learning(self):
+        decoy = "## LEARNING\n\nnot-learning"
+        prefixes = ("", f"> {decoy.replace(chr(10), chr(10) + '> ')}\n\n",
+                    f"```md\n{decoy}\n```\n\n")
+        suffixes = ("", "\n\n# Appendix\n\nunrelated",
+                    "\n\n## Appendix\n\nunrelated")
+        for prefix, suffix, closing, newline in product(
+            prefixes, suffixes, ("", " ##"), ("\n", "\r\n")
+        ):
+            with self.subTest(prefix=prefix[:12], suffix=suffix[:12],
+                              closing=closing, newline=newline):
+                text = (prefix + document(STAGES, closing) + suffix).replace("\n", newline)
+                projected = tuple((s.title, s.body) for s in cognition_sections(text)
+                                  if s.title in STAGES)
+                self.assertEqual(projected, tuple((s, f"body-{s}") for s in STAGES))
+                self.assertEqual(extract_learning(text), "body-LEARNING")

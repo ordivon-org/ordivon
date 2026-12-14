@@ -1,5 +1,14 @@
 {
   "classes": {
+    "disposable": {
+      "disposableAfterIdle": true,
+      "forceCloseAfterMaxLifetime": false,
+      "forceCloseDirtyAfterRetention": false,
+      "forceCloseUnintegratedAfterRetention": true,
+      "maxLifetimeHours": null,
+      "retentionHours": 24,
+      "dirtyRetentionHours": 48
+    },
     "ephemeral": {
       "forceCloseAfterMaxLifetime": false,
       "forceCloseDirtyAfterRetention": false,
@@ -25,7 +34,9 @@
     }
   },
   "defaultClass": "ephemeral",
-  "rules": [],
+  "rules": [
+    {"class": "disposable", "prefix": "ws-disposable-"}
+  ],
   "schemaVersion": 1,
   "sourceRepoAliases": {
     "/root/projects/agent-native-computing": "/root/projects/ordivon-computing"

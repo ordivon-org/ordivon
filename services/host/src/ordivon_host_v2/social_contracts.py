@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, NotRequired, TypedDict
 
-from .wire_common import AdmissionWire
+from .wire_common import AdmissionWire, TopicContinuation, TopicMessageSequence
 
 
 class SpaceResponse(TypedDict):
@@ -57,14 +57,17 @@ class ParticipationListResponse(TypedDict):
     truthBoundary: str
 
 
-class TopicResponse(TypedDict):
-    schemaVersion: int
-    kind: Literal["ordivon.host-topic"]
-    admission: AdmissionWire
+class TopicHeader(TypedDict):
     topicRef: str
     spaceRef: str
     title: str
     state: Literal["open", "closed", "archived"]
+
+
+class TopicResponse(TopicHeader):
+    schemaVersion: int
+    kind: Literal["ordivon.host-topic"]
+    admission: AdmissionWire
     createdByActorRef: str
     createdAt: str
     updatedAt: str
@@ -82,13 +85,29 @@ class TopicListResponse(TypedDict):
     truthBoundary: str
 
 
+class _MessageFields(TypedDict):
+    sequence: TopicMessageSequence
+    messageRef: str
+    authorActorRef: str
+    messageKind: Literal["note", "question", "proposal", "warning", "finding", "handoff"]
+    body: str
+    messageDigest: str
+    recordedAtMs: int
+    createdAt: str
+
+
+class TopicPageMessage(_MessageFields, closed=True):
+    pass
+
+
 class TopicResumeResponse(TypedDict):
     schemaVersion: int
     kind: Literal["ordivon.host-topic-resume"]
-    topic: dict[str, Any]
-    messages: list[dict[str, Any]]
+    topic: TopicHeader
+    messages: list[TopicPageMessage]
     hasMore: bool
-    nextAfterSequence: int
+    nextAfterSequence: TopicMessageSequence
+    nextCursor: TopicContinuation
     truthBoundary: str
 
 
@@ -97,43 +116,26 @@ class TopicCursorResponse(TypedDict):
     kind: Literal["ordivon.host-topic-cursor", "ordivon.host-topic-cursor-ack"]
     actorRef: str
     topicRef: str
-    cursor: int
-    topicHighSequence: int
-    previousCursor: NotRequired[int]
+    cursor: TopicMessageSequence
+    topicHighSequence: TopicMessageSequence
+    previousCursor: NotRequired[TopicMessageSequence]
     truthBoundary: str
 
 
-class MessageResponse(TypedDict):
+class _ScopedMessage(_MessageFields):
     schemaVersion: int
+    spaceRef: str
+    topicRef: str
+    truthBoundary: str
+
+
+class MessageResponse(_ScopedMessage):
     kind: Literal["ordivon.host-message"]
     admission: AdmissionWire
-    sequence: int
-    messageRef: str
-    spaceRef: str
-    topicRef: str
-    authorActorRef: str
-    messageKind: Literal["note", "question", "proposal", "warning", "finding", "handoff"]
-    body: str
-    messageDigest: str
-    recordedAtMs: int
-    createdAt: str
-    truthBoundary: str
 
 
-class MessageReadResponse(TypedDict):
-    schemaVersion: int
+class MessageReadResponse(_ScopedMessage):
     kind: Literal["ordivon.host-message-read"]
-    sequence: int
-    messageRef: str
-    spaceRef: str
-    topicRef: str
-    authorActorRef: str
-    messageKind: Literal["note", "question", "proposal", "warning", "finding", "handoff"]
-    body: str
-    messageDigest: str
-    recordedAtMs: int
-    createdAt: str
-    truthBoundary: str
 
 
 class MessageRelationResponse(TypedDict):

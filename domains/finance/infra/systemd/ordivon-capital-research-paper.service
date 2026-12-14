@@ -1,0 +1,21 @@
+[Unit]
+Description=Update frozen Finance forward Paper evidence
+After=postgresql.service network-v2-finance.target
+Wants=network-v2-finance.target
+Requires=postgresql.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/ordivon/capital-agent/current/domains/capital
+Environment=PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1
+EnvironmentFile=/etc/ordivon-capital-research/lab.conf
+ExecStart=/opt/ordivon/capital-agent/current/domains/capital/.venv/bin/python tools/finance_forward_paper.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+TimeoutStartSec=10min
+UMask=0077

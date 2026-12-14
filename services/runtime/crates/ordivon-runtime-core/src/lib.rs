@@ -35,11 +35,12 @@ pub use universal::{
     read_workspace_text_compact, workspace_changes_page, workspace_diff_compact,
     CompactWorkspaceDiffResult, CompactWorkspaceOpenResult, CompactWorkspaceReadResult,
     CompactWorkspaceSliceResult, GitWorkspaceCreateRequest, UniversalExecError,
-    UniversalExecErrorCode, UniversalExecutorConfig, WorkspaceChangeCursor, WorkspaceChangeEntry,
-    WorkspaceChangeKind, WorkspaceChangePageRequest, WorkspaceChangePageResult,
-    WorkspaceCloseRequest, WorkspaceCloseResult, WorkspaceClosureDisposition,
-    WorkspaceContentMetadata, WorkspaceContentReadResult, WorkspaceContentRequest,
-    WorkspaceDiffRequest, WorkspaceFileMetadata, WorkspaceFileReadResult, WorkspaceFileRequest,
+    UniversalExecErrorCode, UniversalExecutorConfig, WorkspaceAge24Fence, WorkspaceChangeCursor,
+    WorkspaceChangeEntry, WorkspaceChangeKind, WorkspaceChangePageRequest,
+    WorkspaceChangePageResult, WorkspaceCloseRequest, WorkspaceCloseResult,
+    WorkspaceClosureDisposition, WorkspaceContentMetadata, WorkspaceContentReadResult,
+    WorkspaceContentRequest, WorkspaceDiffRequest, WorkspaceFileMetadata, WorkspaceFileReadResult,
+    WorkspaceFileRequest, WorkspaceImageHeaderEvidence, WorkspaceImageMediaType,
     WorkspaceMutateRequest, WorkspaceMutateResult, WorkspaceMutation, WorkspaceMutationMode,
     WorkspaceMutationResult, WorkspaceReadRequest, WorkspaceReadSliceRequest, WorkspaceRenamedPath,
     ENVIRONMENT_VARIABLE_NAME_PATTERN, MAX_WORKSPACE_CHANGE_PAGE_ENTRIES, MAX_WORKSPACE_IO_BYTES,
@@ -49,6 +50,13 @@ pub use universal::{
 
 #[cfg(all(feature = "universal-executor", unix))]
 pub use universal::run_job_runner;
+
+#[cfg(all(feature = "runtime-contract", target_os = "linux"))]
+pub use runtime::inspect_incremental_cache;
+#[cfg(feature = "runtime-contract")]
+pub use runtime::observe_storage_pressure;
+#[cfg(feature = "runtime-contract")]
+pub use runtime::release_dispatch;
 
 #[cfg(feature = "runtime-contract")]
 pub use runtime::{
@@ -123,7 +131,8 @@ pub use runtime::{
     any(target_os = "linux", windows)
 ))]
 pub use runtime::pg_runtime::{
-    PgRuntime, PgRuntimeConfig, WorkspaceClaimKeyRequest, WorkspaceClaimProjection,
+    normalize_executable_roots, ExecutableRootsPolicy, PgArtifactMatch, PgCloseBinding, PgRuntime,
+    PgRuntimeConfig, PgWorkspaceGetResult, WorkspaceClaimKeyRequest, WorkspaceClaimProjection,
     WorkspaceClaimReserveRequest,
 };
 
@@ -136,3 +145,6 @@ pub use runtime::{
     WindowsElevatedCommandProfile, WindowsElevatedExecutionProfile, WindowsExecutionConfig,
     WindowsPrivilegedBrokerConfig,
 };
+
+#[cfg(all(feature = "postgres-registry-admission", target_os = "linux"))]
+pub use runtime::pg_runtime::root_bundle;

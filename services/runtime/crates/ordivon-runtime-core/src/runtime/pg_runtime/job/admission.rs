@@ -206,6 +206,30 @@ impl PgRuntime {
         let shared_package_cache = self.config.executor.shared_caches_root();
         let linux_shared_package_cache =
             cfg!(target_os = "linux").then_some(shared_package_cache.as_path());
+        // Only ordinary new trusted-local Linux Jobs inherit the operator's
+        // declared tool PATH. The exact replay and contained/fenced branches
+        // remain independent of mutable service configuration.
+        #[cfg(target_os = "linux")]
+        let operator_path = if e.execution_profile == ExecutionProfile::TrustedLocal
+            && !preserve_harness_fenced_request
+        {
+            match std::env::var("ORDIVON_EXEC_PATH") {
+                Ok(value) => {
+                    Some(crate::runtime::admission_validation::validate_unix_execution_path(value)?)
+                }
+                Err(std::env::VarError::NotPresent) => None,
+                Err(std::env::VarError::NotUnicode(_)) => {
+                    return Err(RuntimeError::invalid(
+                        "ORDIVON_EXEC_PATH must be valid UTF-8",
+                        "ORDIVON_EXEC_PATH",
+                    ))
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        let operator_path: Option<String> = None;
         let cwd =
             universal::resolve_workspace_cwd(&record, &e.cwd_relative, "execution.cwdRelative")
                 .map_err(io)?;
@@ -266,6 +290,7 @@ impl PgRuntime {
                         preserve_harness_fenced_request,
                         &workspace_generated_cache,
                         linux_shared_package_cache,
+                        operator_path.as_deref(),
                     )
                 },
                 timeout_ms: ceiling,
@@ -321,6 +346,7 @@ impl PgRuntime {
                     preserve_harness_fenced_request,
                     &workspace_generated_cache,
                     linux_shared_package_cache,
+                    operator_path.as_deref(),
                 )
             },
             timeout_ms: timeout,
@@ -367,17 +393,11 @@ impl PgRuntime {
         }
 
         if e.budget.scheduling.is_none() {
-            if let Some(max) = plan.budget.memory_max_bytes {
-                contract.resources.memory_bytes = contract.resources.memory_bytes.min(max);
-            }
-            if let Some(max) = plan.budget.tasks_max {
-                contract.resources.pids = contract.resources.pids.min(max);
-            }
-            if let Some(max) = plan.budget.cpu_quota_percent {
-                contract.resources.cpu_millis =
-                    contract.resources.cpu_millis.min(max.saturating_mul(10));
-            }
+            contract.resources = plan.budget.effective_resource_scheduling().resources;
         }
+        contract
+            .validate()
+            .map_err(|e| RuntimeError::invalid(e, "execution.budget.scheduling"))?;
         if plan
             .budget
             .memory_max_bytes
@@ -453,13 +473,22 @@ impl PgRuntime {
             );
         }
         plan.budget.scheduling = Some(contract);
+        let provider_digest = universal::sha256_file(runner).map_err(io)?;
+        #[cfg(not(windows))]
+        if e.budget.scheduling.is_none() {
+            if let Some(memory) = self.calibrate_unbounded_memory(&mut db, &plan, &provider_digest)
+            {
+                if let Some(spec) = plan.budget.scheduling.as_mut() {
+                    spec.resources.memory_bytes = memory;
+                }
+            }
+        }
         let plan_json = encode(&plan)?;
         let plan_digest = universal::sha256_bytes(plan_json.as_bytes());
         // An Operation commits to the resolved execution world and native
         // provider. The proposal identity remains stable for exact replay.
         // Use the existing canonical Job identity contract rather than a
         // PostgreSQL-specific digest scheme.
-        let provider_digest = universal::sha256_file(runner).map_err(io)?;
         let operation_digest = JobIdentityContract::operation_digest(
             &identity,
             &plan_digest,

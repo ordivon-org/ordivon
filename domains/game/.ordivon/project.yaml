@@ -17,19 +17,12 @@ managed_paths:
   - knowledge/game_teardown_queue_r1.json
   - knowledge/game_mechanism_experience_library_r1.json
   - knowledge/game_mechanism_relationship_spec_r1.json
-  - src/mechanism-relationship-graph.ts
   - knowledge/game_design_counterexample_memory_r1.json
   - knowledge/game_counterexample_synthesis_r1.json
-  - src/query-input.ts
-  - src/knowledge-file.ts
-  - src/counterexample-projection.ts
-  - scripts/cli-argument.ts
-  - scripts/external-knowledge-query.ts
-  - scripts/mechanism-experience-query.ts
-  - scripts/mechanism-relationship-query.ts
-  - scripts/design-counterexample-query.ts
-  - scripts/counterexample-synthesis-query.ts
-  - planning/lego-plan-r1.json
+  - Cargo.toml
+  - Cargo.lock
+  - src/main.rs
+  - tests/knowledge_cli.rs
   - examples/native-composition/README.md
   - examples/native-composition/assert.gd
   - examples/beacon-relay/README.md

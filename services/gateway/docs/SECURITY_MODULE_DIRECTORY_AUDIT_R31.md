@@ -1,5 +1,8 @@
 # Gateway Security R31 — directory-first, file-by-file audit
 
+> Historical record. The Gateway-specific Linux publisher and its classifiers
+> have been retired. See [current Linux deployment](../README.md#linux-deployment-and-rollback).
+
 Source: services/gateway/src/ordivon_gateway at SourceCut
 6e3e3ca59fc1af5c948fba16d88d8cb4303d9298.
 Scope: code ownership and static behavior, **not** installed service status.

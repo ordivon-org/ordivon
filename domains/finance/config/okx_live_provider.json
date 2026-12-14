@@ -1,0 +1,94 @@
+{
+  "credentialBinding": "/root/.config/ordivon/secrets/okx/live-trade/config.toml",
+  "credentialCopyIntoRepository": false,
+  "endpointClass": "LIVE",
+  "expectedCredentialEnvironment": "LIVE",
+  "externalWritePolicyStanding": "NOT_ADMITTED",
+  "forbiddenPermissions": [
+    "withdraw"
+  ],
+  "kind": "ordivon.capital.trading.okx-live-provider",
+  "networkAuthority": {
+    "file": "/etc/network-v2/finance/okx-rest-authority.json",
+    "host": "openapi.okx.com",
+    "proxy": "http://127.0.0.1:19283",
+    "serviceUnit": "network-v2-finance-egress.service",
+    "targetUnit": "network-v2-finance.target"
+  },
+  "orderSubmissionAllowed": false,
+  "profile": "okx-live-trade",
+  "providerTradeCapabilityMayBeBound": true,
+  "requiredCurrentQueries": [
+    "account config",
+    "account balance",
+    "spot orders"
+  ],
+  "requiredPermissions": [
+    "read_only",
+    "trade"
+  ],
+  "rule": "this live-trade credential may be used only for bounded GET-only provider-capability auditing; local client write methods are absent, but the credential's provider Trade permission means this lane is not the canonical private-Reality observer and grants no order/effect authority",
+  "schemaVersion": 2,
+  "standing": "BOUND_REQUIRES_FRESH_PROVIDER_PROBE",
+  "transferAllowed": false,
+  "venue": "OKX",
+  "withdrawalAllowed": false,
+  "providerApiAuthority": {
+    "owner": "OKX",
+    "baseUrl": "https://openapi.okx.com",
+    "truthClass": "AUTHORITATIVE_PRIVATE_ACCOUNT_AND_ORDER_REALITY"
+  },
+  "readClient": {
+    "name": "LOCAL_BOUNDED_OKX_READONLY_CLIENT",
+    "runtime": "Python 3.14.7 stdlib",
+    "source": "src/ordivon_capital/trading/okx_readonly_client.py",
+    "timeoutSeconds": 15,
+    "allowedMethods": [
+      "GET"
+    ],
+    "allowedPaths": [
+      "/api/v5/account/config",
+      "/api/v5/account/balance",
+      "/api/v5/trade/orders-pending?instType=SPOT"
+    ],
+    "writeMethodsImplemented": false,
+    "transportAttempts": 3,
+    "retryBackoffSeconds": 0.25,
+    "retryPolicy": "TRANSIENT_TRANSPORT_ONLY_GET_IDEMPOTENT; HTTP/provider rejection is not retried"
+  },
+  "externalReferenceClient": {
+    "name": "@okx_ai/okx-trade-cli",
+    "version": "1.4.7",
+    "binary": "/root/external/okx-trade-cli/1.4.7/node_modules/.bin/okx",
+    "home": "/root/.config/ordivon/okx-live-home",
+    "standing": "DIFFERENTIAL_REFERENCE_NOT_CANONICAL_READ_RUNTIME",
+    "signingDifferential": {
+      "cases": 120,
+      "mismatches": 0
+    },
+    "liveStructuralDifferential": {
+      "methods": 3,
+      "mismatches": 0
+    },
+    "npmAuditVulnerabilities": 0
+  },
+  "credentialClass": "ORDER_CAPABLE_LIVE_PROVIDER_CREDENTIAL",
+  "providerCapabilityAuditOnly": true,
+  "privateRealityAdmissionGranted": false,
+  "privateRealityObserverLane": {
+    "policy": "config/private_reality_policy.json",
+    "credentialBinding": "/root/.config/ordivon/secrets/okx/observer/config.toml",
+    "standing": "PENDING_FRESH_PROVIDER_PERMISSION_VERIFICATION",
+    "currentDataAdmission": "NOT_ADMITTED"
+  },
+  "executionCandidateReference": {
+    "configClass": "OKXExecutionClientConfig",
+    "environment": "LIVE",
+    "factoryClass": "OKXExecutionClientFactory",
+    "name": "NautilusTrader",
+    "python": "/root/external/nautilus-trader/2.0.0rc4/.venv/bin/python",
+    "version": "2.0.0rc4",
+    "standing": "NOT_ADMITTED_CANDIDATE_EVIDENCE_ONLY",
+    "qualificationTool": "tools/nautilus_rc4/okx_live_config_probe.py"
+  }
+}

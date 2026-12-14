@@ -9,6 +9,7 @@ from __future__ import annotations
 import itertools
 import json
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -53,6 +54,43 @@ class ReleaseReceiptSemanticsTests(unittest.TestCase):
         self.addCleanup(self._temporary.cleanup)
         self.root = Path(self._temporary.name)
 
+    def test_shared_receipt_reader_does_not_require_posix_lock_module(self) -> None:
+        # Run a fresh interpreter so a cached import cannot hide the platform
+        # dependency. Lock-taking calls must still fail before creating paths.
+        make_receipt(self.root)
+        before = receipt_bytes(self.root)
+        code = '''
+import json
+import runpy
+import sys
+from pathlib import Path
+sys.modules["fcntl"] = None
+script, root = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(script.parent))
+owner = runpy.run_path(str(script))
+receipt = root / ("effect-" + "e" * 64)
+request = json.loads((receipt / "effect-request.json").read_text(encoding="utf-8"))
+assert owner["existing_structured_release_result"](receipt, request)["replayed"] is True
+lock = root / "not-created" / "operator.lock"
+for acquire in (
+    lambda: owner["exclusive_lock"](lock).__enter__(),
+    lambda: owner["acquire_exclusive_admission_fence"](lock),
+):
+    try:
+        acquire()
+    except ModuleNotFoundError as error:
+        assert error.name == "fcntl"
+    else:
+        raise AssertionError("POSIX lock must not silently succeed without fcntl")
+    assert not lock.parent.exists()
+'''
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", code, str(SCRIPT), str(self.root)],
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(receipt_bytes(self.root), before)
+
     def test_missing_receipt_is_not_claimed_successful(self) -> None:
         self.assertIsNone(RECEIPT_READ(self.root / "absent", request()))
 
@@ -65,60 +103,8 @@ class ReleaseReceiptSemanticsTests(unittest.TestCase):
         )
         self.assertEqual(receipt_bytes(self.root), before)
 
-    def test_same_effect_id_with_changed_intent_rejected(self) -> None:
-        receipt = make_receipt(self.root)
-        changed = {**request(), "requestDigest": "runtime-release-v1:sha256:" + "b" * 64}
-        with self.assertRaisesRegex(RuntimeError, "different release request"):
-            RECEIPT_READ(receipt, changed)
-
-    def test_intent_without_terminal_effect_requires_reconciliation(self) -> None:
-        receipt = make_receipt(self.root, terminal=False)
-        with self.assertRaisesRegex(RuntimeError, "reconcile it instead of repeating apply"):
-            RECEIPT_READ(receipt, request())
-
-    def test_terminal_effect_identity_mismatch_rejected(self) -> None:
-        receipt = make_receipt(self.root)
-        (receipt / "result.json").write_text(
-            json.dumps({"releaseEffect": {**request(), "effectId": "f" * 64}}),
-            encoding="utf-8",
-        )
-        with self.assertRaisesRegex(RuntimeError, "does not match its effect request"):
-            RECEIPT_READ(receipt, request())
-
-    def test_scalar_terminal_effect_rejected(self) -> None:
-        receipt = make_receipt(self.root)
-        (receipt / "result.json").write_text("null", encoding="utf-8")
-        with self.assertRaisesRegex(RuntimeError, "terminal result is invalid"):
-            RECEIPT_READ(receipt, request())
-
-    def test_symlinked_receipt_directory_rejected(self) -> None:
-        receipt = make_receipt(self.root)
-        link = self.root / "receipt-link"
-        link.symlink_to(receipt, target_is_directory=True)
-        with self.assertRaisesRegex(RuntimeError, "not a safe directory"):
-            RECEIPT_READ(link, request())
-
-    def test_symlinked_receipt_files_rejected(self) -> None:
-        for name in ("effect-request.json", "result.json"):
-            with self.subTest(name=name):
-                with tempfile.TemporaryDirectory() as td:
-                    root = Path(td)
-                    receipt = make_receipt(root)
-                    target = root / name
-                    target.write_bytes((receipt / name).read_bytes())
-                    (receipt / name).unlink()
-                    (receipt / name).symlink_to(target)
-                    with self.assertRaises(RuntimeError):
-                        RECEIPT_READ(receipt, request())
-
-    def test_missing_effect_request_rejected(self) -> None:
-        receipt = make_receipt(self.root)
-        (receipt / "effect-request.json").unlink()
-        with self.assertRaisesRegex(RuntimeError, "lacks its effect request"):
-            RECEIPT_READ(receipt, request())
-
-    def test_bounded_receipt_state_machine_all_48_combinations(self) -> None:
-        """2 dirs x 3 request files x 2 intents x 4 terminal forms.
+    def test_bounded_receipt_state_machine_all_60_combinations(self) -> None:
+        """2 dirs x 3 request files x 2 intents x 5 terminal forms.
 
         Bounded owner-source check, not a claim of physical exactly-once.
         """
@@ -126,7 +112,7 @@ class ReleaseReceiptSemanticsTests(unittest.TestCase):
             ("safe", "symlink"),
             ("valid", "missing", "symlink"),
             ("same", "changed"),
-            ("matching", "missing", "different", "scalar"),
+            ("matching", "missing", "different", "scalar", "symlink"),
         )
         visited = 0
         accepted = 0
@@ -153,6 +139,11 @@ class ReleaseReceiptSemanticsTests(unittest.TestCase):
                         )
                     elif terminal == "scalar":
                         terminal_file.write_text("null", encoding="utf-8")
+                    elif terminal == "symlink":
+                        target = root / "terminal-content.json"
+                        target.write_bytes(terminal_file.read_bytes())
+                        terminal_file.unlink()
+                        terminal_file.symlink_to(target)
                     if directory == "symlink":
                         link = root / "receipt-link"
                         link.symlink_to(receipt, target_is_directory=True)
@@ -161,19 +152,29 @@ class ReleaseReceiptSemanticsTests(unittest.TestCase):
                     if intent == "changed":
                         expected["requestDigest"] = "runtime-release-v1:sha256:" + "b" * 64
                     before = receipt_bytes(root)
-                    valid = (directory, req_file, intent, terminal) == (
-                        "safe",
-                        "valid",
-                        "same",
-                        "matching",
+                    # Preserve the existing refusal categories without fixing
+                    # the internal order of checks for multiply-invalid inputs.
+                    obligations = (
+                        (directory == "safe", "not a safe directory"),
+                        (req_file == "valid", "lacks its effect request"),
+                        (intent == "same", "different release request"),
+                        (terminal != "missing", "reconcile it instead of repeating apply"),
+                        (terminal != "symlink", "terminal result is unsafe"),
+                        (terminal != "scalar", "terminal result is invalid"),
+                        (terminal != "different", "does not match its effect request"),
                     )
-                    if valid:
-                        self.assertIs(RECEIPT_READ(receipt, expected)["replayed"], True)
+                    rejections = [reason for holds, reason in obligations if not holds]
+                    if not rejections:
+                        self.assertEqual(
+                            RECEIPT_READ(receipt, expected),
+                            {"releaseEffect": expected, "status": "deployed", "replayed": True},
+                        )
                         accepted += 1
                     else:
-                        with self.assertRaises(RuntimeError):
+                        with self.assertRaises(RuntimeError) as error:
                             RECEIPT_READ(receipt, expected)
+                        self.assertTrue(any(reason in str(error.exception) for reason in rejections))
                     self.assertEqual(receipt_bytes(root), before)
                     visited += 1
-        self.assertEqual(visited, 48)
+        self.assertEqual(visited, 60)
         self.assertEqual(accepted, 1)

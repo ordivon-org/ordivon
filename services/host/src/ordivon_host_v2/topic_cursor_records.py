@@ -12,8 +12,7 @@ from typing import Any
 
 import psycopg
 
-from .errors import ConflictError, InvalidArgumentError
-from .postgres_bounds import HOST_WIRE_INT_MAX
+from .errors import ConflictError
 
 
 def topic_high_sequence_in_tx(conn: psycopg.Connection[dict[str, Any]], topic_ref: str) -> int:
@@ -55,12 +54,11 @@ def ack_topic_cursor_in_tx(
 ) -> dict[str, Any]:
     """Advance exactly one Topic cursor monotonically, in the owner's transaction.
 
-    Caller checks ActorRef and TopicRef before invoking this helper and holds the
-    same transaction for durable receipt registration. The unique-key UPSERT and SQL update predicate enforce monotonicity;
+    The sole command caller validates the exact cursor before hashing or DB
+    access, checks ActorRef and TopicRef, and holds the same transaction
+    for durable receipt registration. The unique-key UPSERT and SQL update predicate enforce monotonicity;
     PostgreSQL 18 returns the actual old/new row in that same statement.
     """
-    if type(cursor) is not int or not 0 <= cursor <= HOST_WIRE_INT_MAX:
-        raise InvalidArgumentError("cursor must be non-negative within JSON safe integer range")
     high = topic_high_sequence_in_tx(conn, topic_ref)
     if cursor > high:
         raise ConflictError("topic cursor cannot acknowledge beyond current topic horizon")

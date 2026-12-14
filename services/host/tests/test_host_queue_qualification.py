@@ -45,6 +45,14 @@ def _invoke(
         encoding="utf-8",
     )
     psql.chmod(0o755)
+    if connect_failures:
+        # The fake psql advances by call count, not by wall-clock time.
+        sleep = fake / "sleep"
+        sleep.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "${0%/*}/../sleep-commands"\n',
+            encoding="utf-8",
+        )
+        sleep.chmod(0o755)
     uv = fake / "uv"
     uv.write_text(
         f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\n'
@@ -131,6 +139,7 @@ def test_queue_retries_transient_postgres_connection_before_migrations(tmp_path:
         connect_failures=2,
     )
     assert result.returncode == 0, result.stderr
+    assert (tmp_path / "sleep-commands").read_text().splitlines() == ["1", "1"]
     assert log.splitlines() == [
         "lock --check",
         "sync --locked",
@@ -149,6 +158,7 @@ def test_queue_exhausts_transient_connection_retries_before_migrations(tmp_path:
     )
     assert result.returncode == 4
     assert "HOST_QUEUE_TEST_DB_CONNECTION_FAILED" in result.stderr
+    assert (tmp_path / "sleep-commands").read_text().splitlines() == ["1"] * 5
     assert log == ""
 
 
@@ -230,7 +240,7 @@ def test_queue_pg19_local_launch_validates_major_and_isolates_fixtures(tmp_path:
     assert docker[0].endswith(" postgres:19")
     assert "inspect --format {{.Image}} fixture-container" in docker
     assert len([line for line in docker if " createdb " in line]) == 9
-    assert docker[-1] == "rm -f fixture-container"
+    assert docker[-1] == "rm -fv fixture-container"
     assert log.splitlines().count("run alembic upgrade head") == 4
     assert log.splitlines().count("run alembic upgrade 0014") == 4
     assert "run alembic upgrade 0016" in log
@@ -248,7 +258,7 @@ def test_queue_pg19_rejects_wrong_observed_major_and_cleans_container(tmp_path: 
     assert result.returncode == 4
     assert "HOST_QUEUE_POSTGRES_MAJOR_INVALID: expected 19" in result.stderr
     assert log == ""
-    assert (tmp_path / "docker-commands").read_text().splitlines()[-1] == "rm -f fixture-container"
+    assert (tmp_path / "docker-commands").read_text().splitlines()[-1] == "rm -fv fixture-container"
 
 
 def test_queue_rejects_missing_image_identity_before_migration(tmp_path: Path) -> None:
@@ -258,7 +268,7 @@ def test_queue_rejects_missing_image_identity_before_migration(tmp_path: Path) -
     assert result.returncode == 4
     assert "HOST_QUEUE_IMAGE_ID_INVALID" in result.stderr
     assert log == ""
-    assert (tmp_path / "docker-commands").read_text().splitlines()[-1] == "rm -f fixture-container"
+    assert (tmp_path / "docker-commands").read_text().splitlines()[-1] == "rm -fv fixture-container"
 
 
 def test_queue_missing_native_fixture_fails_before_migrations(tmp_path: Path) -> None:

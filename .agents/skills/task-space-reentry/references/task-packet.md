@@ -90,17 +90,10 @@ object on stdin:
 {"source":{"workRef":"work:old","revision":2,"state":"completed","unresolved":["verify consumer"]},"successors":[{"workRef":"work:new","revision":4,"state":"open","unresolved":["verify consumer end-to-end"]}],"links":[{"sourceObligation":"verify consumer","sourceRevision":2,"successorRef":"work:new","successorRevision":4,"successorObligation":"verify consumer end-to-end"}]}
 ```
 
-The wire input has unique JSON object members at every depth, rejects
-non-JSON numeric constants and uses positive Host bigint revisions (at most
-9223372036854775807). Duplicate member names, even identical values, are
-ambiguous before typed navigation assessment; never silently select a winner.
-
-The helper accepts UTF-8 JSON without BOM. Work references and obligation
-strings must be representable in the native Host Work input/PG text domain:
-3–1024 trimmed identifier characters without C0 controls, at most 128
-nonempty trimmed obligations, no NUL or unpaired surrogate in snapshot text.
-Keep exact Unicode scalar text (do not normalize distinct strings).
-Successful navigation still does not attest the existence of either Work.
+Use exact UTF-8 Host snapshot values and preserve distinct Unicode strings.
+The helper enforces wire validity and the native Host revision bounds;
+malformed input is rejected, not repaired. Its executable contract and
+Host parity tests are the authority for numeric and text limits.
 
 Helper success means only **NAVIGATION_COVERED** for the caller-supplied versions.
 It **does not verify semantic equivalence** between the strings, current

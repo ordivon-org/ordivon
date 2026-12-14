@@ -141,3 +141,16 @@ def test_native_protected_http_process_serves_current_schema(tmp_path) -> None:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.communicate()
+
+
+def test_native_migration_accepts_shared_keyword_dsn(tmp_path) -> None:
+    if not DSN:
+        pytest.skip("requires native Host PostgreSQL test database")
+    keyword_dsn = psycopg.conninfo.make_conninfo(**psycopg.conninfo.conninfo_to_dict(DSN))
+    env = environment(keyword_dsn, "stdio", tmp_path)
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "current", "--check-heads"],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env, capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, "native migration could not read current Host schema"

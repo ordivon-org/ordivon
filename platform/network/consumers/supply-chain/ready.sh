@@ -9,7 +9,7 @@ wait_local_ready() {
     ((SECONDS < readiness_deadline)) || break
     if systemctl is-active --quiet "$target" \
       && systemctl is-active --quiet "$svc" \
-      && ss -ltn '( sport = :19581 )' | grep -q '127.0.0.1:19581'; then
+      && ss -ltn '( sport = :19581 )' | grep '127.0.0.1:19581' >/dev/null; then
       return 0
     fi
     sleep 0.25

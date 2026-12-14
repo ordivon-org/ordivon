@@ -37,14 +37,21 @@ impl RuntimeServer {
                 Some(operation_ms),
                 Some(trace_duration_ms(core_finished.duration_since(operation_finished))),
             ),
-            Err(error) => (
-                Err(ToolError::internal(format!(
-                    "blocking operation failed to join: {error}"
-                ))),
-                None,
-                None,
-                None,
-            ),
+            Err(error) => {
+                let mut failure = ToolError::internal(format!("blocking operation failed to join: {error}"));
+                // Missing worker output is not proof the operation never started.
+                let read_only = self.tool_router.get(tool)
+                    .and_then(|tool| tool.annotations.as_ref())
+                    .and_then(|annotations| annotations.read_only_hint) == Some(true);
+                if read_only {
+                    failure.commit_state = ToolCommitState::NotCommitted;
+                } else {
+                    failure.commit_state = ToolCommitState::Unknown;
+                    failure.retry_class = ToolRetryClass::ReconcileFirst;
+                    failure.retryable = false;
+                }
+                (Err(failure), None, None, None)
+            }
         };
         let trace = TraceSummary {
             trace_id,

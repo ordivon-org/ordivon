@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
+import tomllib
 from pathlib import Path
 from unittest.mock import patch
+
+import yaml
+from jinja2 import Environment, StrictUndefined, meta
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKSTATION = ROOT / "workstation"
@@ -47,16 +52,8 @@ def test_materialize_writes_only_upstream_config(tmp_path: Path) -> None:
     assert result["materializedConfig"]["path"] == str(output.resolve())
 
 
-def test_current_catalog_registers_exact_playwright_cli() -> None:
-    catalog = MODULE.core.read_catalog(ROOT / "workstation" / "software.toml")
-    row = catalog["managed_equipment"][MODULE.CLI_EQUIPMENT_ID]
-    assert row["executable"].endswith("/@playwright/cli/playwright-cli.js")
-    assert row["sha256"] == "a174d071b97fd0480e9ff25625d7bc2880f8a795152236360a6808e74ccaf614"
-
-
 def test_default_node_uses_workstation_mise_exact_pin() -> None:
     import subprocess
-    import tomllib
 
     selected = MODULE.select_workstation_node()
     expected = tomllib.loads((ROOT / "mise.toml").read_text())["tools"]["node"]
@@ -89,10 +86,11 @@ def test_installed_binding_uses_bundled_mise_owner_not_source_checkout(monkeypat
     node.write_bytes(b"node")
     node.chmod(0o755)
     observed = []
+    expected_version = tomllib.loads((tmp_path / "mise.toml").read_text())["tools"]["node"]
 
     def fake_run(argv, **kwargs):
         observed.append((argv, kwargs))
-        output = "v26.12.1\n" if argv[-1] == "--version" else str(node) + "\n"
+        output = f"v{expected_version}\n" if argv[-1] == "--version" else str(node) + "\n"
         return SimpleNamespace(returncode=0, stdout=output, stderr="")
 
     monkeypatch.setattr(MODULE.subprocess, "run", fake_run)
@@ -106,9 +104,6 @@ def test_installed_binding_uses_bundled_mise_owner_not_source_checkout(monkeypat
     assert args == [hosted_mise, "which", "node"]
     assert invocation["env"]["MISE_AUTO_INSTALL"] == "false"
     assert invocation["env"]["MISE_OFFLINE"] == "1"
-    playbook = (ROOT / "ansible" / "workstation-tool-bindings.yml").read_text()
-    assert "src: ../mise.toml" in playbook
-    assert "dest: /usr/local/libexec/ordivon/workstation-v2/mise.toml" in playbook
 
 
 def test_mise_owner_node_version_mismatch_fails_closed(monkeypatch, tmp_path: Path) -> None:
@@ -121,7 +116,7 @@ def test_mise_owner_node_version_mismatch_fails_closed(monkeypatch, tmp_path: Pa
     node.chmod(0o755)
 
     def fake_run(argv, **kwargs):
-        value = "v26.7.0\n" if argv[-1] == "--version" else str(node) + "\n"
+        value = "v0.0.0\n" if argv[-1] == "--version" else str(node) + "\n"
         return SimpleNamespace(returncode=0, stdout=value, stderr="")
 
     monkeypatch.setattr(MODULE.subprocess, "run", fake_run)
@@ -129,30 +124,84 @@ def test_mise_owner_node_version_mismatch_fails_closed(monkeypatch, tmp_path: Pa
         MODULE.select_workstation_node()
 
 
-def test_playwright_vendor_carrier_version_is_owned_once() -> None:
-    import tomllib
-
+def test_playwright_carrier_declarations_and_install_gate_agree() -> None:
     project = ROOT / "workstation/playwright-cli"
     manifest = json.loads((project / "package.json").read_text())
-    source = (project / "pnpm-lock.yaml").read_text()
+    lock = yaml.safe_load((project / "pnpm-lock.yaml").read_text())
     manager = tomllib.loads((ROOT / "mise.toml").read_text())["tools"]["pnpm"]
-
-    assert manager == "12.16.1"
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", manager)
     assert "packageManager" not in manifest
-    assert manifest["dependencies"] == {"@playwright/cli": "0.1.25"}
-    assert "specifier: 0.1.25" in source
-    assert "version: 0.1.25" in source
-    assert "playwright-core@1.66.0-alpha-2026-11-18" in source
-    assert "pnpm@12.16.1:" not in source
+    package = "@playwright/cli"
+    assert set(manifest["dependencies"]) == {package}
+    version = manifest["dependencies"][package]
+    assert lock["importers"]["."]["dependencies"][package] == {
+        "specifier": version, "version": version,
+    }
+    package_key = f"{package}@{version}"
+    assert package_key in lock["packages"]
+    dependencies = lock["snapshots"][package_key]["dependencies"]
+    core = dependencies["playwright-core"]
+    playwright = dependencies["playwright"]
+    assert f"playwright-core@{core}" in lock["packages"]
+    assert lock["snapshots"][f"playwright@{playwright}"]["dependencies"]["playwright-core"] == core
+    assert not any(key.startswith("pnpm@") for key in lock["packages"])
 
+    catalog = MODULE.core.read_catalog(ROOT / "workstation/software.toml")
+    row = catalog["managed_equipment"][MODULE.CLI_EQUIPMENT_ID]
+    carrier = f"/opt/ordivon/external/playwright-cli/{version}"
+    executable = f"{carrier}/node_modules/@playwright/cli/playwright-cli.js"
+    assert row["executable"] == executable
+    assert re.fullmatch(r"[0-9a-f]{64}", row["sha256"])
+    assert row["execution_target"] == "local_linux"
 
-def test_ansible_qualifies_pnpm_carrier_before_publishing_catalog() -> None:
-    install = (ROOT / "ansible/workstation-tool-bindings.yml").read_text()
-
-    assert "workstation/playwright-cli/pnpm-lock.yaml" in install
-    assert "--frozen-lockfile" in install
-    assert "--ignore-scripts" in install
-    assert "a174d071b97fd0480e9ff25625d7bc2880f8a795152236360a6808e74ccaf614" in install
-    assert install.index("Install exact Microsoft Playwright CLI carrier") < install.index(
-        "Install Workstation v2 binding catalog"
+    play, = yaml.safe_load((ROOT / "ansible/workstation-tool-bindings.yml").read_text())
+    tasks = play["tasks"]
+    copies = [(i, t["ansible.builtin.copy"]) for i, t in enumerate(tasks) if "ansible.builtin.copy" in t]
+    install, = [
+        (i, t) for i, t in enumerate(tasks)
+        if "pnpm" in t.get("ansible.builtin.command", {}).get("argv", [])
+    ]
+    install_index, install_task = install
+    assert install_task["ansible.builtin.command"]["argv"] == [
+        "/usr/bin/mise", "-C", "{{ playbook_dir }}/..", "exec", "--",
+        "pnpm", "--dir", carrier, "install", "--frozen-lockfile", "--ignore-scripts",
+    ]
+    assert install_task["environment"]["MISE_AUTO_INSTALL"] == "false"
+    for filename in ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"):
+        index, args = next(
+            (i, args) for i, args in copies
+            if args.get("src") == f"../workstation/playwright-cli/{filename}"
+        )
+        assert index < install_index and args["dest"] == f"{carrier}/{filename}"
+    observed_index, observed = next(
+        (i, task) for i, task in enumerate(tasks)
+        if task.get("ansible.builtin.stat", {}).get("path") == executable
     )
+    assert observed["ansible.builtin.stat"]["checksum_algorithm"] == "sha256"
+    variable = observed["register"]
+    env = Environment(undefined=StrictUndefined)
+    gates = [
+        (i, task["ansible.builtin.assert"]["that"])
+        for i, task in enumerate(tasks)
+        if "ansible.builtin.assert" in task
+        and any(variable in meta.find_undeclared_variables(env.parse("{{ " + expr + " }}"))
+                for expr in task["ansible.builtin.assert"]["that"])
+    ]
+    gate_index, conditions = gates[0]
+    assert len(gates) == 1
+    catalog_index, _ = next(
+        (i, args) for i, args in copies if args.get("src") == "../workstation/software.toml"
+    )
+    assert install_index < observed_index < gate_index < catalog_index
+    assert all("when" not in tasks[i] for i in (install_index, observed_index, gate_index, catalog_index))
+    pin, = [args for _, args in copies if args.get("src") == "../mise.toml"]
+    assert pin["dest"] == "/usr/local/libexec/ordivon/workstation-v2/mise.toml"
+
+    predicates = [env.compile_expression(expr, undefined_to_none=False) for expr in conditions]
+    expected = row["sha256"]
+    wrong = "0" * 64 if expected != "0" * 64 else "1" * 64
+    for exists in (False, True):
+        for checksum in (expected, wrong):
+            accepted = all(bool(fn(**{variable: {"stat": {"exists": exists, "checksum": checksum}}}))
+                           for fn in predicates)
+            assert accepted == (exists and checksum == expected)

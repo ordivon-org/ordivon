@@ -11,6 +11,7 @@ import random
 from collections.abc import Mapping
 from typing import Any
 
+from ..processing_plan_identity import is_digest
 from .grounded_contracts import canonical_digest
 from .trial_registration import seed_commitment
 
@@ -159,6 +160,8 @@ def _manifest(mechanism: Mapping[str, Any], *, experiment_id: str, assignment_sa
 
 
 def build_visible_protocol(*, holdout_seed_commitment: str) -> dict[str, Any]:
+    if not is_digest(holdout_seed_commitment):
+        raise ValueError("holdout seed commitment must be a SHA-256 identity")
     visible_specs = [
         ("A", "r6c-visible-mechanism-a-20260811-v1"),
         ("B", "r6c-visible-mechanism-b-20260811-v1"),

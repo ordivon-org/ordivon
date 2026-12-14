@@ -8,10 +8,12 @@ natural cursor-ahead conflict. These are not persisted mutation operands.
 
 Keep the original integer/nullable integer syntax, strict type validation
 and native domain validators. The Gateway rejects non-integer values and
-invalid mutation operands before forwarding; it forwards exact legacy
-read selectors unchanged. Work read and message search use their historic
+invalid mutation operands before forwarding. It forwards exact read selectors
+without duplicating lower-bound checks; the installed and candidate Host
+reject invalid read values at their own boundary. Work read and message search use their historic
 PostgreSQL BIGINT selector bounds. Host owns persistence, horizon and CAS.
-Neither the ABI comparator nor release checks are relaxed. The digest
+The ABI comparator distinguishes proved integer interval compatibility from
+unknown or incompatible changes; release and authorization gates remain in place. The digest
 describes the actual native tools/list, not the validator implementation.
 
 Mutation coordinates remain in the Host V1 safe integer range; CAS leaves

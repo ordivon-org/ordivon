@@ -7,8 +7,10 @@ bind source-code body fragments and is not a Rust↔TLA+ refinement proof.
 
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
+import platform
 import re
 import sys
 from pathlib import Path
@@ -728,7 +730,18 @@ def _native_libtest_depfile_receipt(executable: Path, source_head: str) -> dict[
         else:
             raise ValueError("compiler dependency outside accepted Runtime source")
         absolute = ROOT / relative
-        if not relative.startswith("crates/") or not absolute.is_file() or absolute.is_symlink():
+        # The native dispatcher binds these two committed unit files with
+        # include_bytes!. They are real compiler inputs, not arbitrary
+        # packaging-tree dependencies. Keep all existing alias/blob checks.
+        packaged_dispatcher_units = {
+            "packaging/systemd/ordivon-runtime-pg-release-dispatch.timer",
+            "packaging/systemd/ordivon-runtime-pg-release-dispatch.service",
+        }
+        if (
+            not (relative.startswith("crates/") or relative in packaged_dispatcher_units)
+            or not absolute.is_file()
+            or absolute.is_symlink()
+        ):
             raise ValueError("compiler dependency absent or outside Runtime source")
         canonical_absolute = ROOT.resolve(strict=True) / relative
         # Resolve the original spelling as well as its normalized path.
@@ -1144,7 +1157,7 @@ def _qualified_native_source_head() -> str:
     return head
 
 
-def _native_witness_name(witness: dict[str, Any], registered: set[str]) -> str:
+def _native_witness_name(witness: dict[str, Any], registered: set[str] | frozenset[str]) -> str:
     """Require one compiled name at the declared Runtime-core source module."""
     path, symbol = witness["path"], witness["symbol"]
     prefix = "crates/ordivon-runtime-core/src/"
@@ -1161,8 +1174,8 @@ def _native_witness_name(witness: dict[str, Any], registered: set[str]) -> str:
 
 def _require_native_test_role(
     witness: dict[str, Any],
-    registered: set[str],
-    ignored: set[str],
+    registered: set[str] | frozenset[str],
+    ignored: set[str] | frozenset[str],
     *,
     require_ignored: bool,
 ) -> str:
@@ -1172,18 +1185,42 @@ def _require_native_test_role(
     return name
 
 
-def _require_exact_native_pass(output: str) -> None:
-    """Even a successful Cargo exit can mean zero matched Rust tests."""
-    reports = [line for line in output.splitlines() if line.startswith("test result:")]
-    if len(reports) != 1:
-        raise ValueError("native test result missing or ambiguous")
-    match = re.fullmatch(
-        r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored; "
-        r"\d+ measured; \d+ filtered out; finished in .*",
-        reports[0],
+LIBTEST_LISTED_CASE = re.compile(r"^(\S+): test$", re.M)
+LIBTEST_INVENTORY_TOTAL = re.compile(r"^(\d+) tests?, \d+ benchmarks?$", re.M)
+LIBTEST_EXECUTED_CASE = re.compile(r"^test (\S+) \.\.\. (.*)$", re.M)
+
+
+def listed_native_tests(output: str) -> frozenset[str]:
+    """Check libtest's own count before selecting or excluding any lane."""
+    rows = LIBTEST_LISTED_CASE.findall(output)
+    cases = frozenset(rows)
+    totals = [int(n) for n in LIBTEST_INVENTORY_TOTAL.findall(output)]
+    if not cases or len(cases) != len(rows) or totals != [len(cases)]:
+        raise ValueError(
+            f"native libtest inventory unqualified: rows={len(rows)} unique={len(cases)} totals={totals}"
+        )
+    return cases
+
+
+def exact_test_count(output: str, expected: frozenset[str]) -> int:
+    """Require every natively listed test actually pass once, including new modules."""
+    # Do not discard failed or ignored rows, or a second, conflicting result.
+    observed = LIBTEST_EXECUTED_CASE.findall(output)
+    summaries = [line for line in output.splitlines() if line.startswith("test result:")]
+    summary = (
+        rf"test result: ok\. {len(expected)} passed; 0 failed; 0 ignored; "
+        r"\d+ measured; \d+ filtered out; finished in .+"
     )
-    if match is None or tuple(map(int, match.groups())) != (1, 0, 0):
-        raise ValueError("native test must execute exactly one PASS and no ignored tests")
+    if (
+        not expected
+        or Counter(observed) != Counter((name, "ok") for name in expected)
+        or len(summaries) != 1
+        or re.fullmatch(summary, summaries[0]) is None
+    ):
+        raise ValueError(
+            f"native libtest result unqualified: expected={len(expected)} observed={len(observed)} summaries={summaries}"
+        )
+    return len(observed)
 
 
 def _native_cargo_test_artifact(stdout: str, profile: str = "legacy") -> dict[str, Any]:
@@ -1270,6 +1307,11 @@ def qualify_native_witnesses(trace: dict[str, Any], profile: str = "legacy") -> 
     pre_execution_head = _qualified_native_source_head()
     env = _exact_source_git_environment()
     env["CARGO_TERM_COLOR"] = "never"
+    # The libtest harness, not a test body's own stdout, owns execution rows.
+    env.pop("RUST_TEST_NOCAPTURE", None)
+    # Formal profiles register conditional PG witnesses but never run them.
+    env.pop("ORDIVON_PG_TEST_DSN", None)
+    env.pop("ORDIVON_PG_STAGE_TEST_DSN", None)
     target_dir = env.get("CARGO_TARGET_DIR", str(ROOT / "target"))
     # A Runtime-issued target directory may be an fd-bound path. Preserve it
     # in all child processes, including direct libtest execution.
@@ -1320,19 +1362,15 @@ def qualify_native_witnesses(trace: dict[str, Any], profile: str = "legacy") -> 
             workdir=ROOT / "crates/ordivon-runtime-core",
         )
 
-    registered = {line.removesuffix(": test") for line in libtest("--list").splitlines() if line.endswith(": test")}
-    ignored_names = {
-        line.removesuffix(": test") for line in libtest("--ignored", "--list").splitlines() if line.endswith(": test")
-    }
+    registered = listed_native_tests(libtest("--list"))
+    ignored_names = listed_native_tests(libtest("--ignored", "--list"))
+    if not ignored_names <= registered:
+        raise ValueError("native ignored inventory outside compiled libtest inventory")
     contract_rows = []
-    tested_contract_names: set[str] = set()
     for binding in [*selected["contractSeams"], *selected["supportingContracts"]]:
         native_name = native_contract_expected(binding)
         if native_name not in registered or native_name in ignored_names:
             raise ValueError(f"compiler-owned contract witness absent/ignored: {native_name}")
-        if native_name not in tested_contract_names:
-            _require_exact_native_pass(libtest(native_name, "--exact"))
-            tested_contract_names.add(native_name)
         contract_rows.append(
             {
                 "id": binding["id"],
@@ -1349,7 +1387,6 @@ def qualify_native_witnesses(trace: dict[str, Any], profile: str = "legacy") -> 
             ignored_names,
             require_ignored=False,
         )
-        _require_exact_native_pass(libtest(name, "--exact"))
         witness_rows.append(
             {
                 "id": witness["id"],
@@ -1375,6 +1412,13 @@ def qualify_native_witnesses(trace: dict[str, Any], profile: str = "legacy") -> 
                 **({key: witness[key] for key in ("modelRelations", "scope", "condition")} if profile == "pg" else {}),
             }
         )
+
+    # Shared contract aliases retain separate evidence rows but execute once.
+    expected = frozenset(row["nativeName"] for row in contract_rows + witness_rows)
+    if not expected:
+        raise ValueError("native witness selection is empty")
+    execution = libtest(*sorted(expected), "--exact", "--test-threads=1")
+    exact_test_count(execution, expected)
 
     if sha256(test_binary) != binary_before:
         raise ValueError("compiled libtest executable changed during verification")
@@ -1417,6 +1461,13 @@ def qualify_native_witnesses(trace: dict[str, Any], profile: str = "legacy") -> 
         "kind": "ordivon.runtime-native-test-witness",
         "implementationProfile": profile,
         "truthRole": "scoped-code-test-evidence-not-formal-refinement",
+        "executionPlatform": {"os": sys.platform, "machine": platform.machine() or None},
+        "libtestExecution": {
+            "registeredCount": len(registered),
+            "ignoredCount": len(ignored_names),
+            "executedNames": sorted(expected),
+            "normalizedStdoutSha256": "sha256:" + hashlib.sha256(execution.encode("utf-8")).hexdigest(),
+        },
         "witnesses": witness_rows,
         "conditionalOptInWitnesses": opt_in_rows,
         "typedContractWitnesses": contract_rows,

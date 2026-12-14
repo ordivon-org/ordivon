@@ -93,7 +93,6 @@
       "responsibility": "Represent what one bounded method actually observed over exact subject bytes.",
       "currentEvidence": [
         "artifact_evidence/delivery.py",
-        "artifact_evidence/snapshot.py",
         "artifact_verification/evidence.py"
       ],
       "state": "PARTIALLY_IMPLICIT",

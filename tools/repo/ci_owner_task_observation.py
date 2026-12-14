@@ -22,7 +22,8 @@ from ci_owner_shards import MAX_SHARDS
 MAX_LOG_BYTES = 32 * 1024 * 1024
 MAX_CONTEXT_BYTES = 1024 * 1024
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})")
-TASK = re.compile(r"[a-zA-Z0-9_:-]+")
+# Historical observations depend only on the supplied plan, not today's tree.
+TASK = re.compile(r"[a-zA-Z0-9_:-]+|[a-zA-Z0-9_.-]+:verify|/(?:/(?!\.{1,2}[/:])[a-zA-Z0-9_.-]+)+:(?:verify|queue|ci)")
 MARKER = re.compile(r"^(\S+)\s+##\[(group|endgroup)\](.*)$")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -100,8 +101,8 @@ def observe_task_groups(
     if not isinstance(log, bytes) or not 0 < len(log) <= MAX_LOG_BYTES:
         raise ValueError("unqualified native log byte length")
     rows = []
-    active = None
-    depth = 0
+    # None is idle; an open task carries its own count of nested groups.
+    active: tuple[str, datetime, int] | None = None
     last = None
     # REST exposes whole seconds. A log marker in the reported completion
     # second is admissible, not proof of finer provider step boundaries.
@@ -130,8 +131,7 @@ def observe_task_groups(
                 or (last is not None and stamp < last)
             ):
                 raise ValueError("unexpected or nested native Owner task group")
-            active = (task, marker[1], stamp)
-            depth = 1
+            active = (marker[1], stamp, 0)
             last = stamp
         elif active is not None:
             if kind == "endgroup" and label.strip():
@@ -139,20 +139,20 @@ def observe_task_groups(
             if stamp < last:
                 raise ValueError("reversed native Owner group markers")
             last = stamp
+            raw_start, t0, nested = active
             if kind == "group":
-                depth += 1
+                active = (raw_start, t0, nested + 1)
+            elif nested:
+                active = (raw_start, t0, nested - 1)
             else:
-                depth -= 1
-                if depth == 0:
-                    name, raw_start, t0 = active
-                    duration = _ms(t0, stamp)
-                    if duration <= 0:
-                        raise ValueError("nonpositive observed task group span")
-                    rows.append({
-                        "task": name, "startedAt": raw_start, "completedAt": marker[1],
-                        "elapsedMs": duration,
-                    })
-                    active = None
+                duration = _ms(t0, stamp)
+                if duration <= 0:
+                    raise ValueError("nonpositive observed task group span")
+                rows.append({
+                    "task": tasks[len(rows)], "startedAt": raw_start, "completedAt": marker[1],
+                    "elapsedMs": duration,
+                })
+                active = None
     if active is not None or len(rows) != len(tasks):
         raise ValueError("incomplete native Owner task groups")
     weights = {row["task"]: row["elapsedMs"] for row in rows}
@@ -211,14 +211,12 @@ def observe_task_cohort(
         raise ValueError("Owner cohort log byte length exceeds bound")
 
     reports = []
-    tasks = []
     weights = {}
     for plan in plans:
         job = by_name[f"owner-shard-{plan['shard']}"]
         report = observe_task_groups(run, job, plan, logs[job["id"]])
         if set(weights).intersection(report["taskMilliseconds"]):
             raise ValueError("duplicate task across expected Owner shards")
-        tasks.extend(report["expectedTasks"])
         weights.update(report["taskMilliseconds"])
         reports.append(report)
     fixed = [r["fixedObservedMs"] for r in reports]
@@ -229,7 +227,7 @@ def observe_task_cohort(
         "providerHeadSha": run["head_sha"],
         "fixedObservedMs": fixed,
         "scenario": {
-            "tasks": tasks, "taskMilliseconds": weights,
+            "tasks": list(weights), "taskMilliseconds": weights,
             "fixedMilliseconds": int(median(fixed)),
         },
         "shards": reports,

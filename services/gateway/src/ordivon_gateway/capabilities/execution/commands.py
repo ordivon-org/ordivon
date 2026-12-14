@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from copy import deepcopy
 from typing import Any
 
 from ...contracts import (
@@ -62,6 +64,37 @@ class ExecutionCommandMethods:
         self._caller = caller
         self._routes = routes
 
+    async def _submit_with_pre_admission_retry(
+        self, owner_id: str, tool_name: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        # The owner explicitly proves no execution was started. Retry only
+        # the same immutable request, never a transport/UNKNOWN outcome.
+        # At most three short waits; cancellation propagates normally.
+        for attempt in range(4):
+            try:
+                return await self._caller.call_tool(owner_id, tool_name, payload)
+            except OwnerCallError as error:
+                e = error.error
+                delay = e.get("retryAfterMs") if isinstance(e, dict) else None
+                if not (
+                    attempt < 3
+                    and owner_id in {"runtime.linux", "runtime.harness"}
+                    and tool_name == "workspace.exec"
+                    and error.owner_id == owner_id
+                    and error.tool_name == tool_name
+                    and isinstance(e, dict)
+                    and e.get("origin") == "runtime_core"
+                    and e.get("code") == "DEPLOYMENT_IN_PROGRESS"
+                    and e.get("commitState") == "not_started"
+                    and e.get("retryClass") == "safe_same_request"
+                    and e.get("retryable") is True
+                    and type(delay) is int
+                    and 1 <= delay <= 1000
+                ):
+                    raise
+                await asyncio.sleep(delay / 1000)
+        raise AssertionError("bounded retry must return or raise")
+
     async def execution_submit(
         self,
         *,
@@ -77,6 +110,7 @@ class ExecutionCommandMethods:
         stdout_limit_bytes: int | None = None,
         stderr_limit_bytes: int | None = None,
         authority_references: list[dict[str, Any]] | None = None,
+        budget: dict[str, Any] | None = None,
     ) -> ExecutionReceipt:
         route = self._routes.get(capability)
         if route is None:
@@ -135,6 +169,13 @@ class ExecutionCommandMethods:
                 raise GatewayError("authorityReferences must contain objects")
             execution["foreignReferences"] = [dict(item) for item in authority_references]
 
+        if budget is not None:
+            if not isinstance(budget, dict):
+                raise GatewayError("budget must be a native Runtime object")
+            # Runtime owns the resource and lease contract; never widen the
+            # frozen caller proposal or invent a different default.
+            execution["budget"] = deepcopy(budget)
+
         payload = {
             "schemaVersion": 1,
             "clientRequestId": request_id,
@@ -144,7 +185,9 @@ class ExecutionCommandMethods:
             "stderrTailBytes": 4096,
         }
         try:
-            result = await self._caller.call_tool(route.owner_id, route.owner_tool, payload)
+            result = await self._submit_with_pre_admission_retry(
+                route.owner_id, route.owner_tool, payload
+            )
         except OwnerCallError as denied:
             # Legacy absent-context requests originally meant trusted_local.
             # They must be replayed with their ORIGINAL immutable payload first:
@@ -196,7 +239,9 @@ class ExecutionCommandMethods:
                 **payload,
                 "execution": {**execution, "executionProfile": "contained_local"},
             }
-            result = await self._caller.call_tool(route.owner_id, route.owner_tool, next_payload)
+            result = await self._submit_with_pre_admission_retry(
+                route.owner_id, route.owner_tool, next_payload
+            )
         native_id = _required_str(result, "jobId")
         return ExecutionReceipt(
             operation_ref=_execution_ref(route.owner_id, native_id),

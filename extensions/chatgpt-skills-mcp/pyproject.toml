@@ -6,22 +6,23 @@ build-backend = "uv_build"
 name = "ordivon-skills-bridge"
 version = "0.1.0"
 description = "Temporary standards-first Agent Skills compatibility bridge for Ordivon."
-requires-python = "==3.15.1"
+requires-python = "==3.15.2"
 license = "Apache-2.0"
 dependencies = [
-  "mcp==2.0.0",
-  "uvicorn==0.52.1",
-  "PyYAML==6.0.3",
-  "pyjwt[crypto]==2.13.0",
+  "mcp==2.3.0",
+  "pydantic==2.14.4",
+  "uvicorn==0.56.0",
+  "PyYAML==6.0.4",
+  "pyjwt[crypto]==2.15.1",
   "bm25s==0.3.17",
 ]
 
 [dependency-groups]
-dev = ["ruff==0.17.2"]
+dev = ["ruff==0.17.7"]
 test = [
-  "httpx==0.28.1",
+  "httpx2==2.18.1",
   "jsonschema>=4.26,<5",
-  "pytest==9.1.1",
+  "pytest==9.2.0",
 ]
 
 [tool.uv]
@@ -30,7 +31,7 @@ default-groups = ["dev", "test"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["scripts"]
-addopts = "-q"
+addopts = "-q -p no:cacheprovider"
 
 [tool.ruff]
 target-version = "py315"

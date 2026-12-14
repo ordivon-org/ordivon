@@ -6,7 +6,6 @@ the *same* REPEATABLE READ snapshot as the event horizon.
 """
 from __future__ import annotations
 
-import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from threading import Event
@@ -14,62 +13,26 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from attention_fixtures import DSN, make_attention_topic
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from ordivon_host_v2.attention_delta_queries import AttentionDeltaQueries
 from ordivon_host_v2.attention_store import AttentionStore
 from ordivon_host_v2.canonical_json import canonical_bytes
-from ordivon_host_v2.collaboration_inputs import MessageInput, MessageKind, SpaceInput, TopicInput
-from ordivon_host_v2.references.actor_store import ActorReferenceStore
-from ordivon_host_v2.social_store import SocialStore
-from ordivon_host_v2.work_inputs import ActorKind, ActorRefInput
 
-DSN = os.environ.get("ORDIVON_HOST_V2_TEST_DSN")
 pytestmark = [
     pytest.mark.skipif(not DSN, reason="ORDIVON_HOST_V2_TEST_DSN not set"),
     pytest.mark.usefixtures("host_test_db_ready"),
 ]
 
 
-def _fixture() -> tuple[str, str, str, SocialStore]:
-    assert DSN is not None
-    token = uuid4().hex
-    actor, author = (f"actor:agent:mvcc:{part}:{token}" for part in ("reader", "writer"))
-    space, topic = f"space:mvcc:{token}", f"topic:mvcc:{token}"
-    social = SocialStore(DSN)
-    for ref in (actor, author):
-        ActorReferenceStore(DSN).declare_actor(
-            ActorRefInput(actor_ref=ref, actor_kind=ActorKind.AGENT),
-            client_request_id=f"declare:{ref}",
-        )
-    social.create_space(
-        SpaceInput(space_ref=space, purpose="snapshot refinement", actor_ref=actor),
-        client_request_id=f"space:{space}",
-    )
-    social.create_topic(
-        TopicInput(topic_ref=topic, space_ref=space, title="mvcc", actor_ref=actor),
-        client_request_id=f"topic:{topic}",
-    )
-    AttentionStore(DSN).follow(
-        actor_ref=actor, target_kind="topic", target_ref=topic,
-        client_request_id=f"follow:{token}",
-    )
-    posted = social.post_message(
-        MessageInput(
-            message_ref=f"message:mvcc:{token}", client_request_id=f"post:{token}",
-            space_ref=space, topic_ref=topic, author_actor_ref=author,
-            message_kind=MessageKind.FINDING, body="MVCC fence",
-            recorded_at_ms=1,
-        )
-    )
-    return actor, topic, int(posted["sequence"]), social
 
 
 @pytest.mark.parametrize("pooled", [False, True])
 def test_reentry_keeps_delta_and_topic_cursor_in_one_repeatable_read_snapshot(pooled: bool, monkeypatch) -> None:
     assert DSN
-    actor, topic, sequence, social = _fixture()
+    actor, topic, sequence, social = make_attention_topic()
     after_delta = Event()
     ack_committed = Event()
 
@@ -125,7 +88,7 @@ def test_reentry_keeps_delta_and_topic_cursor_in_one_repeatable_read_snapshot(po
 
 def test_get_delta_and_reentry_each_use_one_database_checkout() -> None:
     assert DSN
-    actor, topic, _, _ = _fixture()
+    actor, topic, _, _ = make_attention_topic()
 
     class CountingCheckout(AttentionStore):
         count = 0
@@ -146,7 +109,7 @@ def test_get_delta_and_reentry_each_use_one_database_checkout() -> None:
 def test_reentry_byte_fit_does_not_rerun_delta_sql(monkeypatch) -> None:
     """100 legal delta-shaped rows fit 16 KiB, but their grouped re-entry page does not."""
     assert DSN
-    actor, _, _, _ = _fixture()
+    actor, _, _, _ = make_attention_topic()
     events = [
         {
             "changeSequence": i + 1,
@@ -191,7 +154,7 @@ def test_reentry_byte_fit_does_not_rerun_delta_sql(monkeypatch) -> None:
 def test_benchmark_sql_override_reaches_actual_store_queries(monkeypatch) -> None:
     """Falsify a detached benchmark injection using real native SQL execution."""
     assert DSN
-    actor, _, _, _ = _fixture()
+    actor, _, _, _ = make_attention_topic()
     from pathlib import Path
 
     from ordivon_host_v2 import attention_delta_queries

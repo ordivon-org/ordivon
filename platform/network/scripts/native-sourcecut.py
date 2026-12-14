@@ -8,6 +8,7 @@ runtime lifecycle.  A failed observation is NEVER installation permission.
 from __future__ import annotations
 
 import argparse
+from enum import Enum
 import re
 import shlex
 import glob
@@ -124,7 +125,7 @@ def systemd_bus(*args: str) -> tuple[str, str]:
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Unknown(f"systemd process observation unavailable: {exc}") from exc
     if result.returncode != 0:
-        raise Unknown("systemd process observation failed")
+        raise Unknown(f"systemd process observation failed: busctl exit={result.returncode}")
     try:
         fields = shlex.split(result.stdout.strip())
     except ValueError as exc:
@@ -134,9 +135,35 @@ def systemd_bus(*args: str) -> tuple[str, str]:
     return fields[0], fields[1]
 
 
+class ProcessGeneration(Enum):
+    CURRENT = "current"
+    STALE = "stale"
+    MISSING_CONFIG = "missing_config"
+    MISSING_UNIT = "missing_unit"
+    INACTIVE = "inactive"
+    FAILED = "failed"
+
+
+class ProcessObservationIssue(Enum):
+    TRANSITION_IN_PROGRESS = "transition_in_progress"
+    MAINTENANCE = "maintenance"
+    OBSERVATION_UNAVAILABLE = "observation_unavailable"
+    UNRECOGNIZED_STATE = "unrecognized_state"
+    INCONSISTENT_IDENTITY = "inconsistent_identity"
+    OBSERVATION_CHANGED = "observation_changed"
+
+
+class ProcessObservationError(Unknown):
+    def __init__(self, issue: ProcessObservationIssue, unit: str, detail: str, next_action: str):
+        self.issue = issue
+        self.unit = unit
+        self.next_action = next_action
+        super().__init__(f"{issue.value}: {unit}: {detail}; next={next_action}")
+
+
 def running_unit_stale(
     unit: str, path: str, expected_executable: str, expected_pre_config_args: str
-) -> bool:
+) -> ProcessGeneration:
     """Conservative process birth-order witness, never an in-memory config digest.
 
     Caller binds an exact executable and argv invocation. These consumers
@@ -165,7 +192,7 @@ def running_unit_stale(
         raise Unknown("expected runtime executable is not a regular file")
     identity = file_digest(target, destination=True)
     if identity is None:
-        return True  # Known missing target: ordinary first installation.
+        return ProcessGeneration.MISSING_CONFIG  # Known missing target: first installation.
     first = target.lstat()
     if not stat.S_ISREG(first.st_mode):
         raise Unknown("installed consumer file is not regular")
@@ -174,17 +201,26 @@ def running_unit_stale(
             "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
             "org.freedesktop.systemd1.Manager", "GetUnit", "s", unit,
         )
-    except Unknown:
+    except Unknown as original:
         # A crash after copying config but before installing the service
         # leaves a fully matching file with no loaded unit. Distinguish an
         # observed native "not-found" from a transport outage; never treat
         # a DBus error by itself as permission to install.
-        rc, load_state = systemd(
-            "show", unit, "--property=LoadState", "--value",
-        )
+        try:
+            rc, load_state = systemd(
+                "show", unit, "--property=LoadState", "--value",
+            )
+        except Unknown as fallback:
+            raise ProcessObservationError(
+                ProcessObservationIssue.OBSERVATION_UNAVAILABLE, unit,
+                f"{original}; load-state query: {fallback}",
+                "inspect_native_systemd_connection") from fallback
         if rc == 0 and load_state == "not-found":
-            return True
-        raise
+            return ProcessGeneration.MISSING_UNIT
+        raise ProcessObservationError(
+            ProcessObservationIssue.OBSERVATION_UNAVAILABLE, unit,
+            f"{original}; load-state query exit={rc}",
+            "inspect_native_systemd_connection") from original
     if kind != "o" or not re.fullmatch(r"/[A-Za-z0-9_./-]+", object_path):
         raise Unknown("untrusted systemd unit object identity")
 
@@ -207,13 +243,34 @@ def running_unit_stale(
             raise Unknown("invalid systemd main process identity or epoch")
         return state, int(pid), int(born)
 
-    before = snapshot()
+    def observed_snapshot() -> tuple[str, int, int]:
+        try:
+            return snapshot()
+        except Unknown as exc:
+            raise ProcessObservationError(
+                ProcessObservationIssue.OBSERVATION_UNAVAILABLE, unit, str(exc),
+                "inspect_native_systemd_connection") from exc
+
+    before = observed_snapshot()
     state, pid, born_us = before
-    if state not in {"active", "inactive"}:
-        raise Unknown(f"service is neither active nor inactive: {unit}")
+    if state == "maintenance":
+        raise ProcessObservationError(
+            ProcessObservationIssue.MAINTENANCE, unit,
+            f"ActiveState={state}, MainPID={pid}", "inspect_native_maintenance_owner")
+    if state in {"activating", "deactivating", "reloading", "refreshing"}:
+        raise ProcessObservationError(
+            ProcessObservationIssue.TRANSITION_IN_PROGRESS, unit,
+            f"ActiveState={state}, MainPID={pid}", "reobserve_after_native_transition")
+    if state not in {"active", "inactive", "failed"}:
+        raise ProcessObservationError(
+            ProcessObservationIssue.UNRECOGNIZED_STATE, unit,
+            f"ActiveState={state}, MainPID={pid}", "inspect_native_unit_state")
     if state == "active":
         if pid <= 0 or born_us <= 0:
-            raise Unknown("active service lacks a main PID or creation timestamp")
+            raise ProcessObservationError(
+                ProcessObservationIssue.INCONSISTENT_IDENTITY, unit,
+                f"ActiveState={state}, MainPID={pid}, start_us={born_us}",
+                "inspect_native_process_identity")
         try:
             cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\x00").split(b"\x00")
             actual_exe = Path(f"/proc/{pid}/exe").stat()
@@ -228,15 +285,19 @@ def running_unit_stale(
             != (exe_before.st_dev, exe_before.st_ino)):
             raise Unknown("running process executable differs from declared executable")
     elif pid != 0:
-        raise Unknown("inactive systemd service unexpectedly has an active PID")
+        raise ProcessObservationError(
+            ProcessObservationIssue.INCONSISTENT_IDENTITY, unit,
+            f"ActiveState={state}, MainPID={pid}", "inspect_native_process_identity")
     second = target.lstat()
     if ((first.st_dev, first.st_ino, first.st_size,
          first.st_mtime_ns, first.st_ctime_ns)
         != (second.st_dev, second.st_ino, second.st_size,
             second.st_mtime_ns, second.st_ctime_ns)):
         raise Unknown("installed config changed during process observation")
-    if snapshot() != before:
-        raise Unknown("systemd main process changed during observation")
+    if observed_snapshot() != before:
+        raise ProcessObservationError(
+            ProcessObservationIssue.OBSERVATION_CHANGED, unit,
+            "main process generation changed during observation", "reobserve_current_generation")
     try:
         exe_after = executable.stat()
     except OSError as exc:
@@ -244,12 +305,11 @@ def running_unit_stale(
     if ((exe_before.st_dev, exe_before.st_ino, exe_before.st_mtime_ns)
         != (exe_after.st_dev, exe_after.st_ino, exe_after.st_mtime_ns)):
         raise Unknown("runtime executable identity changed during observation")
-    if state == "inactive":
-        # There is no loaded process generation to trust. In particular, a
-        # target may remain active even when an individual required child
-        # exited; start(target) alone is not a reliable recovery operation.
-        # The existing scoped target restart must re-evaluate its children.
-        return True
+    if state in {"inactive", "failed"}:
+        # Two stable native observations with MainPID=0 establish that
+        # no main process is loaded. Reuse the existing scoped recovery
+        # path; systemd still owns all activation and rate limits.
+        return ProcessGeneration(state)
     file_change_ns = max(second.st_mtime_ns, second.st_ctime_ns)
     born_ns = born_us * 1000
     now = time.time_ns()
@@ -257,7 +317,27 @@ def running_unit_stale(
         raise Unknown("systemd or installed file timestamp is in the future")
     if abs(file_change_ns - born_ns) <= 1_000_000:
         raise Unknown("process creation and file change have ambiguous order")
-    return born_ns < file_change_ns
+    return ProcessGeneration.STALE if born_ns < file_change_ns else ProcessGeneration.CURRENT
+
+
+def observe_process_generation(
+    unit: str, path: str, executable: str, argv_contract: str
+) -> ProcessGeneration:
+    # Read-only reobservation for known transient native states; never retry
+    # mutations, unknown identity, policy denial or maintenance.
+    for attempt in range(3):
+        try:
+            return running_unit_stale(unit, path, executable, argv_contract)
+        except ProcessObservationError as exc:
+            if exc.issue not in {ProcessObservationIssue.TRANSITION_IN_PROGRESS,
+                                 ProcessObservationIssue.OBSERVATION_CHANGED}:
+                raise
+            if attempt == 2:
+                raise ProcessObservationError(
+                    exc.issue, unit, f"{exc}; reobservations_exhausted=3",
+                    "inspect_native_transition") from exc
+            time.sleep(0.1)
+    raise AssertionError("unreachable observation loop")
 
 
 def classify(args: argparse.Namespace) -> str:
@@ -331,7 +411,10 @@ def classify(args: argparse.Namespace) -> str:
         if observed == "yes":
             drift = True
     for unit, installed, executable, argv_contract in args.unit_process_file:
-        drift |= running_unit_stale(unit, installed, executable, argv_contract)
+        generation = observe_process_generation(unit, installed, executable, argv_contract)
+        if generation is not ProcessGeneration.CURRENT:
+            print(f"PROCESS_GENERATION: {unit}: {generation.value}", file=sys.stderr)
+            drift = True
     return "DRIFT" if drift else "MATCH"
 
 

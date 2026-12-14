@@ -24,6 +24,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor")
+    from .runtime_stdout import PagePolicy
+
+    output = commands.add_parser(
+        "inspect-stdout", help="verify original Runtime stdout without submitting a Job or printing content",
+        allow_abbrev=False,
+    )
+    output.add_argument("submission", help="original Runtime submission reference as JSON")
+    output.add_argument("--runtime-url", required=True)
+    output.add_argument("--runtime-bearer-token-file", type=Path, required=True)
+    PagePolicy.add_arguments(output)
+    output.set_defaults(stdout_mode="selection")
     status = commands.add_parser("status")
     status.add_argument("harness_run_id")
     inspect = commands.add_parser("inspect")
@@ -59,12 +70,20 @@ def build_parser() -> argparse.ArgumentParser:
 def _add_input_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--message", action="append", default=[])
     parser.add_argument("--messages-json", type=Path)
+    parser.add_argument(
+        "--runtime-claim-url", help="independent local Runtime Claim owner at /harness/mcp"
+    )
+    parser.add_argument("--runtime-claim-bearer-token-file", type=Path)
 
 
 def _add_gateway_options(parser: argparse.ArgumentParser) -> None:
     # Compose the existing MCP/Gateway Bridge instead of a second
     # transport, router, credential database, or Harness Journal.
     parser.add_argument("--gateway-url")
+    parser.add_argument(
+        "--gateway-capability", choices=("execution.linux", "execution.harness"),
+        help="Runtime route (default execution.linux; execution.harness requires loopback Gateway)",
+    )
     parser.add_argument("--gateway-workspace-id")
     parser.add_argument("--gateway-executable", action="append", default=[])
     parser.add_argument("--gateway-env-variable", action="append", default=[])
@@ -76,7 +95,11 @@ def _add_gateway_options(parser: argparse.ArgumentParser) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.command.startswith("store-"):
+        if args.command == "inspect-stdout":
+            from .stdout_cli import inspect_stdout
+
+            result = inspect_stdout(args)
+        elif args.command.startswith("store-"):
             result = _dispatch_store(args)
         else:
             from .independent_cli import dispatch

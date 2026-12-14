@@ -5,6 +5,16 @@ Private addresses and private domains are excluded by the policy. Browser
 identity, login, user interaction and WSL bootstrap belong to Workstation /
 Browser consumers. Live entrypoint: task consumer:windows-real-chrome:verify.
 
+## Isolated path observations
+
+The no-argument verifier still requires the strict shared qualification, the
+local relay and both HTTPS receipts. The optional `--observe` mode reports the
+shared qualification and Linux relay witness separately, even if one fails.
+Exit zero in this mode means a report was produced, not that either path is ready.
+The checks are sequential, not evidence of simultaneous failover. The shared
+transport-only probe, selected primary/standby lane, and Windows Chrome/Codex
+process egress remain UNKNOWN in this report.
+
 ## Windows-side proof, not browser process proof
 
 Windows PowerShell 5.1 can drop standalone empty-string arguments to native

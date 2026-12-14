@@ -10,12 +10,18 @@ groups:
           sum by(job) (
             ((probe_success{job=~"blackbox-vpn-pypi|blackbox-scoped-codex-mcp|blackbox-scoped-claude-api|blackbox-http-ipv4|blackbox-http-ipv4-alternate"} == 0) or (probe_success{job=~"blackbox-vpn-pypi|blackbox-scoped-codex-mcp|blackbox-scoped-claude-api|blackbox-http-ipv4|blackbox-http-ipv4-alternate"} == 1))
             and (time() - timestamp(probe_success{job=~"blackbox-vpn-pypi|blackbox-scoped-codex-mcp|blackbox-scoped-claude-api|blackbox-http-ipv4|blackbox-http-ipv4-alternate"}) < 90)
+            and (
+              probe_success{job!="blackbox-vpn-pypi"}
+              or (timestamp(probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}) <= time())
+            )
             and on(job) (count by(job) (probe_success{job=~"blackbox-vpn-pypi|blackbox-scoped-codex-mcp|blackbox-scoped-claude-api|blackbox-http-ipv4|blackbox-http-ipv4-alternate"}) == 1)
           )
       # An active HTTP listener is not proof of a usable Gluetun VPN.
       # Report only a sampled application failure; missing evidence is a separate alert.
       - alert: NetworkVPNPyPIUnavailable
-        expr: probe_success{job="blackbox-vpn-pypi"} == 0
+        expr: >-
+          (probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"} == 0)
+          and on(job) ((network:probe_success:unique_fresh{job="blackbox-vpn-pypi"} == 0) and (timestamp(network:probe_success:unique_fresh{job="blackbox-vpn-pypi"}) == time()))
         for: 2m
         labels:
           severity: warning
@@ -50,13 +56,13 @@ groups:
       # Do not use them as evidence to restart the VPN or fail over its carrier.
       # Preserve legacy alertnames for existing external consumers, but label
       # the actual observation plane explicitly to prevent attribution errors.
-      # UNKNOWN != FALSE: an absent application probe is a telemetry gap,
-      # not evidence that its VPN, DNS or destination actually failed.
+      # UNKNOWN != FALSE: a missing application observation is not an outage.
+      # For PyPI, present but invalid raw data is also missing usable evidence.
       # All jobs below are native single-target source-declared scrape jobs.
       # This alerts on missing evidence without changing physical carrier state.
       - alert: NetworkConsumerEvidenceMissing
         expr: >-
-          absent(probe_success{job="blackbox-vpn-pypi"})
+          label_replace(absent((timestamp(network:probe_success:unique_fresh{job="blackbox-vpn-pypi"}) == time())), "job", "blackbox-vpn-pypi", "job", ".*")
           or absent(probe_success{job="blackbox-vpn-model-provider"})
           or absent(probe_success{job="blackbox-vpn-finance-okx"})
           or absent(probe_success{job="blackbox-vpn-finance-binance-usdm"})
@@ -71,14 +77,28 @@ groups:
           severity: warning
         annotations:
           summary: Consumer probe evidence is missing; service health UNKNOWN, not failed
+      # Admit one original binary observation for each exact source-declared target.
+      # Count raw series by role BEFORE filtering: a stale or wrong-target duplicate
+      # cannot impersonate the other upstream or silently change its own result.
+      - record: network:dns_upstream_probe_success:unique_fresh
+        expr: >-
+          sum by(job) (
+            ((probe_success{job=~"blackbox-dns-upstream-(cloudflare|google)"} == 0) or (probe_success{job=~"blackbox-dns-upstream-(cloudflare|google)"} == 1))
+            and (
+              probe_success{job="blackbox-dns-upstream-cloudflare",instance="1.1.1.1:53"}
+              or probe_success{job="blackbox-dns-upstream-google",instance="8.8.8.8:53"}
+            )
+            and (timestamp(probe_success{job=~"blackbox-dns-upstream-(cloudflare|google)"}) > time() - 90)
+            and (timestamp(probe_success{job=~"blackbox-dns-upstream-(cloudflare|google)"}) <= time())
+            and on(job) (count by(job) (probe_success{job=~"blackbox-dns-upstream-(cloudflare|google)"}) == 1)
+          )
       # A failed Cloudflare probe with Google healthy is a degraded *replica*,
       # not an unavailable DNS service. Alert only when both actual upstream
       # observations are fresh and neither can resolve an address.
       - alert: NetworkDNSUpstreamUnavailable
         expr: >-
-          (sum(probe_success{job=~"blackbox-dns-upstream-(cloudflare|google)"}) == 0)
-          and on()
-          (count((time() - timestamp(probe_success{job=~"blackbox-dns-upstream-(cloudflare|google)"})) < 90) == 2)
+          (sum(network:dns_upstream_probe_success:unique_fresh and (timestamp(network:dns_upstream_probe_success:unique_fresh) == time())) == 0)
+          and (count((network:dns_upstream_probe_success:unique_fresh and (timestamp(network:dns_upstream_probe_success:unique_fresh) == time()))) == 2)
         for: 2m
         labels:
           severity: warning
@@ -87,20 +107,20 @@ groups:
           summary: Both host-direct UDP/53 DNS upstream probes failed; VPN DoT state is unknown
       - alert: NetworkDNSUpstreamDegraded
         expr: >-
-          (sum(probe_success{job=~"blackbox-dns-upstream-(cloudflare|google)"}) == 1)
-          and on()
-          (count((time() - timestamp(probe_success{job=~"blackbox-dns-upstream-(cloudflare|google)"})) < 90) == 2)
+          (sum(network:dns_upstream_probe_success:unique_fresh and (timestamp(network:dns_upstream_probe_success:unique_fresh) == time())) == 1)
+          and (count((network:dns_upstream_probe_success:unique_fresh and (timestamp(network:dns_upstream_probe_success:unique_fresh) == time()))) == 2)
         for: 5m
         labels:
           severity: info
           observation_plane: host_direct_udp53
         annotations:
           summary: One host-direct UDP/53 DNS upstream failed; not evidence of VPN DoT failure
-      # Missing or stale samples are UNKNOWN, never proof that both endpoints
-      # failed or proof that the surviving resolver is healthy.
+      # Missing, stale, ambiguous or invalid evidence is UNKNOWN, not failure.
+      # Timestamps on these rule outputs must match this same evaluation; a
+      # retained older recording-rule output cannot fill a missing role.
       - alert: NetworkDNSUpstreamEvidenceMissing
         expr: >-
-          (count((time() - timestamp(probe_success{job=~"blackbox-dns-upstream-(cloudflare|google)"})) < 90) or vector(0)) < 2
+          (count((network:dns_upstream_probe_success:unique_fresh and (timestamp(network:dns_upstream_probe_success:unique_fresh) == time()))) or vector(0)) < 2
         for: 2m
         labels:
           severity: warning
@@ -177,7 +197,15 @@ groups:
       # most of its ten-second consumer deadline on every request.  Reuse
       # exporter timings; no polling daemon, new labels, or private payloads.
       - alert: NetworkConsumerLatencyHigh
-        expr: (probe_duration_seconds{job=~"blackbox-(vpn|scoped)-.*"} > 8) and on(job, instance) (probe_success == 1)
+        expr: >-
+          (probe_duration_seconds{job=~"blackbox-(vpn|scoped)-.*"} > 8)
+          and on(job, instance) (
+            (probe_success{job!="blackbox-vpn-pypi"} == 1)
+            or (
+              (probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"} == 1)
+              and on(job) ((network:probe_success:unique_fresh{job="blackbox-vpn-pypi"} == 1) and (timestamp(network:probe_success:unique_fresh{job="blackbox-vpn-pypi"}) == time()))
+            )
+          )
         for: 2m
         labels:
           severity: warning

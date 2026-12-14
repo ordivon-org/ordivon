@@ -74,10 +74,7 @@ impl ServerHandler for RuntimeServer {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.tool_router
-            .get(name)
-            .cloned()
-            .map(|tool| self.decorate_tool_for_host_extensions(tool))
+        self.tool_router.get(name).cloned()
     }
 
     fn get_info(&self) -> rmcp::model::ServerConfig {

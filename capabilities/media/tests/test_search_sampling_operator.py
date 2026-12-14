@@ -8,7 +8,7 @@ import unittest
 from itertools import product
 from unittest.mock import Mock, patch
 
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from ordivon_studio.research import search_calibration as calibration
@@ -61,22 +61,12 @@ class SearchSamplingOperatorTest(unittest.TestCase):
                     self.assertEqual(calibration._winner_stat_for_replay(mode, budget, seed),
                                      max(x[3] for x in expected))
 
-    def test_adaptive_cached_means_preserve_ties_and_leader_decrease(self):
-        # Initial family means tie at 2. The first family wins, then its
-        # mean drops to 0 and the next greedy draw must select family 1.
-        rng = Mock()
-        rng.gauss.side_effect = [0., 0., 2., 2., -2., 0.]
-        rng.random.return_value = 0.
-        with patch("ordivon_studio.research.search_sampling._rng", return_value=rng):
-            samples = list(search_samples("adaptive", "forced", 4))
-        self.assertEqual([sample.family for sample in samples], [0, 1, 0, 1])
-        self.assertEqual([sample.running_mean for sample in samples], [2., 2., 0., 1.])
-
     @given(
         st.lists(st.integers(-8, 8), min_size=4, max_size=64),
         st.lists(st.booleans(), min_size=1, max_size=64),
         st.lists(st.integers(0, 15), min_size=1, max_size=64),
     )
+    @example(draws=[2, 2, -2, 0], greedy=[True], explore=[0])
     @settings(max_examples=250, deadline=None, derandomize=True, database=None)
     def test_generated_adaptive_trajectories_match_history_oracle(self, draws, greedy, explore):
         # Force ties, decreases and exploration rather than relying on random seeds

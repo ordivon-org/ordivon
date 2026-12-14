@@ -74,73 +74,15 @@ Keep SPECIFIED, MODEL_VERIFIED, BOUNDED_IMPLEMENTATION_CHECKED,
 SOURCE_CONSUMER_TESTED and INSTALLED_VERIFIED as distinct facts;
 unexecuted or unqualified stages are UNKNOWN.
 
-## Production change classification: same route is not Host cutover
+## Linux deployment
 
-The original `install_release.sh` first uses the **exact immutable candidate
-SourceCut's own checker** (never an older /root checkout). It separates
-three different kinds of changes without a caller-supplied skip flag:
-
-- **A: same executable source and authority**. Python source inventory/AST,
-  ingress, Security, transport, native MCP Tool ABI, resolved Owner endpoints,
-  Host read and anonymous-negative canaries stay as the original checks.
-- **C: existing Action→Effect behavior changes without authority migration**.
-  No new executable module, SDK ABI, Python dependencies, Principal/Ingress,
-  Host/Cloudflare route, Owner credential, AuthZEN target projection, service
-  identity or MCP root change qualifies. Changes are limited to the existing
-  execution command, Host dispatch and request contract, and Security PEP
-  continuation seams; candidate-native **inert** real module canaries verify
-  DENY/STEP_UP/UNKNOWN/forged-resource zero-Owner-dispatch, public read→write,
-  in-place nested JSON mutation after AuthZEN ALLOW, selector/Actor tampering
-  rejection, and Linux Runtime original-key noncommitted-only profile fallback. It is not a new grant, universal Python
-  proof or permission to reinterpret an uncertain effect. Original live A
-  identity/Host-read/anonymous canaries and original GitHub protected source,
-  native Tool ABI, post-restart PID/cwd/Agent Consumer gates still apply.
-- **B: real authority migration**, where Host route, trusted issuer/PEP
-  boundary, Cloudflare/Ingress, or Owner identity changes; the original
-  `check_live_host_admission.py` applies and normally remains NO_GO until
-  natural consumers are actually qualified. A changed business file is
-  **not** evidence of a Host migration.
-
-An unqualified code-only C change exits **4** from the original checker and
-fails the official installer *without* entering unrelated B. An unknown or
-true authority migration still enters the existing fail-closed B conditions.
-The full source-equivalence A predicate no longer contains a one-off
-old/new `execution/commands.py` SHA pair: existing operation seams are
-qualified against real effects and consumers, not historical commit history.
-No caller flag may request a change class; no Security or Owner authority
-has moved. The checker can only qualify the **pre-promotion** operation
-contract. An installed SourceCut, real PID/cwd, original Host positive/negative
-and authenticated ChatGPT consumer readback after restart remain essential.
-Do not claim `contained_local` is non-root or full multiagent isolation:
-a previously installed Runtime runner still produced UID 0 in its physical
-contained Job; this is a separate Runtime natural Owner problem.
-
-## R44 physical readiness is not systemd Type=simple "Started"
-
-On 2026-11-20 the formally merged Gateway source passed the exact original
-same-route release gate and changed the immutable source symlink. An Agent's
-immediate `systemctl restart` return / MainPID check raced with the actual
-Type=simple process startup; the Agent's own deployment wrapper rolled back.
-The physical old SourceCut and real connected Host consumer recovered. A
-second rollout waited for actual post-restart PID/cwd plus HTTP health and
-anonymous MCP DENY and succeeded, then real ChatGPT consumed typed Host
-cursor recovery. The original installer **does not** restart the service.
-
-After an authorized installer promotion, invoke the original systemd restart
-with a bounded timeout and then run the **read-only** existing-service observer:
-
-```sh
-python3 services/gateway/packaging/check_running_release.py \
-  --expected-sourcecut "${MERGED_FULL_GIT_SHA}" \
-  --previous-pid "${OLD_REAL_MAINPID}" --timeout-seconds 16
-```
-
-Its `READY` means only exact running SourceCut+PID, local HTTP health and
-local anonymous MCP denial. It never restarts, reads credentials, calls the
-PDP for new grants or substitutes for Cloudflare/ChatGPT authenticated
-Tool and typed-error acceptance. Any `NO_GO` or timeout requires checking
-physical state before an actual rollback; a systemd "Started" event is not
-an application-ready receipt. Do not add an Agent approval gate.
+Use the [native systemd procedure in README.md](README.md#linux-deployment-and-rollback).
+There is no Gateway-specific Linux publisher. Keep compatibility only for
+identified active consumers, preserve runtime PEPs, and validate a changed
+boundary via its actual connected client. Type=simple Started is not app-ready:
+verify the new PID/source, HTTP health and anonymous denial before checking
+real client and Owner behavior. On a failed rollout, restore the last healthy
+release and verify it through the same client.
 
 ## HTTP Security PEP and actual CLI wiring
 
@@ -228,9 +170,7 @@ unobserved properties remain UNKNOWN.
 Search imports, CI, skills, releases, and live consumers before retiring a
 module. The unserved SQLite external pull transport has been removed from
 Gateway source in the cleanup branch; natural PG Owner state belongs to
-Runtime/Host. Keep system directories and live service data intact. Use the
-existing Gateway candidate install/verify/activate procedure only after
-source build, locked formal checks and native consumer readback.
+Runtime/Host. Keep system directories and live service data intact. Use the Linux deployment procedure and verify the real affected MCP calls.
 
 ## B03 strict Owner observation
 Runtime configured/available fields must be literal JSON booleans;
@@ -326,25 +266,12 @@ retry effects or interpret timeout as an Owner outage. Record exact package,
 protocol mode, SourceCut, wire methods and installed consumer before opt-in.
 
 
-## R07 Gateway native Linux release interpreter preflight
+## Linux service execution
 
-**Human:** For production releases, prefer an already qualified Python
-3.15.1 interpreter in the Gateway /opt deployment prefix. systemd
-DynamicUser= and ProtectHome= mean a Python executable beneath /root is
-not usable by the real service even if root can import the release.
-Pass ORDIVON_GATEWAY_RELEASE_SERVICE_USER=ordivon-gateway to the existing
-installer so it checks the installed interpreter and OpenTelemetry
-entrypoint using native runuser before moving the release pointer.
-Inspect actual systemd health and the installed source SHA after restart.
-Do not loosen the service's home-directory protection to work around a
-root-private interpreter.
-
-**Agent:** Distinguish SDK source contract, real release service UID
-execution, and running-service HTTP/Owner readback as separate evidence.
-The service-user preflight is explicitly opted in for production; never
-claim successful service admission from an unprivileged staging install.
-On 203/EXEC investigate the interpreter shebang and complete parent path,
-retain the last healthy release, and correct the interpreter location.
+Keep the pinned interpreter outside systemd-protected home directories. Verify
+the real Gateway identity can execute the interpreter and entrypoint; a root
+import is not equivalent. If the service fails with 203/EXEC, keep or restore
+the last healthy release and fix the candidate interpreter path.
 
 ## Explicit Gateway Execution composition (2026-11-16)
 

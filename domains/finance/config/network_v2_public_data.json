@@ -1,0 +1,65 @@
+{
+  "authorities": {
+    "binanceSpotRest": {
+      "file": "/etc/network-v2/finance/binance-spot-public-rest-authority.json",
+      "host": "data-api.binance.vision",
+      "port": 443,
+      "profile": "finance-binance-spot-public",
+      "proxy": "http://127.0.0.1:19284"
+    },
+    "binanceSpotWs": {
+      "file": "/etc/network-v2/finance/binance-spot-public-ws-authority.json",
+      "host": "data-stream.binance.vision",
+      "port": 443,
+      "profile": "finance-binance-spot-public-ws",
+      "proxy": "http://127.0.0.1:19285"
+    },
+    "binanceUsdmRest": {
+      "file": "/etc/network-v2/finance/binance-usdm-rest-authority.json",
+      "host": "fapi.binance.com",
+      "port": 443,
+      "profile": "finance-binance-usdm",
+      "proxy": "http://127.0.0.1:19287"
+    },
+    "binanceUsdmWs": {
+      "file": "/etc/network-v2/finance/binance-usdm-ws-authority.json",
+      "host": "fstream.binance.com",
+      "port": 443,
+      "profile": "finance-binance-usdm-ws",
+      "proxy": "http://127.0.0.1:19289"
+    },
+    "binanceWalletRest": {
+      "file": "/etc/network-v2/finance/binance-wallet-rest-authority.json",
+      "host": "api.binance.com",
+      "port": 443,
+      "profile": "finance-binance-wallet",
+      "proxy": "http://127.0.0.1:19290"
+    },
+    "okxRest": {
+      "file": "/etc/network-v2/finance/okx-rest-authority.json",
+      "host": "openapi.okx.com",
+      "port": 443,
+      "profile": "finance-okx",
+      "proxy": "http://127.0.0.1:19283"
+    },
+    "okxWs": {
+      "file": "/etc/network-v2/finance/okx-ws-authority.json",
+      "host": "ws.okx.com",
+      "port": 8443,
+      "profile": "finance-okx-ws",
+      "proxy": "http://127.0.0.1:19288"
+    }
+  },
+  "directFallback": false,
+  "kind": "ordivon.capital.markets.network-v2-public-data-authority-set",
+  "providerSelection": "fixed-shared-provider-carrier",
+  "publicReadOnly": true,
+  "schemaVersion": 2,
+  "serviceUnit": "network-v2-finance-egress.service",
+  "targetUnit": "network-v2-finance.target",
+  "readinessCommand": "/usr/local/libexec/network-v2/finance-ready",
+  "transportConfig": {
+    "file": "/etc/network-v2/finance/egress.json",
+    "implementation": "sing-box"
+  }
+}

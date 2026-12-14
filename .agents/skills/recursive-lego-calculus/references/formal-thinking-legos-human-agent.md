@@ -142,9 +142,7 @@ survives comparison.
 
 ### Apply methods to Ordivon's actual Owner abilities
 
-The *current* Owner roots are documented in tools/repo/owners.toml;
-the following are **recommended proof targets**, not claims
-that each theorem is already proved. The final column is deliberately
+These are **recommended proof targets**. The final column is deliberately
 non-substitutable physical/consumer evidence.
 
 | Existing Owner(s) | Formal-thinking question and chosen model | Indispensable real acceptance |
@@ -238,7 +236,7 @@ second. The normal user need not reproduce every solver invocation.
 ## Agent: repeatable source-bound procedure
 
 1. **Locate the real authority:** read `AGENTS.md`, current SourceCut,
-   `tools/repo/owners.toml`, the natural Owner's `mise tasks ls`,
+   `mise tasks ls --all --json`,
    actual MCP/CLI entrypoint, installed SHA, and named consumer. Do not
    reuse stale reports as observations. Discover existing Skills first.
 2. **Represent the obligation:** freeze `phi`, state `S`, legal inputs,

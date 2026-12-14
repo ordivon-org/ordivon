@@ -1,6 +1,11 @@
 mod admission_validation;
 mod artifact_release_state;
 mod build_target_contract;
+#[cfg(target_os = "linux")]
+mod storage_incremental;
+mod storage_pressure;
+#[cfg(target_os = "linux")]
+pub use storage_incremental::inspect_incremental_cache;
 mod workspace_headroom;
 pub(crate) use artifact_release_state::ReleaseStateContract;
 mod authority_contract;
@@ -18,6 +23,8 @@ mod host_dependency;
 mod inspection;
 mod inspection_contract;
 mod job_attempt_state;
+#[cfg(feature = "runtime-contract")]
+pub mod release_dispatch;
 pub(crate) use job_attempt_state::AttemptLifecycleContract;
 #[cfg(feature = "transactional-runtime")]
 mod lifecycle_locks;
@@ -30,6 +37,8 @@ mod registry_storage;
 #[cfg(feature = "operator-tools")]
 mod repair;
 mod reservation_state;
+#[cfg(feature = "postgres-registry-admission")]
+pub(crate) use reservation_state::ReservationContract;
 mod supervisor;
 mod types;
 mod windows;
@@ -154,4 +163,5 @@ mod tests;
 ))]
 pub mod pg_runtime;
 
+pub use storage_pressure::observe_storage_pressure;
 pub use workspace_headroom::WorkspaceHeadroomConfig;

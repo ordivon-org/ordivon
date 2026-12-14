@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 import tomllib
 import unittest
@@ -13,11 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class RepositoryBoundaryTests(unittest.TestCase):
     def test_harness_has_no_host_dependency_or_compatibility_package(self) -> None:
-        from check_dependencies import validate_manifest
+        # The executable owner gate checks dependency boundaries against the
+        # declared manifest; do not maintain a second list of dependency pins.
+        from scripts import check_dependencies
 
-        project = tomllib.loads((ROOT / "pyproject.toml").read_text())
-        temporal = (ROOT / "config/agent-automation-temporal-requirements.txt").read_text()
-        validate_manifest(project, temporal.splitlines())
+        self.assertEqual(check_dependencies.main(), 0)
         package = ROOT / "src" / "ordivon_harness"
         self.assertFalse((package / "_host_compat").exists())
         self.assertFalse((package / "host.py").exists())
@@ -27,7 +28,22 @@ class RepositoryBoundaryTests(unittest.TestCase):
         self.assertFalse(hasattr(ordivon_harness, "HarnessHost"))
         self.assertFalse(hasattr(ordivon_harness, "HarnessRunner"))
 
-    def test_active_owner_tasks_and_release_source_use_locked_audit_closure(self) -> None:
+    def test_unconsumed_generic_harness_provider_spi_stays_retired(self) -> None:
+        """A prospective alternate-engine plan is not an admitted executable Owner."""
+        plan = json.loads((ROOT / "planning" / "lego-plan-r1.json").read_text())
+        node_ids = {item["id"] for item in plan["nodes"]}
+        self.assertTrue({"H01", "H02", "H03", "H04"} <= node_ids)
+        self.assertNotIn("H05", node_ids)
+        self.assertFalse(any(
+            edge["from"] == "H05" or edge["to"] == "H05"
+            for edge in plan["edges"]
+        ))
+        slices = {item["id"]: item for item in plan["slices"]}
+        self.assertNotIn("HS1", slices)
+        self.assertEqual(set(slices["HS2"]["nodeIds"]), {"H03", "H04"})
+        self.assertFalse(any("alternate-harness adapter" in gap for gap in plan["gaps"]))
+
+    def test_active_owner_tasks_use_locked_audit_closure(self) -> None:
         """Native merge/verify tasks replace historical, undiscovered nested CI."""
         audit_export = (
             "uv export --locked --no-default-groups --no-emit-project "
@@ -37,12 +53,12 @@ class RepositoryBoundaryTests(unittest.TestCase):
             'uvx pip-audit --disable-pip --require-hashes '
             '-r "$tmp/runtime-requirements.txt" --strict --progress-spinner off'
         )
-        sources = {
-            "native-verification": (ROOT / "scripts/verify-harness").read_text(),
-            "release-acceptance.yml": (
-                ROOT / ".github/workflows/release-acceptance.yml"
-            ).read_text(),
-        }
+        native_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
+        shared = (ROOT / "scripts/verify-harness").read_text()
+        sources = {}
+        for mode in ("queue", "verify"):
+            self.assertEqual(native_tasks[mode]["run"], f"bash scripts/verify-harness {mode}")
+            sources[mode] = shared
         self.assertFalse((ROOT / ".github/workflows/ci.yml").exists())
         for name, source in sources.items():
             with self.subTest(consumer=name):
@@ -51,12 +67,14 @@ class RepositoryBoundaryTests(unittest.TestCase):
                 self.assertIn(audit_action, source)
                 self.assertIn("uv run --locked ruff check src tests scripts", source)
                 self.assertNotIn("uvx ruff==", source)
-        source = sources["native-verification"]
-        self.assertIn("uv sync --locked --group build", source)
-        self.assertIn(
-            'uv build --offline --no-build-isolation --wheel --out-dir "$tmp"',
-            source,
-        )
+        for name in ("queue", "verify"):
+            with self.subTest(build_consumer=name):
+                source = sources[name]
+                self.assertIn("uv sync --locked --group build", source)
+                self.assertIn(
+                    'uv build --offline --no-build-isolation --wheel --out-dir "$tmp"',
+                    source,
+                )
         self.assertFalse((ROOT / "requirements-audit.txt").exists())
 
     def test_source_tree_contains_no_ordivon_host_imports(self) -> None:
@@ -84,8 +102,6 @@ class RepositoryBoundaryTests(unittest.TestCase):
         source_root = ROOT / "src" / "ordivon_harness"
         violations: list[str] = []
         for path in source_root.rglob("*.py"):
-            if path.name == "sqlite_store.py":
-                continue
             tree = ast.parse(path.read_text(), filename=str(path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom):

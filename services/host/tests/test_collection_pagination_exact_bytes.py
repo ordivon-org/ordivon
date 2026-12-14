@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from ordivon_host_v2.canonical_json import canonical_bytes
@@ -78,27 +78,43 @@ def test_exact_prefix_matches_independent_full_wire_oracle(items, budget, more):
         assert _optimized(items, budget, more) == expected
 
 
-def test_every_exact_byte_boundary_and_shrinking_cursor():
-    items = [
+@given(st.lists(item, min_size=1, max_size=12))
+@settings(max_examples=80, deadline=None, derandomize=True)
+@example(
+    [
         {"cursor": "𐀀" * 80, "payload": ["中", "\n", '"']},
         {"cursor": "a", "payload": [None, 42]},
         {"cursor": "z" * 12, "payload": [True, "é"]},
     ]
+)
+def test_every_exact_byte_boundary_and_shrinking_cursor(items):
+    # Exercise every boundary of every generated shape, not just a fixed
+    # page. The existing full-wire oracle defines the first-overflow rule.
     for more in (False, True):
-        for end in range(1, len(items) + 1):
-            size = len(
+        sizes = (
+            len(
                 canonical_bytes(
-                    {**_metadata(items[end - 1], more or end < len(items)), "items": items[:end]}
+                    {
+                        **_metadata(items[end - 1], more or end < len(items)),
+                        "items": items[:end],
+                    }
                 )
             )
-            for budget in (size - 1, size, size + 1):
-                try:
-                    expected = _oracle(items, budget, more)
-                except ValueError:
-                    with pytest.raises(ValueError):
-                        _optimized(items, budget, more)
-                else:
-                    assert _optimized(items, budget, more) == expected
+            for end in range(1, len(items) + 1)
+        )
+        previous = []
+        for budget in sorted({size + step for size in sizes for step in (-1, 0, 1)}):
+            try:
+                expected = _oracle(items, budget, more)
+            except ValueError:
+                with pytest.raises(ValueError, match="cannot fit"):
+                    _optimized(items, budget, more)
+            else:
+                observed = _optimized(items, budget, more)
+                assert observed == expected
+                assert len(canonical_bytes(observed)) <= budget
+                assert observed["items"][: len(previous)] == previous
+                previous = observed["items"]
 
 
 def test_empty_and_metadata_cannot_shadow_collection():
@@ -135,3 +151,53 @@ def test_each_item_encoded_once_and_metadata_has_no_collection(monkeypatch):
     assert all(
         seen[2 * i] is item and seen[2 * i + 1]["items"] == [] for i, item in enumerate(items)
     )
+
+
+@given(
+    st.lists(item, max_size=24),
+    st.integers(1, 12),
+    st.integers(1, 12),
+    st.integers(0, 600),
+    st.integers(0, 600),
+)
+@settings(max_examples=120, deadline=None, derandomize=True)
+def test_fixed_source_pagination_composes_independently_of_partition(
+    generated, limit_a, limit_b, slack_a, slack_b
+):
+    # Unique, ordered cursors represent a stable finite source. Use the
+    # returned cursor, not the number of returned rows, to resume.
+    items = [
+        {**value, "cursor": f"{index:04d}"}
+        for index, value in enumerate(generated)
+    ]
+    one_item_budget = max(
+        [len(canonical_bytes({**_metadata(None, False), "items": []}))]
+        + [
+            len(canonical_bytes({**_metadata(value, more), "items": [value]}))
+            for value in items
+            for more in (False, True)
+        ]
+    )
+
+    def drain(limit, budget):
+        result = []
+        cursor = None
+        for _ in range(len(items) + 1):
+            remaining = [value for value in items if cursor is None or value["cursor"] > cursor]
+            page = _optimized(remaining[:limit], budget, len(remaining) > limit)
+            assert len(canonical_bytes(page)) <= budget
+            rows = page["items"]
+            result.extend(rows)
+            if not page["hasMore"]:
+                assert page["cursor"] == (rows[-1]["cursor"] if rows else None)
+                return result
+            assert rows
+            next_cursor = page["cursor"]
+            assert next_cursor == rows[-1]["cursor"]
+            assert cursor is None or next_cursor > cursor
+            cursor = next_cursor
+        pytest.fail("a finite fixed source did not terminate")
+
+    left = drain(limit_a, one_item_budget + slack_a)
+    right = drain(limit_b, one_item_budget + slack_b)
+    assert left == items == right

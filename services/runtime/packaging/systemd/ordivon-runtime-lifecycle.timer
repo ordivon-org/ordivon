@@ -1,10 +1,10 @@
 [Unit]
-Description=Hourly Ordivon Runtime Workspace lifecycle sweep
+Description=Ordivon Runtime released Workspace lifecycle sweep
 
 [Timer]
-OnCalendar=hourly
-Persistent=true
-RandomizedDelaySec=5m
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=1s
 Unit=ordivon-runtime-lifecycle.service
 
 [Install]

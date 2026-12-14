@@ -16,7 +16,7 @@ FORWARD_COMMENT=network-v2-browserless-forward-v1
 for unit in network-v2-browserless.target network-v2-browserless-netns.service network-v2-browserless-forward.service network-v2-browserless-wireguard.service network-v2-browserless-dns.service; do
   test "$(systemctl is-active "$unit")" = active
 done
-ip netns list | awk '{print $1}' | grep -qx "$NS"
+ip netns list | awk '{print $1}' | grep -x "$NS" >/dev/null
 # The forwarding rules are insufficient when WSL has reset the host-global forwarding
 # sysctl. Treat the kernel routing switch as part of the production data-plane contract.
 test "$(sysctl -n net.ipv4.ip_forward)" = 1

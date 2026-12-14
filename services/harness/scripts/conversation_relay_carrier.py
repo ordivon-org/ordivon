@@ -186,9 +186,13 @@ def choose_reconciled_receipt(
         return first
     if reconciled.standing is MaterializationStanding.PREPARED:
         raise CarrierConflict("reconciliation cannot regress to PREPARED")
-    if (
-        first.standing is MaterializationStanding.SUBMIT_OBSERVED
-        and reconciled.standing is MaterializationStanding.PRE_EFFECT_FAILED
-    ):
-        raise CarrierConflict("post-submit observation cannot reconcile to pre-effect failure")
+    if first.standing is MaterializationStanding.SUBMIT_OBSERVED:
+        if reconciled.standing in {
+            MaterializationStanding.PRE_EFFECT_FAILED,
+            MaterializationStanding.HUMAN_REQUIRED,
+        }:
+            raise CarrierConflict("post-submit observation cannot reconcile to pre-effect standing")
+        if reconciled.standing is MaterializationStanding.UNKNOWN:
+            # A missing observation cannot erase an already observed submit.
+            return first
     return reconciled

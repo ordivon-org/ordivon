@@ -460,5 +460,34 @@ class EquipmentWorldTests(unittest.TestCase):
             self.assertNotIn("secret-value", json.dumps(inventory))
 
 
+class WindowsFileVersionPathTests(unittest.TestCase):
+    def test_native_translation_precedes_metadata_provider(self) -> None:
+        from ordivon_studio import equipment_discovery as discovery
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "file with spaces.exe"
+            path.touch()
+            with mock.patch.object(discovery, "WINDOWS_POWERSHELL", path):
+                with mock.patch.object(discovery.subprocess, "run") as run:
+                    run.side_effect = [
+                        mock.Mock(returncode=0, stdout=r"D:\Relocated Folder\file with spaces.exe" + "\n"),
+                        mock.Mock(returncode=0, stdout=b"1.2.3\n"),
+                    ]
+                    self.assertEqual(discovery._windows_file_version(path), "1.2.3")
+                    self.assertEqual(run.call_args_list[0].args[0], ["/usr/bin/wslpath", "-w", str(path.resolve())])
+                    self.assertIn(r"D:\Relocated Folder\file with spaces.exe", run.call_args_list[1].args[0][-1])
+
+    def test_untranslatable_path_never_reaches_metadata_provider(self) -> None:
+        from ordivon_studio import equipment_discovery as discovery
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.exe"
+            path.touch()
+            with mock.patch.object(discovery, "WINDOWS_POWERSHELL", path):
+                with mock.patch.object(discovery.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="")) as run:
+                    self.assertIsNone(discovery._windows_file_version(path))
+                    self.assertEqual(run.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

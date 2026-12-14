@@ -149,3 +149,24 @@ def test_real_pandoc_publication_preserves_nonmatching_existing_destination() ->
         assert "already exists" in result["failures"][0]
         assert destination.read_text() == "KEEP ORIGINAL FILE"
         assert not destination.with_suffix(".delivery.json").exists()
+
+
+@pytest.mark.integration
+def test_offline_browser_rejects_external_dependency(tmp_path: Path) -> None:
+    from artifact_verifiers.web.browser import verify_web_local
+
+    candidate = tmp_path / "external.html"
+    candidate.write_text(
+        '<!doctype html><html lang="en"><title>External dependency</title>'
+        '<main><h1>External dependency</h1>'
+        '<img alt="External resource" src="https://artifact-verification.invalid/other.png">'
+        '</main></html>',
+        encoding="utf-8",
+    )
+    result = verify_web_local(candidate, offline_document=True)
+    assert result["digestBound"] is True
+    assert not html.accepted_browser(result)
+    for name in ("chromium", "firefox"):
+        browser = result["verifierOutput"]["browsers"][name]
+        assert browser["status"] == "FAIL"
+        assert "resource request rejected" in browser["error"]

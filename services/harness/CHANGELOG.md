@@ -1,5 +1,9 @@
 # Changelog
 
+- Retire the unused structured-result summary encoder. Current result authoring uses `AgentStructuredResult`; retained terminal records remain readable.
+
+- Preserve confirmed model usage when a stop races a valid reply; a missing outcome still requires recovery. Classify the final allowed Runtime observation without resubmitting the job. Historical read-only runs can now be explained without granting resume.
+
 - live-verified R6.1 generic Browser Use cold-on-demand operation: Agent Automation release activation passed NO_OBSERVED_DRIFT qualification, a fresh Runtime-backed fixed click trial reconciled as BENCHMARK_EXECUTED/PASS, and browser-agent-22 returned to fully cold state after close; S5 is now blocked only by the Jev TypeSafe credential.
 
 - fixed the R6 generic Browser Use migration dependency closure: Browserless display-auth now admits production instance 22 while retaining masked legacy 21 for rollback compatibility; live activation had failed before provider effects because the immutable Agent Automation release still carried the pre-migration display instance allowlist.
@@ -24,6 +28,8 @@ All user-visible changes to Ordivon Harness are recorded here. Release and compa
 ## Unreleased
 
 - migrated the opt-in Adaptive Edit live A/B executor from disposable SQLite Harness Run stores to a schema-isolated native PostgreSQL Store, with explicit DSN authority, no legacy migration, and cleanup-on-success/failure regression tests.
+
+- Browserless doctor now observes the materialization ledger without initializing or altering it. Raw and archived counts use one ledger snapshot; a retained archive with no ledger is unhealthy, not proof of an empty backlog.
 
 - converted active Adaptive Edit ToolBridge, Run Continuity port, Standalone Runner, and Runtime batch-search consumer tests from disposable SQLite state roots to isolated real PostgreSQL schemas, including concurrent Provider claims, read/edit, stale-digest rejection, Tool identity, restart, bounded search output, and response-loss reconciliation; no dual-write or compatibility store was added.
 

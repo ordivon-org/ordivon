@@ -10,11 +10,11 @@ Before a non-trivial change, read [`README.md`](README.md) and [`AGENTS.md`](AGE
 2. Work in the natural owner directory in an isolated Runtime Workspace or Git worktree based on current `main`. External contributors may fork; never edit the shared primary checkout as scratch.
 3. Run that owner's native verification (`mise tasks ls` in the owner directory lists it).
 4. For changes that touch repository mechanics, also run `mise run repo:ci` from the repository root.
-5. Open a pull request against `main` and fill in the template.
+5. Commit atomic changes locally; follow the integration discipline in [`AGENTS.md`](AGENTS.md) to compose related changes, reuse an existing delivery PR, or open one PR for a distinct outcome against `main`. Fill in the applicable template.
 
 ## Ground rules
 
-- Do not import another owner's internals; cross-owner effects go through the owners' explicit contracts (`tools/repo/owners.toml`, `tools/repo/dependency_contracts.toml`).
+- Do not import another owner's internals; cross-owner effects go through the owners' explicit contracts (`tools/repo/dependency_contracts.toml`).
 - Keep source relocation separate from semantic changes, in separate pull requests.
 - Prefer the smallest verified contribution. Delete or reuse before creating new custom machinery.
 - Do not unify lockfiles, environments or releases across owners as a cleanup shortcut.

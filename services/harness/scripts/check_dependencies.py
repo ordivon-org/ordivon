@@ -16,61 +16,47 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
-# These names identify other owners, not versions or an allow-list of
-# implementations. uv owns resolution and lock freshness.
-FORBIDDEN_OWNERS = {"ordivon-host", "ordivon-protocol", "ordivon-computing"}
-
-
-def normalized_name(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name).lower()
-
-
-def reject_foreign_owners(requirements) -> None:
-    for requirement in requirements:
-        # Only extract the distribution name for the owner boundary.
-        # Full requirement syntax and resolution are checked by uv.
-        if isinstance(requirement, str):
-            match = re.match(r"\s*([a-zA-Z0-9_.-]+)", requirement)
-            if match and normalized_name(match.group(1)) in FORBIDDEN_OWNERS:
-                fail("Harness must not depend on foreign owner: " + match.group(1))
-
-
-def validate_manifest(raw: dict, temporal_requirements: list[str]) -> None:
-    project = raw["project"]
-    groups = raw.get("dependency-groups", {})
-    extras = project.get("optional-dependencies", {})
-    for requirements in (project.get("dependencies", []), *extras.values(), *groups.values()):
-        reject_foreign_owners(requirements)
-
-    build_requirements = (raw.get("build-system") or {}).get("requires") or []
-    if not build_requirements or set(groups.get("build", [])) != set(build_requirements):
-        fail("locked build group must match the PEP 517 backend requirements")
-    defaults = (raw.get("tool") or {}).get("uv", {}).get("default-groups", [])
-    if set(defaults) != {"dev", "test"} or not set(defaults) <= groups.keys():
-        fail("Harness owner environment must default to dev + test, not build/formal")
-
-    # MCP is an existing public optional adapter and a separate Temporal
-    # consumer. Their exact declared version must agree; it need not be a
-    # historical version. Base-only install and the adapter are smoke-tested.
-    mcp = extras.get("mcp", [])
-    if len(mcp) != 1 or not re.fullmatch(r"mcp==[^\s<>=!~;#]+", mcp[0]):
-        fail("official MCP adapter requires one exact owner pin")
-    owner_mcp = mcp[0]
-    if [line.strip() for line in temporal_requirements if line.strip().startswith("mcp==")] != [owner_mcp]:
-        fail("Temporal MCP carrier must match exact Harness owner SDK pin")
-    if [line for line in groups.get("test", []) if isinstance(line, str) and line.startswith("mcp==")] != [owner_mcp]:
-        fail("test MCP adapter must match exact Harness owner SDK pin")
-
-
 def main() -> int:
     raw = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project = raw["project"]
+    # uv lock --check owns manifest/lock resolution. This gate protects
+    # actual owner boundaries rather than freezing an independent dependency list.
+    requirements = project.get("dependencies", [])
+    extras = project.get("optional-dependencies", {})
+    groups = raw.get("dependency-groups", {})
+    build_requirements = (raw.get("build-system") or {}).get("requires", [])
+    if not build_requirements or groups.get("build") != build_requirements:
+        fail("build group must match the declared PEP 517 backend")
+    defaults = set((raw.get("tool") or {}).get("uv", {}).get("default-groups", []))
+    if not {"dev", "test"} <= defaults or defaults & {"build", "formal"}:
+        fail("default owner environment must include dev/test, not build/formal")
+    forbidden = {"ordivon-host", "ordivon-protocol", "ordivon-computing"}
+
+    def name(requirement: str) -> str:
+        # Only the distribution name is relevant here; uv validates the full
+        # PEP 508 expression and resolves the graph.
+        match = re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*", requirement.strip())
+        return re.sub(r"[-_.]+", "-", match.group(0)).lower() if match else ""
+
+    declared = [*requirements, *build_requirements]
+    for values in (*extras.values(), *groups.values()):
+        declared.extend(item for item in values if isinstance(item, str))
+    if {name(item) for item in declared} & forbidden:
+        fail("manifest declares a retired cross-owner dependency")
+    if "mcp" in {name(item) for item in requirements}:
+        fail("MCP must remain an optional adapter, not a base dependency")
+    # The separate Temporal environment must use the same declared MCP pin.
+    owner_mcp = [item for item in extras.get("mcp", []) if name(item) == "mcp"]
+    if len(owner_mcp) != 1 or not re.fullmatch(r"mcp==[^\s,;*!~<>=]+", owner_mcp[0]):
+        fail("MCP adapter requires one exact shared SDK pin")
     temporal_requirements = (
         ROOT / "config/agent-automation-temporal-requirements.txt"
     ).read_text(encoding="utf-8").splitlines()
-    validate_manifest(raw, temporal_requirements)
-
+    if [line for line in temporal_requirements if line.startswith("mcp==")] != owner_mcp:
+        fail("Temporal MCP carrier must match exact Harness owner SDK pin")
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
-    reject_foreign_owners(package["name"] for package in lock["package"])
+    if {name(pkg["name"]) for pkg in lock.get("package", [])} & forbidden:
+        fail("uv.lock still contains a retired cross-owner dependency")
 
     version_match = re.search(
         r'^version = "([^"]+)"$',
@@ -89,10 +75,7 @@ def main() -> int:
     ):
         fail("package version and source-checkout fallback differ")
 
-    print(
-        "dependency contract: valid host=absent manifest=owner-declared "
-        "adapter=shared-pin build=isolated"
-    )
+    print("dependency contract: valid host=absent manifest-owned versions shared MCP pin")
     return 0
 
 

@@ -6,9 +6,26 @@ Runtime ownership, admission, execution, or Security authorization.
 
 from __future__ import annotations
 
+import re
+
+MAX_WAIT_MS = 30_000
+MAX_ARTIFACT_BYTES = 1_048_576
+EXECUTION_REF = re.compile(
+    r"^ordivon-exec:v1:(runtime\.(?:linux|windows|harness)):(\s*[^:\s][^:]*)$"
+)
+
 
 class GatewayError(RuntimeError):
     pass
+
+
+CONTROL_CHARACTER = re.compile(r"[\u0000-\u001f\u007f-\u009f]")
+
+
+def valid_artifact_id(value: str) -> bool:
+    return bool(
+        value.strip() and len(value.encode("utf-8")) <= 256 and not CONTROL_CHARACTER.search(value)
+    )
 
 
 def format_execution_ref(owner_id: str, native_id: str) -> str:
@@ -16,24 +33,14 @@ def format_execution_ref(owner_id: str, native_id: str) -> str:
 
 
 def parse_execution_ref(value: str) -> tuple[str, str]:
-    prefix = "ordivon-exec:v1:"
-    if not value.startswith(prefix):
+    match = EXECUTION_REF.fullmatch(value)
+    if match is None:
         raise GatewayError("invalid execution operationRef")
-    rest = value[len(prefix) :]
-    try:
-        owner_id, native_id = rest.rsplit(":", 1)
-    except ValueError as exc:
-        raise GatewayError("invalid execution operationRef") from exc
-    if (
-        owner_id not in {"runtime.linux", "runtime.windows", "runtime.harness"}
-        or not native_id.strip()
-    ):
-        raise GatewayError("unsupported execution operationRef owner")
-    return owner_id, native_id
+    return match[1], match[2]
 
 
 def validate_observation_wait(wait_ms: int) -> None:
-    if type(wait_ms) is not int or not 0 <= wait_ms <= 30_000:
+    if type(wait_ms) is not int or not 0 <= wait_ms <= MAX_WAIT_MS:
         raise GatewayError("waitMs must be an integer between 0 and 30000")
 
 
@@ -42,6 +49,6 @@ def validate_artifact_cursor(offset: int, max_bytes: int) -> None:
         type(offset) is not int
         or offset < 0
         or type(max_bytes) is not int
-        or not 1 <= max_bytes <= 1_048_576
+        or not 1 <= max_bytes <= MAX_ARTIFACT_BYTES
     ):
         raise GatewayError("artifact read requested an invalid range/cursor")

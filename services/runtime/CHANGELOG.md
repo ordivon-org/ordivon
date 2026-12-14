@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-03 — Windows PostgreSQL cancellation before dispatch
+
+- Resolve an accepted Windows Job cancelled before native dispatch using its durable stop intent and deterministic admission-cancel Artifact, without requiring a nonexistent native process drain.
+- Verify the stop-event and Artifact evidence on both terminal commit and readback, including after writer source qualification changes. Already-dispatched Windows Jobs retain the native drain requirement.
+- Reuse the existing `NATIVE_HANDOFF_PREVENTED` event for this case instead of claiming a process exit. No Tool schema or database schema change is required.
+
 ## 2026-09-21 — Bound Registry status cost at large history
 
 - Reconstruct narrow Job-resolution and Attempt-recovery status indexes without advancing the Registry migration version.
@@ -9,6 +15,16 @@
 All user-visible changes to Ordivon Runtime are recorded here. The repository follows the change classes and evidence requirements in `docs/releases.md`.
 
 ## Unreleased
+
+- Runtime 0.3.1: Install the root and Runtime tools for Linux packaging without combining unrelated owners' Rust component requests. Retain release provenance and the no-cache policy.
+- This release keeps the canonical Linux artifact set. It is not the PostgreSQL-only server/runner pair and must not replace an installed PG service. No Tool, protocol, schema, or migration change; keep the previous receipted deployment for rollback.
+
+- Prepare Runtime 0.3.0 as an additive source candidate. PG scheduling readback now distinguishes `held_orphaned` and `reserved` from released capacity. Refresh pinned Tool catalogs and update clients with exhaustive scheduling enums before switching. No new Tool, protocol or database migration. Keep the previous receipted binary and its catalog together for rollback.
+- Stage the Windows PostgreSQL archive and its separate deployment manifest under the same protected release source. The manifest binds repository and Runtime revisions, owner tree and exact archive and builder-manifest hashes. Publication is not permission to change services or dispatch a ReleaseEffect.
+
+- Linux PG Workspace open accepts an optional original initial Claim: native OPENING persists across failure, and OPEN is published only after the authenticated Claim commits. Existing ordinary open remains supported. Claim release authority is unchanged; an interrupted birth requires exact-key reconciliation.
+
+- Prepare the next additive Runtime source release (0.2.0). Keep the existing 0.1.2 tag and its historical artifacts unchanged. Source includes explicit source-CAS Workspace retirement and the native activity-generation reclamation fence. Version identity does not imply installation, Windows ReleaseEffect consumer availability, or completion of full release qualification; those require the existing protected-tag verification, native receipts and connector acceptance. No database migration or Tool schema change is introduced by this version metadata change.
 
 - Align Workspace close continuation and packaged clean-carrier retention to 4 hours, matching installed hourly PostgreSQL reclaim. Active Job, Git dependency, and dirty-source owner disposition remain independent native preconditions. A source change is not an installed release.
 

@@ -135,6 +135,8 @@ class HarnessAgentBridge:
         self,
         messages: tuple[dict[str, JsonValue], ...],
         observations: tuple[_ToolObservationView, ...],
+        *,
+        consumed_model_call_ids: frozenset[str],
     ) -> dict[str, JsonValue]:
         restorer = getattr(
             self.run_store,
@@ -146,7 +148,9 @@ class HarnessAgentBridge:
                 "Harness continuity store cannot reconstruct current projected cognition",
                 kind=ToolBridgeErrorKind.PROTOCOL_INVALID,
             )
-        return restorer(messages, observations)
+        return restorer(
+            messages, observations, consumed_model_call_ids=consumed_model_call_ids,
+        )
 
     def configure_provider_call(
         self,
@@ -182,6 +186,38 @@ class HarnessAgentBridge:
             adapter_id=adapter_id,
             requested_model_id=requested_model_id,
         )
+
+    def load_completed_provider_replay(
+        self, request: AgentTurnRequest,
+    ) -> StoredHarnessProviderCall | None:
+        """Read the original no-Tool response without authorizing a new call."""
+        if (
+            self.catalog_digest != NO_TOOL_AGENT_SURFACE_DIGEST
+            or self.contract.tool_grant_digest != NO_TOOL_AGENT_GRANT_DIGEST
+        ):
+            return None
+        try:
+            retained = self.run_store.load_current_provider_call()
+        except KeyError:
+            return None
+        record = retained.record
+        source = self._provider_source
+        adapter_id, requested_model_id = self._require_provider_configuration()
+        if (
+            record.status is not HarnessProviderCallStatus.COMPLETED
+            or retained.request is None
+            or retained.result is None
+            or record.source_kind is not source.kind
+            or record.source_digest != source.digest
+            or record.source_object_digest != source.object_digest
+            or record.turn_id != request.turn_id
+            or record.turn_sequence != request.sequence
+            or record.request_digest != request.dispatch_digest
+            or record.adapter_id != adapter_id
+            or record.requested_model_id != requested_model_id
+        ):
+            return None
+        return retained
 
     def begin_provider_call(
         self,

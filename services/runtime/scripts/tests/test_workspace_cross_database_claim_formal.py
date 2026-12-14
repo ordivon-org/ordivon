@@ -11,18 +11,6 @@ MODEL = ROOT / "formal" / "WorkspaceCrossDatabaseClaimR1.tla"
 RUNNER = ROOT / "scripts" / "tla-formal"
 
 class WorkspaceCrossDatabaseClaimFormalTests(unittest.TestCase):
-    def test_runtime_claim_and_close_are_separate_from_harness_state(self) -> None:
-        text = MODEL.read_text()
-        for name in ("NativeReserve(r,w) ==", "NativeActivate(r) ==",
-                     "NativeRelease(r) ==", "NativeClose ==",
-                     "ClosedHasNoOutstandingPins ==",
-                     "UnreleasedGrantsHeld ==", "StableEligibleEventuallyClosed ==",
-                     "IndependentRecipientObserve(r, output, subject) ==",
-                     "ReleaseRequiresIndependentRecipientAck ==",
-                     "ClosedHasIndependentRecipientAcceptance =="):
-            self.assertTrue(name in text)
-        self.assertTrue("latest_resolution" not in text[text.index("Eligible =="):text.index("NativeClose ==")])
-
     def test_tlc_counterexamples_are_wired_into_native_runner(self) -> None:
         text = MODEL.read_text()
         runner = RUNNER.read_text()
@@ -53,6 +41,15 @@ class WorkspaceCrossDatabaseClaimFormalTests(unittest.TestCase):
         if not jar.is_file() and "ORDIVON_TLA_TOOLS_JAR" not in os.environ:
             self.skipTest("pinned TLC not materialized; run scripts/tla-formal bootstrap")
         subprocess.run(["bash", str(RUNNER), "verify"], cwd=ROOT, check=True, timeout=20)
+        # This exact test runs again with the verified JAR in the cold-CI
+        # Owner gate. Run the original actions, not strings describing them.
+        with tempfile.TemporaryDirectory(prefix="ordivon-claim-order-") as directory:
+            command = [
+                "java", "-Xmx256m", "-XX:+UseSerialGC", "-cp", str(jar.resolve()),
+                "tlc2.TLC", "-workers", "1", "-metadir", directory,
+                "-config", "WorkspaceClaimOrderMatrix.cfg", "WorkspaceClaimOrderMatrix.tla",
+            ]
+            subprocess.run(command, cwd=MODEL.parent, check=True, timeout=60)
         source = MODEL.read_text()
 
         def run(text, invariant):
@@ -75,11 +72,6 @@ class WorkspaceCrossDatabaseClaimFormalTests(unittest.TestCase):
         self.assertTrue(foreign.returncode == 12, foreign.stdout)
         self.assertTrue("Invariant ForeignRecipientObservationUnreachable is violated." in foreign.stdout)
 
-        # The original positive recipient-release reachability control still applies.
-        positive = run(source, "IndependentAcceptedReleaseUnreachable")
-        self.assertTrue(positive.returncode == 12, positive.stdout)
-        self.assertTrue("Invariant IndependentAcceptedReleaseUnreachable is violated." in positive.stdout)
-
         # Change only the release guard: a same-Run receipt for a wrong Attempt
         # is independently authenticated but does not refer to the original effect.
         start, end = source.index("NativeRelease(r) =="), source.index("AbortNeverIssuedReservation(r) ==")
@@ -96,14 +88,24 @@ class WorkspaceCrossDatabaseClaimFormalTests(unittest.TestCase):
         self.assertTrue("wrongAttempt" in final, bad.stdout)
         self.assertTrue("released" in final, bad.stdout)
 
-        # A complete empty Run and a complete two-output Run both release.
+        # Bind the shared positive witness to the two original predicates.
+        # This is an obligation-identity check, not a model-to-code proof.
+        self.assertRegex(
+            source,
+            r"(?m)^CompleteTwoOutputAndIndependentReleaseUnreachable ==\n"
+            r"    CompleteTwoOutputReleaseUnreachable \\/ IndependentAcceptedReleaseUnreachable$",
+        )
+        # One counterexample to the disjunction witnesses both complete
+        # two-output release and independent accepted release in the same
+        # state. Keep the distinct empty and incomplete-census obligations.
         for invariant in ("CompleteEmptyReleaseUnreachable",
-                          "CompleteTwoOutputReleaseUnreachable",
+                          "CompleteTwoOutputAndIndependentReleaseUnreachable",
                           "PartialReceiptUnreachable",
                           "UnknownEmptyCensusUnreachable"):
             witness = run(source, invariant)
             self.assertTrue(witness.returncode == 12, witness.stdout)
             self.assertTrue(f"Invariant {invariant} is violated." in witness.stdout)
+            self.assertRegex(witness.stdout, r"(?m)^State [1-9][0-9]*:")
 
         # Mutant: one exact receipt is treated as accepting all required outputs.
         # Hold original finalization, delivery and native quiescence fixed.

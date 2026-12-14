@@ -19,6 +19,7 @@ from zipfile import ZipFile
 
 from packaging.markers import Marker
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +75,10 @@ EXPECTED_API = {
 REQUIRED_MEMBERS = {
     "anc_canonical/__init__.py",
     "anc_canonical/canonical.py",
+    "ordivon_harness/cli.py",
+    "ordivon_harness/stdout_cli.py",
+    "ordivon_harness/runtime_reattachment.py",
+    "ordivon_harness/runtime_stdout.py",
     "ordivon_harness/agent_run.py",
     "ordivon_harness/agent_plugin.py",
     "ordivon_harness/api.py",
@@ -137,6 +142,7 @@ CLI_COMMANDS = (
     "doctor",
     "status",
     "inspect",
+    "inspect-stdout",
     "explain",
     "run",
     "resume",
@@ -174,32 +180,6 @@ def resolve(value: str) -> Path:
     return wheels[0]
 
 
-def validate_dependency_metadata(project: dict, metadata) -> None:
-    # packaging implements PEP 508 requirement equivalence. The manifest
-    # declares the contract; wheel metadata is the independent observation.
-    expected = {Requirement(value) for value in project.get("dependencies", [])}
-    extras = project.get("optional-dependencies", {})
-    for extra, values in extras.items():
-        for value in values:
-            requirement = Requirement(value)
-            marker = f'extra == "{canonicalize_name(extra)}"'
-            if requirement.marker:
-                marker = f"({requirement.marker}) and {marker}"
-            requirement.marker = Marker(marker)
-            expected.add(requirement)
-    actual = {Requirement(value) for value in metadata.get_all("Requires-Dist", [])}
-    if actual != expected:
-        fail("wheel dependencies differ from manifest")
-    if {canonicalize_name(value) for value in metadata.get_all("Provides-Extra", [])} != {
-        canonicalize_name(extra) for extra in extras
-    }:
-        fail("wheel extras differ from manifest")
-    if any(canonicalize_name(value.name) in {
-        "ordivon-host", "ordivon-protocol", "ordivon-computing"
-    } for value in actual):
-        fail("wheel exposes a foreign owner dependency")
-
-
 def validate_archive(wheel: Path) -> str:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     with ZipFile(wheel) as archive:
@@ -223,7 +203,30 @@ def validate_archive(wheel: Path) -> str:
         entries = archive.read(entry_names[0]).decode()
     if metadata.get("Name") != project["name"] or metadata.get("Version") != project["version"]:
         fail("wheel name/version differs from pyproject")
-    validate_dependency_metadata(project, metadata)
+    # Compare the actual wheel metadata with the current manifest using
+    # PEP 508/440 parsing, not a second hardcoded set of version strings.
+    requirements = {Requirement(item) for item in metadata.get_all("Requires-Dist", [])}
+    expected_requirements = {Requirement(item) for item in project.get("dependencies", [])}
+    extras = project.get("optional-dependencies", {})
+    for extra, declared in extras.items():
+        for item in declared:
+            requirement = Requirement(item)
+            marker = f'extra == "{canonicalize_name(extra)}"'
+            requirement.marker = Marker(
+                f"({requirement.marker}) and {marker}" if requirement.marker else marker
+            )
+            expected_requirements.add(requirement)
+    if requirements != expected_requirements:
+        fail("wheel dependency metadata differs from declared manifest")
+    if {canonicalize_name(item) for item in metadata.get_all("Provides-Extra", [])} != {
+        canonicalize_name(item) for item in extras
+    }:
+        fail("wheel extras differ from declared manifest")
+    if SpecifierSet(metadata.get("Requires-Python", "")) != SpecifierSet(project["requires-python"]):
+        fail("wheel Python requirement differs from declared manifest")
+    forbidden = {"ordivon-host", "ordivon-protocol", "ordivon-computing"}
+    if {canonicalize_name(item.name) for item in requirements} & forbidden:
+        fail("wheel still exposes a retired cross-owner dependency")
     if "ordivon-harness = ordivon_harness.cli:entrypoint" not in entries:
         fail("wheel entry point differs")
     return project["version"]
@@ -357,9 +360,13 @@ def install_smoke(wheel: Path, version: str) -> dict[str, object]:
                 ]
             ).stdout
         )
-        mcp_requirement = Requirement(project["optional-dependencies"]["mcp"][0])
+        mcp_requirements = [
+            Requirement(item) for item in project["optional-dependencies"]["mcp"]
+            if canonicalize_name(Requirement(item).name) == "mcp"
+        ]
         if (
-            not mcp_requirement.specifier.contains(mcp_probe["mcpVersion"])
+            len(mcp_requirements) != 1
+            or not mcp_requirements[0].specifier.contains(mcp_probe["mcpVersion"])
             or mcp_probe["officialClient"] is not True
             or mcp_probe["pluginComposition"] is not True
         ):

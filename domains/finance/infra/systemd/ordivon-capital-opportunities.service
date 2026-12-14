@@ -1,0 +1,25 @@
+[Unit]
+Description=Materialize research opportunity distributions and settle due paper replays
+After=postgresql.service ordivon-capital-tape.service
+Requires=postgresql.service
+
+[Service]
+Type=exec
+WorkingDirectory=/opt/ordivon/capital-agent/current/domains/capital
+Environment=PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1
+EnvironmentFile=/etc/ordivon-capital-research/lab.conf
+ExecStart=/opt/ordivon/capital-agent/current/domains/capital/.venv/bin/python -m ordivon_capital.applications.flow_scheduler
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/ordivon-capital-tape
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

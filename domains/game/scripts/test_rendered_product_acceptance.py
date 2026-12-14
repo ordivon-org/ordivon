@@ -10,16 +10,24 @@ from rendered_product_acceptance import FRAMES, consume, digest, verify_rasters
 
 
 class RasterContract(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+    @classmethod
+    def setUpClass(cls):
+        fixtures = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(fixtures.cleanup)
+        cls.fixture_root = Path(fixtures.name)
         for name, source in (("varied", "testsrc=size=16x16:rate=1"),
                              ("flat", "color=black:size=16x16:rate=1")):
             subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi",
                             "-i", source, "-frames:v", "1", "-threads", "1",
-                            str(self.root / f"{name}.fixture.png")],
+                            str(cls.fixture_root / f"{name}.fixture.png")],
                            check=True, capture_output=True, timeout=15)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for fixture in self.fixture_root.iterdir():
+            shutil.copyfile(fixture, self.root / fixture.name)
         self.frames = self.root / "frames"
         self.frames.mkdir()
         for i in range(FRAMES):

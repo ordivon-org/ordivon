@@ -10,29 +10,28 @@ upstream Codex respect_system_proxy feature enabled in user config.
 Windows policy and boot persistence are owned by Workstation; Network
 owns the downstream shared carrier, scoped relay and proof obligations.
 The scoped Network relay forwards from host 127.0.0.1:19982 to namespace
-127.0.0.1:19980; the sing-box policy forwards admitted HTTPS destinations
-to the shared provider 10.252.246.2:19680. Its last rule rejects all
-unknown destinations, with no direct route or second client WireGuard identity.
+127.0.0.1:19980. The [sing-box route](config/sing-box.json) selects the
+shared provider as its only outbound; it does not filter destination domains
+or configure a direct fallback or second WireGuard identity.
 
 These files were imported from the deployed /etc/network-v2 and
 /etc/systemd/system and /usr/local/libexec/network-v2 paths on 2026-11-05,
 because the corresponding consumer SourceCut was absent from the inspected Git
 snapshot. Importing the source does not by itself redeploy the live services.
 
-The native ready.sh gate checks actual ChatGPT HTTPS consequence and negative
-rejection of an unrelated public domain. Windows Desktop, CLI, OAuth and
+The [readiness check](ready.sh) requires completed HTTPS to ChatGPT, the CDN
+and an independent public origin through the same scoped proxy. Windows Desktop, CLI, OAuth and
 MCP request-path acceptance remains a separate consumer task: an application
 profile change requires a process restart and real request observations.
 
 ## Observed Windows Codex application boundary — 2026-11-05
 
-The scoped policy includes exactly `persistent.oaistatic.com`, a Codex
+The earlier scoped policy explicitly admitted `persistent.oaistatic.com`, a
 desktop CDN dependency observed by the native `codex doctor --json` check.
 The shared physical provider reached this host with CONNECT=200, TLS complete
 and origin HTTP 404 on the root path, while the old narrower Codex policy
-returned CONNECT=200 but an incomplete TLS handshake. The source now tests
-actual ChatGPT and CDN HTTPS transport and retains explicit unknown-domain
-denial. Origin HTTP 404 for the CDN root is accepted **only as transport**
+returned CONNECT=200 but an incomplete TLS handshake. Today's source checks this CDN and also requires a formerly unknown public
+origin to complete HTTPS; it does not implement the earlier destination restriction. Origin HTTP 404 for the CDN root is accepted **only as transport**
 evidence; no application asset download is claimed.
 
 On Windows, a fresh Codex CLI reads `$HOME/.codex/.env` at process startup.
@@ -88,8 +87,8 @@ itself and has no remaining supported consumer.
 
 - The interactive Windows system proxy targets Ordivon's 127.0.0.1:19781
   public-web VPN proxy. Native Codex respect_system_proxy is enabled.
-- The separate 127.0.0.1:19982 Linux Codex consumer remains scoped to
-  admitted ChatGPT destinations and rejects unknown origins.
+- The separate 127.0.0.1:19982 Linux Codex consumer is scoped to a carrier,
+  not to ChatGPT destinations. Its readiness does not certify Windows traffic.
 - The Windows Chrome app has its own native fixed_servers policy; it is not
   configured through the former Codex launcher.
 - Check actual application sockets plus a real HTTPS request. A bounded

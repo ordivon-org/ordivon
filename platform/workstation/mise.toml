@@ -1,18 +1,19 @@
 [tools]
 powershell = "7.6.8"
 python = "3.15.1"
-uv = "latest"
+uv = "0.13.15"
 node = "26.12.1"
 pnpm = "12.16.1"
 shellcheck = "0.11.0"
 
 [tasks.ci]
+alias = "ci:verify"
 run = """
 set -euo pipefail
 uv lock --check
 uv sync --locked
 uv run ruff check .
-uv run python -m pytest --ignore=tests/test_workstation_consequences.py
+env -u ORDIVON_PICT_EXECUTABLE uv run python -m pytest -m 'not workstation_host'
 (
   cd providers/cloudflare
   pnpm install --frozen-lockfile
@@ -31,10 +32,10 @@ git ls-files -z -- '*.sh' | xargs -0 -r shellcheck
 """
 
 [tasks.verify]
-depends = ["ci"]
+depends = ["ci", "pict:native-verify"]
 run = """
 set -euo pipefail
-uv run python -m pytest -q tests/test_workstation_consequences.py
+uv run python -m pytest -q -m workstation_host tests/test_workstation_consequences.py
 """
 
 [tasks."codex:materialize"]
@@ -42,7 +43,7 @@ run = """
 set -euo pipefail
 source_dir=workstation/nix/codex-cli
 version=$(node -p 'require("./workstation/nix/codex-cli/package.json").dependencies["@openai/codex"]')
-prefix_root=${ORDIVON_CODEX_PREFIX_ROOT:-/root/tools/share}
+prefix_root=${ORDIVON_CODEX_PREFIX_ROOT:-${HOME:?HOME is required}/tools/share}
 prefix="$prefix_root/codex-pnpm-$version"
 mkdir -p "$prefix"
 cp "$source_dir/package.json" "$source_dir/pnpm-lock.yaml" "$source_dir/pnpm-workspace.yaml" "$prefix/"
@@ -75,3 +76,16 @@ uv run --locked python -m pytest -o addopts= -p workstation.backup_test_qualific
   tests/test_pgbackrest_native_recovery_contract.py \
   tests/test_pgbackrest_native_retention_contract.py
 """
+
+
+# Native owner verification, not an additional dependency of portable hosted CI.
+[tasks."pict:native-verify"]
+run = """
+set -euo pipefail
+pict=$(nix --extra-experimental-features 'nix-command flakes' build --impure --no-write-lock-file --no-link --print-out-paths --expr 'let f = builtins.getFlake ("path:" + toString ./workstation/nix); in import ./workstation/nix/pict.nix f.inputs.nixpkgs.legacyPackages.x86_64-linux')
+export ORDIVON_PICT_EXECUTABLE="$pict/bin/pict"
+uv run --locked python -m pytest -o addopts= -q -s tests/test_backup_transition.py -k test_capacity_matrix
+"""
+
+[tasks.readback]
+run = "python -I -B inventory/dependency_readback.py"

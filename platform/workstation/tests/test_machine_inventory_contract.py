@@ -17,6 +17,10 @@ def test_machine_inventory_source_registry_is_source_native() -> None:
     assert by_id["runtime-execution-affordances"]["provider"] == "ordivon_runtime"
     assert by_id["standard-sbom-projection"]["provider"] == "syft"
     assert by_id["standard-sbom-projection"]["defaultFastPath"] is False
+    binding = by_id["workstation-declared-tool-bindings"]
+    assert (binding["source"], binding["mode"]) == (
+        "workstation/software.toml", "read_only_live_binding",
+    )
 
     assert "task_authorization" in data["nonClaims"]
     assert "domain_semantic_capability" in data["nonClaims"]
@@ -39,12 +43,12 @@ def test_machine_inventory_queries_are_bounded_read_only_sql() -> None:
             assert forbidden not in text
 
 
-def test_dated_machine_snapshot_is_explicitly_nonsemantic() -> None:
-    path = ROOT / "inventory" / "snapshots" / "2026-09-14-machine-tools.json"
-    data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["kind"] == "ordivon.operations.machine-inventory-snapshot"
-    assert data["semanticCompletionEvaluated"] is False
-    assert data["linux"]["pacman"]["totalPackageCount"] >= data["linux"]["pacman"]["explicitPackageCount"]
-    assert data["windows"]["uninstallEntryCount"] == len(data["windows"]["installedApplications"])
-    assert "task authorization" in data["nonClaims"]
-    assert "domain semantic capability" in data["nonClaims"]
+def test_dated_machine_snapshots_are_explicitly_nonsemantic() -> None:
+    for path in sorted((ROOT / "inventory" / "snapshots").glob("*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["kind"] == "ordivon.operations.machine-inventory-snapshot"
+        assert data["semanticCompletionEvaluated"] is False
+        assert data["linux"]["pacman"]["totalPackageCount"] >= data["linux"]["pacman"]["explicitPackageCount"]
+        assert data["windows"]["uninstallEntryCount"] == len(data["windows"]["installedApplications"])
+        assert "task authorization" in data["nonClaims"]
+        assert "domain semantic capability" in data["nonClaims"]

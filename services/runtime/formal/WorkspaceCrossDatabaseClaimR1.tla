@@ -588,6 +588,9 @@ CompleteTwoOutputReleaseUnreachable ==
     ~(claim["runA"] = "released" /\ "runA" \in censusComplete /\
       \A o \in RequiredOutputs("runA"): <<"runA",o,"exact">> \in recipientWitnesses)
 
+CompleteTwoOutputAndIndependentReleaseUnreachable ==
+    CompleteTwoOutputReleaseUnreachable \/ IndependentAcceptedReleaseUnreachable
+
 PartialReceiptUnreachable ==
     ~("runA" \in censusComplete /\ claim["runA"] = "active" /\
       Cardinality(AcceptedOutputs("runA")) = 1)

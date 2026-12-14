@@ -437,6 +437,8 @@ def stop_reason_for_stop_code(code: RunStopCode) -> str:
 def load_independent_terminal_result(
     store: HarnessStore,
     contract: HarnessRunContract,
+    *,
+    allow_store_only_stop: bool = False,
 ) -> StoredIndependentRunResult:
     terminal = next(
         (
@@ -449,6 +451,14 @@ def load_independent_terminal_result(
     if terminal is None:
         raise KeyError("Harness Run has no independent terminal result")
     data = terminal.data
+    if (
+        allow_store_only_stop
+        and terminal.event_kind == "harness.run-stopped"
+        and data == {"stopReason": "stopped"}
+    ):
+        # The Store terminated the Run without publishing an independent
+        # result. This read-only projection must not invent a receipt.
+        raise KeyError("Harness Run stopped without an independent result")
     receipt_object_digest = _required_digest(data, "runReceiptObjectDigest")
     trace_object_digest = _required_digest(data, "traceObjectDigest")
     observations_object_digest = _required_digest(data, "observationsObjectDigest")
@@ -566,10 +576,24 @@ def load_independent_terminal_result(
         raise ValueError("authorized Completion Proposal content is missing")
     if not contract.privacy.allow_tool_content and observations:
         raise ValueError("metadata-only terminal evidence retained Tool content")
-    if terminal.event_kind != terminal_event_kind_for_stop_code(
-        RunStopCode(receipt.termination_code)
-    ):
+    code = RunStopCode(receipt.termination_code)
+    if terminal.event_kind != terminal_event_kind_for_stop_code(code):
         raise ValueError("terminal Event kind differs from Run Receipt")
+    if receipt.stop_reason != stop_reason_for_stop_code(code):
+        raise ValueError("terminal stop reason differs from termination code")
+    # A digest links the immutable contract, but it does not certify separately
+    # repeated fields in the receipt. Every existing consumer of this readback
+    # (CLI, recorder, continuity and doctor) must see the same exact projection.
+    if (
+        receipt.caller_id != contract.caller_id
+        or receipt.caller_run_ref != contract.caller_run_ref
+        or receipt.harness_implementation_id != contract.harness_implementation_id
+        or receipt.system_manifest_digest != contract.system_manifest_ref.digest
+        or receipt.context_digests != tuple(ref.digest for ref in contract.context_refs)
+        or receipt.tool_catalog_digest != contract.tool_catalog_digest
+        or receipt.tool_grant_digest != contract.tool_grant_digest
+    ):
+        raise ValueError("terminal receipt differs from bound Run Contract")
     return StoredIndependentRunResult(
         receipt=receipt,
         receipt_object=store.inspect_object(receipt_object_digest),

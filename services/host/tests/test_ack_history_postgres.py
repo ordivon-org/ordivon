@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
-from test_attention_single_snapshot_postgres import DSN, _fixture
+from attention_fixtures import DSN, make_attention_topic
 
 from ordivon_host_v2 import attention_store
 from ordivon_host_v2.attention_store import AttentionStore
@@ -105,7 +105,7 @@ def test_oracle_distinguishes_overlap_real_time_and_replay():
 @pytest.mark.parametrize("variant", [0, 1, 2])
 def test_native_ack_complete_histories(domain, variant):
     assert DSN
-    actor, topic, sequence, social = _fixture()
+    actor, topic, sequence, social = make_attention_topic()
     store = AttentionStore(DSN)
     prefix = f"ack-history:{uuid4().hex}:"
     with psycopg.connect(DSN) as conn:
@@ -191,7 +191,7 @@ def test_native_ack_complete_histories(domain, variant):
 @pytest.mark.usefixtures("host_test_db_ready")
 def test_native_ack_sql_failure_after_receipt_rolls_back_both_effects(monkeypatch):
     assert DSN
-    actor, _, _, _ = _fixture()
+    actor, _, _, _ = make_attention_topic()
     key = f"ack-fault:{uuid4().hex}"
     store = AttentionStore(DSN)
     original = attention_store.record_command_receipt

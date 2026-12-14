@@ -16,7 +16,6 @@ impl UniversalExecutorConfig {
             self.workspace_records_root(),
             self.workspace_caches_root(),
             self.build_caches_root(),
-            self.source_build_caches_root(),
             self.workspace_tmp_root(),
             self.shared_caches_root(),
             self.input_materializations_root(),

@@ -2,20 +2,7 @@
 fn configured_execution_path() -> RuntimeResult<String> {
     let value =
         std::env::var("ORDIVON_EXEC_PATH").unwrap_or_else(|_| DEFAULT_EXECUTION_PATH.to_string());
-    if value.is_empty()
-        || value.as_bytes().contains(&0)
-        || crate::universal::validate_env(&BTreeMap::from([("PATH".to_string(), value.clone())]))
-            .is_err()
-        || value
-            .split(':')
-            .any(|entry| entry.is_empty() || !Path::new(entry).is_absolute())
-    {
-        return Err(RuntimeError::invalid(
-            "ORDIVON_EXEC_PATH must fit the Linux execve per-string boundary and contain only absolute paths",
-            "ORDIVON_EXEC_PATH",
-        ));
-    }
-    Ok(value)
+    super::admission_validation::validate_unix_execution_path(value)
 }
 
 #[cfg(windows)]

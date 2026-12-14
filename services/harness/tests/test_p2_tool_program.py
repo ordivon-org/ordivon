@@ -5,10 +5,9 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from anc_canonical import canonical_digest
 
 from ordivon_harness.agent_tool_observation import HarnessToolObservation
-from ordivon_harness.ordivon.model import AgentToolCall, AgentToolDefinition, AgentTurnResult
+from ordivon_harness.ordivon.model import AgentToolCall, AgentTurnResult
 from ordivon_harness.tool_program import (
     HarnessToolProgram,
     HarnessToolProgramAction,
@@ -20,90 +19,7 @@ from ordivon_harness.tool_program import (
 )
 
 
-READ = AgentToolDefinition(
-    "read_value",
-    "Read one value.",
-    {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {"key": {"type": "string"}},
-        "required": ["key"],
-    },
-)
-LOOKUP = AgentToolDefinition(
-    "lookup_value",
-    "Lookup a value by an exact query.",
-    {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {"query": {"type": "string"}},
-        "required": ["query"],
-    },
-)
-WRITE = AgentToolDefinition(
-    "write_value",
-    "Mutate one value.",
-    {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {"value": {"type": "string"}},
-        "required": ["value"],
-    },
-)
-
-
-class Bridge:
-    catalog_digest = canonical_digest({"tools": ["read_value", "lookup_value", "write_value"]})
-
-    def __init__(self, *, stop_on: str | None = None, stop_status: str = "unknown") -> None:
-        self.calls: list[tuple[AgentToolCall, str]] = []
-        self.stop_on = stop_on
-        self.stop_status = stop_status
-
-    def definitions(self):
-        return (READ, LOOKUP, WRITE)
-
-    def execute(self, call: AgentToolCall, *, step_id: str) -> HarnessToolObservation:
-        self.calls.append((call, step_id))
-        if call.name == self.stop_on:
-            return HarnessToolObservation(
-                tool_call_id=call.tool_call_id,
-                tool_name=call.name,
-                status=self.stop_status,
-                structured_content={"terminal": self.stop_status},
-            )
-        if call.name == "read_value":
-            content = {"value": "needle", "digest": "sha256:" + "a" * 64}
-        elif call.name == "lookup_value":
-            content = {"query": call.arguments["query"], "matches": ["m1", "m2"]}
-        elif call.name == "write_value":
-            content = {"written": call.arguments["value"]}
-        else:
-            raise AssertionError(call.name)
-        return HarnessToolObservation(
-            tool_call_id=call.tool_call_id,
-            tool_name=call.name,
-            status="observed",
-            structured_content=content,
-        )
-
-
-def dependent_program() -> HarnessToolProgram:
-    return HarnessToolProgram(
-        steps=(
-            HarnessToolProgramStep("read", "read_value", {"key": "source"}),
-            HarnessToolProgramStep(
-                "lookup",
-                "lookup_value",
-                {"query": observation_ref("read", "value")},
-            ),
-        ),
-        outputs={
-            "query": observation_ref("lookup", "query"),
-            "matches": observation_ref("lookup", "matches"),
-            "sourceDigest": observation_ref("read", "digest"),
-        },
-    )
+from tests.tool_program_fixtures import Bridge, READ, LOOKUP, WRITE, dependent_program
 
 
 class ToolProgramP2Tests(unittest.TestCase):

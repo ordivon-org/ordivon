@@ -1,5 +1,8 @@
 # Gateway R7 — Direct Host consumer release falsifier
 
+> Historical record. The Gateway-specific Linux publisher and its classifiers
+> have been retired. See [current Linux deployment](../README.md#linux-deployment-and-rollback).
+
 **Source status:** narrow source-only deployment qualification. This file is
 not proof of installed Host authorization, Cloudflare routing, or successful
 migration. The latest version is bound to its Git commit.

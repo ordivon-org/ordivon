@@ -245,6 +245,47 @@ class EvidenceIndexTypedIngestionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 normalize(invalid)
 
+    def test_scoped_receipts_share_only_byte_identical_lock_derivations(self) -> None:
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        groups = {}
+        for row in self._entries().values():
+            if row.get("runtimeDependencyClosureDigest") and row["status"] == "historical":
+                lock = check_evidence._git_file_bytes(row["implementationRevision"], "uv.lock")
+                groups.setdefault(lock, []).append(row)
+        same = next(rows for rows in groups.values() if len(rows) >= 2)
+        other = next(
+            rows[0] for rows in groups.values()
+            if rows[0]["runtimeDependencyClosureDigest"] != same[0]["runtimeDependencyClosureDigest"]
+        )
+        rows = [same[0], dict(same[1]), other]
+        with tempfile.TemporaryDirectory() as temporary:
+            evidence = Path(temporary)
+            for row in rows:
+                (evidence / row["file"]).write_bytes((ROOT / "evidence" / row["file"]).read_bytes())
+            for forged in (False, True):
+                if forged:
+                    rows[1]["runtimeDependencyClosureDigest"] = other["runtimeDependencyClosureDigest"]
+                (evidence / "index.json").write_text(json.dumps({
+                    "kind": "ordivon.harness-evidence-index", "entries": rows,
+                }), encoding="utf-8")
+                output, errors = StringIO(), StringIO()
+                with (
+                    self.subTest(forged=forged),
+                    patch.object(check_evidence, "EVIDENCE", evidence),
+                    patch.object(check_evidence.tomllib, "loads", wraps=check_evidence.tomllib.loads) as parses,
+                    redirect_stdout(output), redirect_stderr(errors),
+                ):
+                    self.assertEqual(check_evidence.main(), int(forged))
+                    self.assertEqual(parses.call_count, 2)
+                    if forged:
+                        self.assertEqual(len(errors.getvalue().splitlines()), 1)
+                        self.assertIn(rows[1]["claimId"], errors.getvalue())
+                    else:
+                        self.assertIn("historical_receipts=3 verified_receipts=0", output.getvalue())
+
     def test_scoped_historical_evidence_retains_digest_but_does_not_promote(self) -> None:
         entries = self._entries()
         old_digest = "sha256:4cc6d831b89db3b09f716fff844601eb39196be13410c45ee1b12d3e7c27c829"

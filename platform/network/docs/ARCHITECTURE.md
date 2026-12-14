@@ -42,7 +42,7 @@ This inventory is a source/installed/consumer map, not a second registry:
 | substrates/shared-egress/ | Shared namespace, forwarding and carrier readiness | Existing nv2-browserless-prod and scoped consumers |
 | consumers/browserless/ | Legacy provider rollback and Browserless migration acceptance | Browserless-specific recovery only |
 | consumers/chat-ingress/ | Chat transport policy and relay | Chat workloads |
-| consumers/claude/ | Claude allowlist, client namespace and bridge | Claude Code |
+| consumers/claude/ | Scoped TCP proxy, isolated client namespace and bridge; destination policy follows the [connectivity configuration](../config/open-connectivity.json) | Claude Code |
 | consumers/codex/ | Scoped ChatGPT transport + read-only process observation | Codex consumer; Windows startup owned by Workstation |
 | consumers/developer-egress/ | Optional developer process network environment | Explicit caller only |
 | consumers/discord/ | Discord API/Gateway destination policy | Discord app |

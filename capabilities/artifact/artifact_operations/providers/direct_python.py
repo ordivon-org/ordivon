@@ -14,7 +14,7 @@ from artifact_capabilities.presentation import (
     canonicalize_generated_ooxml_metadata,
     normalize_zip_member_timestamps,
 )
-from artifact_core.admission import AdmissionHooks, admit_delivery_request
+from artifact_core.admission import AdmissionHooks, admit_delivery_request, resolve_request_path
 from artifact_core.build_bindings import BuildCapabilityBindingRegistry
 from artifact_core.build_planning import compile_delivery_plan_from_validation
 from artifact_core.contracts import file_fact, sha256_file
@@ -74,13 +74,6 @@ def _primary_suffix(profile: dict[str, Any]) -> str:
 def _request_output_name(request_id: str, suffix: str) -> str:
     stem = re.sub(r"[^A-Za-z0-9._-]+", "-", request_id).strip("-._") or "artifact"
     return stem + suffix
-
-
-def _resolve_request_path(request_path: Path, relative: str) -> Path:
-    candidate = Path(relative)
-    if candidate.is_absolute():
-        return candidate.resolve()
-    return (request_path.resolve().parent / candidate).resolve()
 
 
 class DirectPythonOperationProvider:
@@ -197,7 +190,7 @@ class DirectPythonOperationProvider:
         source_path = Path(validation["resolved"]["source"]["path"])
         profile_path = Path(validation["resolved"]["profile"]["path"])
         if output_directory is None:
-            output_directory = _resolve_request_path(
+            output_directory = resolve_request_path(
                 request_path, str(request["outputDirectory"])
             )
         output_directory.mkdir(parents=True, exist_ok=True)

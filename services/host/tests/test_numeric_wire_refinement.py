@@ -61,31 +61,38 @@ def test_native_mcp_numeric_schema_and_invalid_inputs(monkeypatch, operation, fi
                             else SAFE - 1 if operation == "work.snapshot.commit" else SAFE)
             # Test the real SDK, not the annotation's appearance in a source file.
             assert spec.get("maximum") == expected_max
-            assert spec.get("minimum") == (1 if operation.startswith("work.") or operation == "message.search" else 0)
-            for invalid in (True, 1.0, "1", spec.get("minimum") - 1, expected_max + 1):
+            minimum = 1 if operation.startswith("work.") or operation == "message.search" else 0
+            assert spec.get("minimum") == minimum
+            for invalid in (
+                True, False, 0.0, 1.0, 2.0, 1.5, "0", "1", -1,
+                minimum - 1, expected_max + 1,
+            ):
                 result = await client.call_tool(operation, {**arguments, field: invalid})
                 assert result.is_error
             assert not calls
-            # Legal upper endpoint must actually cross the SDK into the store;
-            # otherwise an always-rejecting endpoint could satisfy negatives.
-            await client.call_tool(operation, {**arguments, field: expected_max})
-            assert len(calls) == 1
-            args, kwargs = calls.pop()
-            if operation == "message.post":
-                value = args[1].recorded_at_ms
-            elif operation == "work.get":
-                value = args[2]
-            else:
-                name = {
-                    "expectedHighSequence": "expected_high_sequence",
-                    "expectedRevision": "expected_revision",
-                    "afterSequence": "after_sequence",
-                    "cursor": "cursor",
-                    "beforeSequence": "before_sequence",
-                    "afterChangeSequence": "after_change_sequence",
-                }[field]
-                value = kwargs[name]
-            assert type(value) is int and value == expected_max
+            # Each legal boundary must cross the actual SDK without coercion.
+            valid = {minimum, 1, expected_max}
+            if operation == "message.search":
+                valid.update((SAFE + 1, SAFE + 2))
+            for accepted in sorted(valid):
+                await client.call_tool(operation, {**arguments, field: accepted})
+                assert len(calls) == 1
+                args, kwargs = calls.pop()
+                if operation == "message.post":
+                    value = args[1].recorded_at_ms
+                elif operation == "work.get":
+                    value = args[2]
+                else:
+                    name = {
+                        "expectedHighSequence": "expected_high_sequence",
+                        "expectedRevision": "expected_revision",
+                        "afterSequence": "after_sequence",
+                        "cursor": "cursor",
+                        "beforeSequence": "before_sequence",
+                        "afterChangeSequence": "after_change_sequence",
+                    }[field]
+                    value = kwargs[name]
+                assert type(value) is int and value == accepted
 
     asyncio.run(run())
 
@@ -115,23 +122,3 @@ def test_direct_ack_and_cas_reject_before_digest_or_database(monkeypatch):
             "work:boundary", expected_revision=SAFE, snapshot=WorkSnapshotInput(objective="test", frontier="test"),
             actor_ref="actor:boundary", client_request_id="test",
         )
-
-
-@pytest.mark.parametrize("ceiling", (SAFE + 1, SAFE + 2, (1 << 63) - 1))
-def test_message_search_bigint_selector_reaches_store(monkeypatch, ceiling):
-    """A read-only SQL ceiling is not a persisted or echoed JCS coordinate."""
-    seen = []
-
-    def witness(*args, **kwargs):
-        seen.append(kwargs["before_sequence"])
-        raise ConflictError("search selector witness")
-
-    monkeypatch.setattr(SocialStore, "search_messages", witness)
-
-    async def run():
-        async with Client(build_server("postgresql://unused.invalid"), raise_exceptions=False) as client:
-            await client.call_tool("message.search", {"query": "needle", "beforeSequence": ceiling})
-
-    asyncio.run(run())
-    assert seen == [ceiling]
-    assert type(seen[0]) is int

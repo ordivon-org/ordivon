@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
-import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("workstation_tool_binding", ROOT / "workstation" / "tool_binding.py")
@@ -26,19 +26,24 @@ def test_professional_binding_is_exact_and_nonsemantic(tmp_path: Path) -> None:
     assert "domain_success" in result["nonClaims"]
 
 
-def test_migrated_catalog_contains_current_blender_binding() -> None:
+def test_current_blender_binding_resolves_declared_launcher(tmp_path, monkeypatch):
     catalog = MODULE.read_catalog(ROOT / "workstation" / "software.toml")
     blender = catalog["professional_software"]["blender"]
     assert blender["platform"] == "windows"
-    assert blender["launchers"] == [{"name":"blender","path":"%LOCALAPPDATA%\\Programs\\Blender-5.2-Portable\\blender.exe"}]
-
-
-def test_inventory_registry_names_workstation_v2_binding_source() -> None:
-    data = json.loads((ROOT / "inventory" / "sources.json").read_text(encoding="utf-8"))
-    assert data["kind"] == "ordivon.workstation.v2.machine-inventory-source-registry"
-    row = next(item for item in data["sources"] if item["id"] == "workstation-declared-tool-bindings")
-    assert row["source"] == "workstation/software.toml"
-    assert row["mode"] == "read_only_live_binding"
+    configured, = blender["launchers"]
+    assert configured["name"] == "blender"
+    parts = PureWindowsPath(configured["path"]).parts
+    assert parts[0].upper() == "%LOCALAPPDATA%" and parts[-1].lower() == "blender.exe"
+    assert all(part not in {".", ".."} and not Path(part).is_absolute() for part in parts[1:])
+    fixture = tmp_path / "user" / "AppData" / "Local" / Path(*parts[1:])
+    fixture.parent.mkdir(parents=True)
+    fixture.write_bytes(b"synthetic blender binding")
+    monkeypatch.setattr(MODULE, "_windows_file_version", lambda _: {"standing": "UNKNOWN"})
+    observed = MODULE.resolve_professional(catalog, "blender", users_root=tmp_path)
+    assert (observed["configuredExecutable"], observed["observedExecutable"], observed["executionTarget"]) == (
+        configured["path"], str(fixture.resolve()), "windows_native",
+    )
+    assert observed["executableDigest"] == "sha256:" + hashlib.sha256(fixture.read_bytes()).hexdigest()
 
 
 def test_linux_version_provider_failure_does_not_erase_exact_binding(tmp_path: Path, monkeypatch) -> None:

@@ -12,7 +12,7 @@ DSM is a diagnostic view of element interactions.
 
 ## Procedure
 
-1. Start from evidenced project-native elements or project-native elements.
+1. Start from evidenced project-native elements.
 2. Choose one interaction semantics per matrix, or explicitly use a typed/multi-layer matrix.
 3. Build M[i,j] only from observed or source-supported dependencies.
 4. Distinguish directed dependency from mere similarity.
@@ -30,6 +30,25 @@ DSM is a diagnostic view of element interactions.
    - invert dependency;
    - retain current boundary with justification.
 8. Validate the hypothesis against authority, replacement and acceptance boundaries before changing architecture.
+
+## Ordivon native source projection
+
+For an Ordivon source-backed DSM, start from the existing Repo query and
+the exact reviewed Git commit. Use native manifests and exact source paths
+from the task; a custom planning node identifier is not required for this
+initial observation. For example, from the repository root:
+
+```sh
+python3 -B tools/repo/check_architecture_docs.py --source-revision "$SOURCE_CUT" --inspect-source-path packages/composition/pyproject.toml --inspect-source-path capabilities/media/pyproject.toml --inspect-source-path catalogs/authorities/pyproject.toml
+```
+
+Use source identities and native declarations as scoped inputs. Preserve the
+distinction between declared package dependencies and observed interactions;
+native console targets are declarations, not proof of execution. For
+source-level relations, use the language's existing compiler/index or
+source-supported dependency evidence. Unknown facets stay unknown.
+A source-path response alone is not a DSM edge set, proof reuse, consumer
+acceptance, a complete dependency graph, or permission to change architecture.
 
 ## Optional quantitative extensions
 

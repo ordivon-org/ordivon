@@ -329,11 +329,37 @@ fn windows_pg_native_journal_and_result_reach_one_verified_terminal_with_artifac
     assert_eq!(scratch.count("artifacts"), 0);
     let mut recovered = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
     assert!(recovered.qualified_native_windows_drain(&native).unwrap());
+    // One server-confirmed rollback at COMMIT, not a lost acknowledgement.
+    // Sequences survive rollback; the second transaction must re-enter the CAS.
+    scratch
+        .admin
+        .batch_execute(
+            "CREATE SEQUENCE terminal_commit_calls;
+         CREATE FUNCTION abort_first_terminal() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF nextval('terminal_commit_calls') = 1 THEN
+                 RAISE EXCEPTION SQLSTATE '40001';
+             END IF;
+             RETURN NEW;
+         END; $$;
+         CREATE CONSTRAINT TRIGGER first_terminal AFTER INSERT ON job_events
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.event_type='JOB_TERMINAL')
+         EXECUTE FUNCTION abort_first_terminal();",
+        )
+        .unwrap();
     assert_eq!(
         recovered
             .commit_terminal_with_artifacts(&terminal, &artifacts)
             .unwrap(),
         PgTerminalOutcome::Committed(id.job_id.clone())
+    );
+    assert_eq!(
+        scratch
+            .admin
+            .query_one("SELECT last_value FROM terminal_commit_calls", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        2
     );
     assert_eq!(scratch.count("artifacts"), 3);
     assert!(matches!(
@@ -442,7 +468,22 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
         stdout_limit_bytes: 4096,
         stderr_limit_bytes: 4096,
     };
+    let exe = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
+        .join("System32")
+        .join("cmd.exe");
+    assert!(exe.is_file());
+    let workspace = tempfile::tempdir().unwrap();
+    let rt = super::settlement_projection_cases::projection_runtime(
+        &mut scratch,
+        store_root.path(),
+        workspace.path(),
+        &launcher,
+    );
     input.execution_plan_json = serde_json::json!({
+        "schemaVersion":1, "workspaceId":input.workspace_id, "workspacePath":workspace.path(),
+        "sourceRevision":"isolated", "cwd":bundle,"executable":exe,
+        "executableDigest":crate::universal::sha256_file(&exe).unwrap(), "timeoutMs":17000,
+        "principal":input.principal, "executionTarget":"windows_native",
         "stdoutLimitBytes":id.stdout_limit_bytes,
         "stderrLimitBytes":id.stderr_limit_bytes,
     })
@@ -503,12 +544,20 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
         store_root.path()
     )
     .unwrap());
-    let exe = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
-        .join("System32")
-        .join("cmd.exe");
-    assert!(exe.is_file());
     let stdout = bundle.join("launcher-piped-stdout.txt");
     let stderr = bundle.join("launcher-piped-stderr.txt");
+    // The Launcher now opens its owner before starting the target. PID+1
+    // may be absent or belong to an unrelated application. Keep a distinct
+    // test-owned process alive on a pipe until the wrong-peer check finishes.
+    let mut other = force_wrong_peer.then(|| {
+        Command::new(&exe)
+            .args(["/d", "/q"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("owned alternate test process")
+    });
     let mut argv = vec![
         "--runtime-bundle".into(),
         input.bundle_path.clone(),
@@ -532,7 +581,7 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
         "4096".into(),
         "--pg-terminal-peer-process-id".into(),
         if force_wrong_peer {
-            std::process::id().saturating_add(1)
+            other.as_ref().unwrap().id()
         } else {
             std::process::id()
         }
@@ -712,16 +761,32 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
                 && snapshot.attempt_state == "stopping"
                 && snapshot.reservation_state == "active"
         ));
-        // Test the original launcher carrier only AFTER durable PG intent.
-        // Normal PG MCP must eventually invoke this same physical handoff.
-        crate::universal::write_json_atomic(
-            &bundle.join("cancel-requested.json"),
-            &serde_json::json!({"schemaVersion":1,"jobId":job,"attemptId":attempt}),
-        )
-        .unwrap();
+        // Recovery after the intent commits uses the real public Runtime
+        // cancel path, not a test-authored marker or another dispatch.
+        let observed = rt
+            .cancel(
+                &input.principal,
+                &crate::runtime::JobCancelRequest {
+                    schema_version: 1,
+                    job_id: job.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(observed.attempt_id.as_deref(), Some(attempt.as_str()));
+        assert!(observed.recovery_required || observed.execution_terminal);
         db = reopened;
     }
     let deadline = Instant::now() + Duration::from_secs(35);
+    let await_exit = |child: &mut std::process::Child| loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "native Launcher did not exit by its deadline"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
     let mut committed = false;
     let mut rejected_peer = false;
     while Instant::now() < deadline {
@@ -733,6 +798,51 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
             store_root.path(),
         ) {
             Ok(true) => {
+                assert!(
+                    cancel_after_start,
+                    "normal completion must exercise both writers"
+                );
+                committed = true;
+                break;
+            }
+            Ok(false) if !force_wrong_peer && !cancel_after_start => {
+                // The original Launcher has acknowledged the kernel drain. Race
+                // two real reconcilers only after exit, never two launches.
+                if scratch.count("job_events WHERE event_type='WINDOWS_NATIVE_JOB_DRAIN_OBSERVED'")
+                    == 0
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                assert!(await_exit(&mut child).success());
+                let cut = rt.get(&input.principal, &job, 1).unwrap();
+                assert!(!cut.job.mechanically_converged && !cut.attempts[0].result_available);
+                let root = store_root.path().to_owned();
+                let key = job.clone();
+                let principal = input.principal.clone();
+                let seal = source.clone();
+                let (before, replies) = super::history_cases::overlapping_writers(
+                    &mut scratch,
+                    &dsn,
+                    [(); 2],
+                    move |writer, ()| {
+                        reconcile_admitted_windows_pg_terminal(
+                            writer, &seal, &principal, &key, &root,
+                        )
+                    },
+                );
+                assert_eq!(replies, [Ok(true), Ok(true)]);
+                assert_eq!(scratch.count("job_events"), before + 2);
+                for event in ["DISPATCH_ISSUED", "PROCESS_EXITED", "JOB_TERMINAL"] {
+                    assert_eq!(
+                        scratch.count(&format!("job_events WHERE event_type='{event}'")),
+                        1
+                    );
+                }
+                assert_eq!(
+                    scratch.count("concurrency_reservations WHERE state='released'"),
+                    1
+                );
                 committed = true;
                 break;
             }
@@ -744,12 +854,16 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
             Err(e) => panic!("native WindowsPG owner/journal/terminal: {e}"),
         }
     }
-    let exit = child.wait().expect("native launcher process exit");
+    let exit = await_exit(&mut child);
     if force_wrong_peer {
         assert!(
             rejected_peer,
             "wrong peer must fail its issuer-side Ready gate"
         );
+        let peer = other.as_mut().unwrap();
+        assert!(peer.try_wait().unwrap().is_none());
+        drop(peer.stdin.take());
+        peer.wait().unwrap();
         assert!(!committed);
         assert!(!exit.success(), "original Launcher must reject wrong peer");
         let journal_count:i64=db.client.query_one(
@@ -773,7 +887,13 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
         );
         let launcher_error = std::fs::read_to_string(bundle.join("launcher-error.json"))
             .expect("original launcher rejection receipt");
-        assert!(launcher_error.contains("peer is not the admission-frozen Runtime process"));
+        let receipt: serde_json::Value = serde_json::from_str(&launcher_error).unwrap();
+        assert_eq!(receipt["jobId"], job);
+        assert_eq!(receipt["attemptId"], attempt);
+        assert_eq!(receipt["launchTokenDigest"], input.launch_token_digest);
+        assert_eq!(receipt["requestDigest"], request_digest);
+        assert_eq!(receipt["exceptionType"], "System.InvalidOperationException");
+        assert!(receipt["observedUnixMs"].as_u64().unwrap() >= now);
         assert!(std::fs::read_to_string(bundle.join("stdout.log"))
             .unwrap()
             .contains("WINPG_TRUE_SINGLE_JOB_R50"));
@@ -804,6 +924,60 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
                    && snapshot.current_attempt_id.is_none()
         ),
         "real same PG Job terminal lacks verified readback"
+    );
+    let cut = rt.get(&input.principal, &job, 1).unwrap();
+    assert!(cut.job.mechanically_converged && cut.attempts[0].result_available);
+    assert_eq!(cut.episodes.dispatches, 1);
+    assert_eq!(cut.artifacts.count, 3);
+    let page = rt
+        .list(
+            &input.principal,
+            &crate::runtime::RuntimeJobListRequest {
+                limit: 1,
+                cursor: None,
+                workspace_id: None,
+                client_request_id: Some(input.client_request_id.clone()),
+            },
+        )
+        .unwrap();
+    assert_eq!(page["jobs"][0]["executionDisposition"], expected_terminal);
+    assert_eq!(page["jobs"][0]["deliveryDisposition"], "committed");
+    let observation = rt
+        .observe(
+            &input.principal,
+            &crate::runtime::JobObserveRequest {
+                schema_version: 1,
+                job_id: job.clone(),
+                wait_ms: 0,
+                wait_until: crate::runtime::JobObserveWaitUntil::Terminal,
+                stdout_tail_bytes: 4096,
+                stderr_tail_bytes: 4096,
+                stdout_offset: None,
+                stderr_offset: None,
+            },
+        )
+        .unwrap();
+    let replay = rt
+        .cancel(
+            &input.principal,
+            &crate::runtime::JobCancelRequest {
+                schema_version: 1,
+                job_id: job.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(replay, observation);
+    assert_eq!(replay.execution_disposition, cut.job.resolution);
+    assert!(replay.result_available && !replay.recovery_required);
+    assert_eq!(
+        replay.delivery_disposition,
+        crate::runtime::RuntimeDeliveryDisposition::Committed
+    );
+    assert_eq!(replay.artifact_inventory_count, Some(3));
+    assert!(replay.stdout_tail.contains("WINPG_TRUE_SINGLE_JOB_R50"));
+    assert_eq!(
+        scratch.count("job_events WHERE event_type='STOP_REQUESTED'"),
+        i64::from(cancel_after_start)
     );
     let rows = db
         .client
@@ -843,5 +1017,178 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
         println!("WINPG_REAL_OS_CANCEL_AFTER_START_SAME_PG_TERMINAL_ARTIFACT=PASS");
     } else {
         println!("WINPG_REAL_OS_SAME_PG_ATTEMPT_TERMINAL_ARTIFACT=PASS");
+    }
+}
+
+/// A cancelled accepted Windows Attempt has no native process to drain.
+/// Exercise both the queued case and a bundle prepared before cancellation.
+#[test]
+#[ignore = "requires explicit disposable ORDIVON_PG_TEST_DSN PostgreSQL instance"]
+fn windows_pg_accepted_cancel_requires_stop_fence_not_process_drain() {
+    use crate::pg_readback::PgJobReadback;
+    let dsn = physical_pg_test_dsn();
+    for (prepared, rotate) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut scratch = Scratch::new(&dsn);
+        scratch.qualify();
+        let mut db = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+        let mut input = payload("win-cancel", "win-cancel-job", "win-cancel-ws", 2);
+        input.unit_name = format!("Ordivon.{}", input.attempt_id);
+        input.workspace_snapshot_json = serde_json::json!({
+            "executionProvider": {"contract":"windows_native_launcher_v1",
+                "executableDigest":format!("sha256:{}", "c".repeat(64))}
+        })
+        .to_string();
+        assert!(matches!(
+            db.admit(&input).unwrap(),
+            PgAdmissionOutcome::Created(_)
+        ));
+        if prepared {
+            allocate_fixture(&mut scratch, &input);
+            db.commit_bundle_ready_pg(&PgBundleReady {
+                attempt_id: input.attempt_id.clone(),
+                expected_row_version: 0,
+                bundle_digest: format!("sha256:{}", "b".repeat(64)),
+                observed_at_ms: input.created_at_ms + 1,
+                expected_source_sha256: input.expected_source_sha256.clone(),
+            })
+            .unwrap();
+        }
+        let finished = input.created_at_ms + 2;
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":1,"jobId":input.job_id,"attemptId":input.attempt_id,
+            "dispatchIssued":false,"terminalState":"cancelled","finishedAtMs":finished
+        }))
+        .unwrap();
+        let digest = format!("sha256:{}", hex::encode(Sha256::digest(&bytes)));
+        let artifact = PgArtifactRegistration {
+            artifact_id: format!("artifact-{}-admission-cancel", input.attempt_id),
+            kind: "admission_cancel_evidence".into(),
+            relative_path: "admission-cancel-evidence.json".into(),
+            digest: digest.clone(),
+            media_type: "application/json".into(),
+            byte_length: bytes.len() as i64,
+            truncated: false,
+            created_at_ms: finished,
+        };
+        let mut terminal = PgTerminalNoArtifacts {
+            attempt_id: input.attempt_id.clone(),
+            expected_row_version: i64::from(prepared),
+            terminal_state: "cancelled".into(),
+            result_digest: digest,
+            reason_code: "CANCELLED_BEFORE_DISPATCH".into(),
+            exit_code: None,
+            finished_at_ms: finished,
+            expected_source_sha256: input.expected_source_sha256.clone(),
+        };
+        // No committed stop intent, so cancellation evidence is not sufficient.
+        assert!(matches!(
+            db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact)),
+            Err(PgAdmissionError::Blocked)
+        ));
+        db.request_cancel_intent(&PgCancelIntent {
+            job_id: input.job_id.clone(),
+            observed_at_ms: finished,
+            expected_source_sha256: input.expected_source_sha256.clone(),
+        })
+        .unwrap();
+        terminal.expected_row_version += 1;
+        // A release may rotate the writer seal after STOP_REQUESTED. Keep
+        // the original journal event; qualify the new source and epoch in
+        // this disposable scratch schema, never in production.
+        if rotate {
+            let next = "e".repeat(64);
+            let physical = scratch.admin.query_one(
+                "SELECT (SELECT system_identifier::text FROM pg_control_system()), (SELECT timeline_id FROM pg_control_checkpoint())",
+                &[],
+            ).unwrap();
+            let epoch = pg_writer_epoch_digest(
+                &next,
+                &physical.get::<_, String>(0),
+                physical.get::<_, i32>(1),
+            );
+            scratch
+                .admin
+                .execute(
+                    "UPDATE _stage_control SET source_sha256=$1 WHERE id='source'",
+                    &[&next],
+                )
+                .unwrap();
+            scratch
+                .admin
+                .execute(
+                    "UPDATE _stage_control SET source_sha256=$1 WHERE id='epoch'",
+                    &[&epoch],
+                )
+                .unwrap();
+            assert!(matches!(
+                db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact)),
+                Err(PgAdmissionError::Unqualified)
+            ));
+            terminal.expected_source_sha256 = next;
+        }
+        // Corrupting the original evidence must fail closed, before any terminal effect.
+        let stop_digest: String = scratch.admin.query_one(
+            "SELECT detail_digest FROM job_events WHERE attempt_id=$1 AND event_type='STOP_REQUESTED'",
+            &[&input.attempt_id],
+        ).unwrap().get(0);
+        scratch.admin.execute("UPDATE job_events SET detail_digest=$1 WHERE attempt_id=$2 AND event_type='STOP_REQUESTED'", &[&format!("sha256:{}", "0".repeat(64)), &input.attempt_id]).unwrap();
+        assert!(matches!(
+            db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact)),
+            Err(PgAdmissionError::Blocked)
+        ));
+        scratch.admin.execute("UPDATE job_events SET detail_digest=$1 WHERE attempt_id=$2 AND event_type='STOP_REQUESTED'", &[&stop_digest, &input.attempt_id]).unwrap();
+        let mut wrong = artifact.clone();
+        wrong.byte_length += 1;
+        assert!(matches!(
+            db.commit_terminal_with_artifacts(&terminal, &[wrong]),
+            Err(PgAdmissionError::Blocked)
+        ));
+        assert_eq!(scratch.count("artifacts"), 0);
+        assert_eq!(
+            db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact))
+                .unwrap(),
+            PgTerminalOutcome::Committed(input.job_id.clone())
+        );
+        assert_eq!(
+            db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact))
+                .unwrap(),
+            PgTerminalOutcome::Existing(input.job_id.clone())
+        );
+        assert!(matches!(
+            db.observe_job_readonly(&input.job_id, &terminal.expected_source_sha256).unwrap(),
+            PgJobReadback::Observed(snapshot)
+                if snapshot.resolution.as_deref()==Some("cancelled")
+                   && snapshot.attempt_state=="cancelled"
+                   && snapshot.reservation_state=="released"
+                   && snapshot.current_attempt_id.is_none()
+                   && snapshot.result_digest.as_deref()==Some(terminal.result_digest.as_str())
+        ));
+        assert_eq!(scratch.count("artifacts"), 1);
+        let count: i64 = scratch.admin.query_one(
+            "SELECT count(*) FROM job_events WHERE job_id=$1 AND event_type IN ('DISPATCH_ISSUED','RUNNER_BOUND','WINDOWS_NATIVE_JOB_DRAIN_OBSERVED','PROCESS_EXITED')",
+            &[&input.job_id],
+        ).unwrap().get(0);
+        assert_eq!(count, 0);
+        let prevented: i64 = scratch.admin.query_one(
+            "SELECT count(*) FROM job_events WHERE job_id=$1 AND event_type='NATIVE_HANDOFF_PREVENTED' AND origin='SYSTEM_DERIVED'",
+            &[&input.job_id],
+        ).unwrap().get(0);
+        assert_eq!(prevented, 1);
+        scratch.admin.execute("UPDATE job_events SET detail_digest=$1 WHERE attempt_id=$2 AND event_type='STOP_REQUESTED'", &[&format!("sha256:{}", "0".repeat(64)), &input.attempt_id]).unwrap();
+        assert!(matches!(
+            db.observe_job_readonly(&input.job_id, &terminal.expected_source_sha256)
+                .unwrap(),
+            PgJobReadback::Inconclusive
+        ));
+        scratch.admin.execute("UPDATE job_events SET detail_digest=$1 WHERE attempt_id=$2 AND event_type='STOP_REQUESTED'", &[&stop_digest, &input.attempt_id]).unwrap();
+        let active: i64 = scratch
+            .admin
+            .query_one(
+                "SELECT count(*) FROM job_allocations WHERE attempt_id=$1 AND state='active'",
+                &[&input.attempt_id],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(active, 0);
     }
 }

@@ -3,28 +3,45 @@ from __future__ import annotations
 import os
 from contextlib import asynccontextmanager
 from importlib.metadata import version as package_version
-from typing import Any
+from typing import Annotated, Any
 
 import uvicorn
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
-from pydantic import StrictInt
+from mcp.server.mcpserver.tools import Tool
+from mcp.server.mcpserver.utilities.func_metadata import FuncMetadata
+from mcp.types import ToolAnnotations
+from pydantic import Field, StrictBool, StrictInt, ValidationError
 
 from .capabilities.host.tools import register_host_tools
 from .contracts import (
+    EXECUTION_READS,
     ArtifactChunk,
+    ArtifactId,
     CapabilityInquiryProjection,
     CapabilityProjection,
-    CapabilityResolution,
     CapabilitySearchProjection,
+    ExecutionInspection,
     ExecutionObservation,
     ExecutionReceipt,
     ExecutionResolution,
+    ReadArgumentQuery,
+    ReadQuery,
+    ReadReceiptQuery,
+    ReadSelection,
     RuntimeReleaseAdmission,
     RuntimeReleaseProjection,
     SystemDescription,
 )
-from .logic.execution_refs import validate_artifact_cursor, validate_observation_wait
+from .logic.execution_refs import (
+    EXECUTION_REF,
+    MAX_ARTIFACT_BYTES,
+    MAX_WAIT_MS,
+    GatewayError,
+    parse_execution_ref,
+    validate_artifact_cursor,
+    validate_observation_wait,
+)
 from .security import (
     CapabilityAuthorizer,
     GatewayAuditMiddleware,
@@ -55,12 +72,279 @@ from .transport.http import build_http_app
 from .transport.owner_error_projection import owner_error_result as _owner_error_result
 from .transport.upstream import McpOwnerCaller, OwnerCallError
 
+NonBlankId = Annotated[str, Field(min_length=1, pattern=r"\S")]
+OperationRef = Annotated[str, Field(pattern=EXECUTION_REF.pattern)]
+# The existing range validators run after ingress identity but before any Owner I/O.
+ObservationWait = Annotated[
+    StrictInt, Field(json_schema_extra={"minimum": 0, "maximum": MAX_WAIT_MS})
+]
+ArtifactOffset = Annotated[StrictInt, Field(json_schema_extra={"minimum": 0})]
+ArtifactSize = Annotated[
+    StrictInt, Field(json_schema_extra={"minimum": 1, "maximum": MAX_ARTIFACT_BYTES})
+]
+
 
 async def _owner_boundary(call) -> Any:
     try:
         return await call
     except OwnerCallError as exc:
         return _owner_error_result(exc)
+
+
+class _WireArguments(FuncMetadata):
+    def pre_parse_json(self, data: dict[str, Any]) -> dict[str, Any]:
+        return data
+
+
+def _closed_tool(fn, name: str, **options) -> Tool:
+    # One SDK model for both tools/list and call. Do not drop unknown keys or
+    # return the caller's values in validation errors.
+    tool = Tool.from_function(fn, name=name, **options)
+    tool.fn_metadata = _WireArguments.model_validate(tool.fn_metadata, from_attributes=True)
+    model = tool.fn_metadata.arg_model
+    model.model_config.update(extra="forbid", hide_input_in_errors=True)
+    model.model_rebuild(force=True)
+    tool.parameters = model.model_json_schema(by_alias=True)
+    for prop in tool.parameters["properties"].values():
+        if prop.get("type") == "string" and prop.get("default") is None:
+            prop.pop("default", None)
+    return tool
+
+
+def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool) -> list[Tool]:
+    async def execution_submit(
+        capability: str,
+        requestId: NonBlankId,
+        workspaceId: str,
+        executable: str,
+        args: list[str],
+        cwdRelative: str = ".",
+        context: str | dict[str, Any] | None = None,
+        env: dict[str, str] | None = None,
+        timeoutMs: int | None = None,
+        stdoutLimitBytes: int | None = None,
+        stderrLimitBytes: int | None = None,
+        authorityReferences: list[dict[str, Any]] | None = None,
+        budget: dict[str, Any] | None = None,
+        includeRequestId: StrictBool = False,
+        ctx: Context = None,
+    ) -> ExecutionReceipt:
+        """Submit one Owner operation. Preserve capability and requestId for reattachment.
+
+        Use capability.describe to discover current provider contexts. For
+        execution.linux and execution.harness, context is a provider-defined string
+        (not an object); for execution.windows, context may be a provider-defined
+        string or object. Optional budget is the native Runtime execution budget;
+        Runtime validates provider support and scheduling constraints. A receipt
+        is admission/observation, not business completion.
+        """
+        if require_http_execution_identity:
+            _require_http_execution_identity(ctx)
+        owner_request_id = _verified_execution_request_id(requestId, capability, ctx)
+        submitted = await _owner_boundary(
+            gateway.execution_submit(
+                capability=capability,
+                request_id=owner_request_id,
+                workspace_id=workspaceId,
+                executable=executable,
+                args=args,
+                cwd_relative=cwdRelative,
+                context=context,
+                env=env,
+                timeout_ms=timeoutMs,
+                stdout_limit_bytes=stdoutLimitBytes,
+                stderr_limit_bytes=stderrLimitBytes,
+                authority_references=authorityReferences,
+                budget=budget,
+            )
+        )
+        if includeRequestId and isinstance(submitted, ExecutionReceipt):
+            return submitted.model_copy(update={"request_id": requestId})
+        return submitted
+
+    async def execution_resolve(
+        capability: NonBlankId, requestId: NonBlankId, ctx: Context = None
+    ) -> ExecutionResolution:
+        """Recover the operation using the original requestId and capability.
+
+        After uncertain delivery, resolve the exact original request before retry.
+        A found operation is not proof of execution success; observe it separately.
+        """
+        if require_http_execution_identity:
+            _require_http_execution_identity(ctx)
+        owner_request_id = _verified_execution_request_id(requestId, capability, ctx)
+        result = await _owner_boundary(
+            gateway.execution_resolve(capability=capability, request_id=owner_request_id)
+        )
+        # The client never sees the downstream owner namespace. Reproject the
+        # original public requestId only on the exact owner response type.
+        if isinstance(result, ExecutionResolution) and owner_request_id != requestId:
+            return result.model_copy(update={"request_id": requestId})
+        return result
+
+    async def execution_inspect(
+        operationRef: OperationRef,
+        requestId: NonBlankId = None,
+        capability: NonBlankId = None,
+        ctx: Context = None,
+    ) -> ExecutionInspection:
+        """Read an existing Runtime Job without reconciliation or dispatch."""
+        if require_http_execution_identity:
+            _require_http_execution_identity(ctx)
+        try:
+            binding = await _qualify_gateway_operation_ref(
+                gateway, operationRef, capability, requestId, ctx
+            )
+            return await gateway.execution_inspect(
+                operationRef,
+                capability=capability,
+                request_id=binding.request_id if binding else requestId,
+                workspace_id=binding.workspace_id if binding else None,
+            )
+        except OwnerCallError as exc:
+            return _owner_error_result(exc)
+
+    async def execution_get(
+        operationRef: OperationRef,
+        eventLimit: StrictInt = 10,
+        waitMs: ObservationWait = 0,
+        includeRequestId: StrictBool = False,
+        requestId: NonBlankId = None,
+        capability: NonBlankId = None,
+        ctx: Context = None,
+    ) -> ExecutionObservation:
+        """Reconcile an operation. The provider can advance work even with zero wait.
+
+        For verified HTTP calls, supply operationRef, the original requestId and
+        capability from submission under the same Principal. STDIO remains local.
+        A terminal execution is not necessarily domain completion.
+        """
+        if require_http_execution_identity:
+            _require_http_execution_identity(ctx)
+        validate_observation_wait(waitMs)
+        await _qualify_gateway_operation_ref(gateway, operationRef, capability, requestId, ctx)
+        observed = await _owner_boundary(
+            gateway.execution_get(operationRef, event_limit=eventLimit, wait_ms=waitMs)
+        )
+        if includeRequestId and isinstance(observed, ExecutionObservation):
+            return observed.model_copy(update={"request_id": requestId})
+        return observed
+
+    async def artifact_read(
+        operationRef: OperationRef,
+        artifactId: ArtifactId,
+        offset: ArtifactOffset = 0,
+        maxBytes: ArtifactSize = MAX_ARTIFACT_BYTES,
+        requestId: NonBlankId = None,
+        capability: NonBlankId = None,
+        ctx: Context = None,
+    ) -> ArtifactChunk:
+        """Read a retained Owner Artifact chunk by operationRef and artifactId.
+
+        For verified HTTP calls, supply the original requestId and capability from
+        submission under the same Principal. Check offsets, EOF and digest; an
+        Artifact reference alone does not establish independent consumption.
+        """
+        # Artifact bytes have the same original execution owner as observe/cancel.
+        # Reuse the trusted HTTP ingress identity fence before any owner read.
+        if require_http_execution_identity:
+            _require_http_execution_identity(ctx)
+        validate_artifact_cursor(offset, maxBytes)
+        await _qualify_gateway_operation_ref(gateway, operationRef, capability, requestId, ctx)
+        return await _owner_boundary(
+            gateway.artifact_read(operationRef, artifactId, offset=offset, max_bytes=maxBytes)
+        )
+
+    async def execution_cancel(
+        operationRef: OperationRef,
+        requestId: NonBlankId = None,
+        capability: NonBlankId = None,
+        ctx: Context = None,
+    ) -> ExecutionReceipt:
+        """Request cancellation of the existing operationRef; do not submit a new Job.
+
+        For verified HTTP calls, supply the original requestId and capability from
+        submission under the same Principal. A cancellation receipt is not proof
+        that every physical effect has stopped.
+        """
+        if require_http_execution_identity:
+            _require_http_execution_identity(ctx)
+        await _qualify_gateway_operation_ref(gateway, operationRef, capability, requestId, ctx)
+        return await _owner_boundary(gateway.execution_cancel(operationRef))
+
+    async def capability_inquire(
+        capability: str,
+        verifyReadOnly: StrictBool = False,
+        readQuery: ReadQuery | ReadArgumentQuery | ReadReceiptQuery | None = None,
+    ) -> CapabilityInquiryProjection:
+        """Optionally re-observe read-only Owner state, never issue a business effect."""
+        projection = await gateway.capability_inquire(
+            capability=capability, verify_read_only=verifyReadOnly
+        )
+        if readQuery is None:
+            return projection
+
+        def invalid_inputs(action: str, arguments: dict) -> tuple[str, ...]:
+            # Validate independently of missing fields so one reply can repair both.
+            invalid = set()
+            try:
+                observations[action].fn_metadata.validate_arguments(arguments)
+            except ValidationError as exc:
+                invalid.update(
+                    e["loc"][0] for e in exc.errors(include_input=False) if e["type"] != "missing"
+                )
+            original = arguments.get("capability")
+            if original is not None and "capability" not in invalid:
+                try:
+                    owner = gateway.execution_owner(original)
+                    if action != "artifact.read" and original != projection.capability:
+                        invalid.add("capability")
+                    elif "operationRef" in arguments and "operationRef" not in invalid:
+                        if parse_execution_ref(arguments["operationRef"])[0] != owner:
+                            invalid.add("operationRef")
+                except GatewayError:
+                    invalid.add("capability")
+            # The MCP ingress checks identity before ranges. Here only field
+            # names are returned; no lookup or Owner operation is allowed.
+            for key in ("waitMs", "offset", "maxBytes"):
+                if key not in arguments or key in invalid:
+                    continue
+                try:
+                    if key == "waitMs":
+                        validate_observation_wait(arguments[key])
+                    elif key == "offset":
+                        validate_artifact_cursor(arguments[key], 1)
+                    else:
+                        validate_artifact_cursor(0, arguments[key])
+                except GatewayError:
+                    invalid.add(key)
+            return tuple(sorted(invalid))
+
+        return CapabilityInquiryProjection.model_validate(
+            dict(projection)
+            | {"readSelection": ReadSelection.select(projection, readQuery, invalid_inputs)}
+        )
+
+    observations = {}
+    for name, fn in (
+        ("execution.resolve", execution_resolve),
+        ("execution.inspect", execution_inspect),
+        ("execution.get", execution_get),
+        ("artifact.read", artifact_read),
+    ):
+        operation = EXECUTION_READS[name]
+        observations[name] = _closed_tool(
+            fn,
+            name,
+            annotations=ToolAnnotations(read_only_hint=operation.effects == ("read",)),
+            meta={"org.ordivon/operation": operation.model_dump(mode="json")},
+        )
+    return [
+        *observations.values(),
+        _closed_tool(execution_submit, "execution.submit"),
+        _closed_tool(execution_cancel, "execution.cancel"),
+        _closed_tool(capability_inquire, "capability.inquire"),
+    ]
 
 
 def build_server(
@@ -86,6 +370,7 @@ def build_server(
         "ordivon-gateway",
         version=package_version("ordivon-gateway"),
         lifespan=gateway_lifespan,
+        tools=_bound_tools(gateway, require_http_execution_identity),
     )
     server.middleware.append(GatewayAuditMiddleware())
     install_tool_security(
@@ -104,15 +389,6 @@ def build_server(
     async def capability_describe(capability: str | None = None) -> CapabilityProjection:
         return await gateway.capability_describe(capability)
 
-    @server.tool(name="capability.inquire")
-    async def capability_inquire(
-        capability: str, verifyReadOnly: bool = False
-    ) -> CapabilityInquiryProjection:
-        """Optionally re-observe read-only Owner state, never issue a business effect."""
-        return await gateway.capability_inquire(
-            capability=capability, verify_read_only=verifyReadOnly
-        )
-
     @server.tool(name="capability.search")
     async def capability_search(
         query: str,
@@ -127,18 +403,6 @@ def build_server(
             owner_id=ownerId,
             limit=limit,
             include_unavailable=includeUnavailable,
-        )
-
-    @server.tool(name="capability.resolve")
-    async def capability_resolve(
-        capability: str,
-        workspaceId: str | None = None,
-        agentId: str | None = None,
-    ) -> CapabilityResolution:
-        return await gateway.capability_resolve(
-            capability=capability,
-            workspace_id=workspaceId,
-            agent_id=agentId,
         )
 
     @server.tool(name="skills.call")
@@ -179,137 +443,6 @@ def build_server(
         _require_http_execution_identity(ctx)
         scoped = _verified_execution_request_id(requestId, "runtime.release.linux", ctx)
         return await _owner_boundary(gateway.runtime_release_get(request_id=scoped))
-
-    @server.tool(name="execution.submit")
-    async def execution_submit(
-        capability: str,
-        requestId: str,
-        workspaceId: str,
-        executable: str,
-        args: list[str],
-        cwdRelative: str = ".",
-        context: str | dict[str, Any] | None = None,
-        env: dict[str, str] | None = None,
-        timeoutMs: int | None = None,
-        stdoutLimitBytes: int | None = None,
-        stderrLimitBytes: int | None = None,
-        authorityReferences: list[dict[str, Any]] | None = None,
-        ctx: Context = None,
-    ) -> ExecutionReceipt:
-        """Submit one Owner operation. Preserve capability and requestId for reattachment.
-
-        Use capability.describe to discover current provider contexts. For
-        execution.linux and execution.harness, context is a provider-defined string
-        (not an object); for execution.windows, context may be a provider-defined
-        string or object. A receipt is admission/observation, not business completion.
-        """
-        if require_http_execution_identity:
-            _require_http_execution_identity(ctx)
-        owner_request_id = _verified_execution_request_id(requestId, capability, ctx)
-        return await _owner_boundary(
-            gateway.execution_submit(
-                capability=capability,
-                request_id=owner_request_id,
-                workspace_id=workspaceId,
-                executable=executable,
-                args=args,
-                cwd_relative=cwdRelative,
-                context=context,
-                env=env,
-                timeout_ms=timeoutMs,
-                stdout_limit_bytes=stdoutLimitBytes,
-                stderr_limit_bytes=stderrLimitBytes,
-                authority_references=authorityReferences,
-            )
-        )
-
-    @server.tool(name="execution.resolve")
-    async def execution_resolve(
-        capability: str, requestId: str, ctx: Context = None
-    ) -> ExecutionResolution:
-        """Recover the operation using the original requestId and capability.
-
-        After uncertain delivery, resolve the exact original request before retry.
-        A found operation is not proof of execution success; observe it separately.
-        """
-        if require_http_execution_identity:
-            _require_http_execution_identity(ctx)
-        owner_request_id = _verified_execution_request_id(requestId, capability, ctx)
-        result = await _owner_boundary(
-            gateway.execution_resolve(capability=capability, request_id=owner_request_id)
-        )
-        # The client never sees the downstream owner namespace. Reproject the
-        # original public requestId only on the exact owner response type.
-        if isinstance(result, ExecutionResolution) and owner_request_id != requestId:
-            return result.model_copy(update={"request_id": requestId})
-        return result
-
-    @server.tool(name="execution.get")
-    async def execution_get(
-        operationRef: str,
-        eventLimit: int = 10,
-        waitMs: StrictInt = 0,
-        requestId: str | None = None,
-        capability: str | None = None,
-        ctx: Context = None,
-    ) -> ExecutionObservation:
-        """Observe an operation without issuing another execution.
-
-        For verified HTTP calls, supply operationRef, the original requestId and
-        capability from submission under the same Principal. STDIO remains local.
-        A terminal execution is not necessarily domain completion.
-        """
-        if require_http_execution_identity:
-            _require_http_execution_identity(ctx)
-        validate_observation_wait(waitMs)
-        await _qualify_gateway_operation_ref(gateway, operationRef, capability, requestId, ctx)
-        return await _owner_boundary(
-            gateway.execution_get(operationRef, event_limit=eventLimit, wait_ms=waitMs)
-        )
-
-    @server.tool(name="execution.cancel")
-    async def execution_cancel(
-        operationRef: str,
-        requestId: str | None = None,
-        capability: str | None = None,
-        ctx: Context = None,
-    ) -> ExecutionReceipt:
-        """Request cancellation of the existing operationRef; do not submit a new Job.
-
-        For verified HTTP calls, supply the original requestId and capability from
-        submission under the same Principal. A cancellation receipt is not proof
-        that every physical effect has stopped.
-        """
-        if require_http_execution_identity:
-            _require_http_execution_identity(ctx)
-        await _qualify_gateway_operation_ref(gateway, operationRef, capability, requestId, ctx)
-        return await _owner_boundary(gateway.execution_cancel(operationRef))
-
-    @server.tool(name="artifact.read")
-    async def artifact_read(
-        operationRef: str,
-        artifactId: str,
-        offset: StrictInt = 0,
-        maxBytes: StrictInt = 1_048_576,
-        requestId: str | None = None,
-        capability: str | None = None,
-        ctx: Context = None,
-    ) -> ArtifactChunk:
-        """Read a retained Owner Artifact chunk by operationRef and artifactId.
-
-        For verified HTTP calls, supply the original requestId and capability from
-        submission under the same Principal. Check offsets, EOF and digest; an
-        Artifact reference alone does not establish independent consumption.
-        """
-        # Artifact bytes have the same original execution owner as observe/cancel.
-        # Reuse the trusted HTTP ingress identity fence before any owner read.
-        if require_http_execution_identity:
-            _require_http_execution_identity(ctx)
-        validate_artifact_cursor(offset, maxBytes)
-        await _qualify_gateway_operation_ref(gateway, operationRef, capability, requestId, ctx)
-        return await _owner_boundary(
-            gateway.artifact_read(operationRef, artifactId, offset=offset, max_bytes=maxBytes)
-        )
 
     register_host_tools(server, gateway, _owner_boundary, _owner_error_result)
 

@@ -1,8 +1,8 @@
 //! Original workspace content behavior and native data contract.
 use super::{
-    default_schema_version, invalid, is_false, require_schema, valid_digest, validate_id,
-    validate_relative_path, UniversalExecError, MAX_WORKSPACE_IO_BYTES, WORKSPACE_ID_MAX_LENGTH,
-    WORKSPACE_ID_MIN_LENGTH, WORKSPACE_ID_PATTERN,
+    default_schema_version, invalid, is_false, require_schema, require_workspace_max_bytes,
+    valid_digest, validate_id, validate_relative_path, UniversalExecError, MAX_WORKSPACE_IO_BYTES,
+    WORKSPACE_ID_MAX_LENGTH, WORKSPACE_ID_MIN_LENGTH, WORKSPACE_ID_PATTERN,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,13 +24,7 @@ impl WorkspaceReadRequest {
         require_schema(self.schema_version)?;
         validate_id(&self.workspace_id, "workspaceId")?;
         validate_relative_path(&self.relative_path, "relativePath")?;
-        if self.max_bytes == 0 || self.max_bytes > MAX_WORKSPACE_IO_BYTES {
-            return Err(invalid(
-                format!("maxBytes must be in 1..={MAX_WORKSPACE_IO_BYTES}"),
-                "maxBytes",
-            ));
-        }
-        Ok(())
+        require_workspace_max_bytes(self.max_bytes)
     }
 }
 
@@ -70,13 +64,7 @@ impl WorkspaceContentRequest {
                 "expectedDigest",
             ));
         }
-        if self.max_bytes == 0 || self.max_bytes > MAX_WORKSPACE_IO_BYTES {
-            return Err(invalid(
-                format!("maxBytes must be in 1..={MAX_WORKSPACE_IO_BYTES}"),
-                "maxBytes",
-            ));
-        }
-        Ok(())
+        require_workspace_max_bytes(self.max_bytes)
     }
 }
 
@@ -106,13 +94,7 @@ impl WorkspaceFileRequest {
                 "expectedDigest",
             ));
         }
-        if self.max_bytes == 0 || self.max_bytes > MAX_WORKSPACE_IO_BYTES {
-            return Err(invalid(
-                format!("maxBytes must be in 1..={MAX_WORKSPACE_IO_BYTES}"),
-                "maxBytes",
-            ));
-        }
-        Ok(())
+        require_workspace_max_bytes(self.max_bytes)
     }
 }
 
@@ -131,13 +113,37 @@ pub struct WorkspaceFileReadResult {
     pub bytes: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, JsonSchema, Serialize)]
+pub enum WorkspaceImageMediaType {
+    #[serde(rename = "image/png")]
+    Png,
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+}
+
+impl WorkspaceImageMediaType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, JsonSchema, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WorkspaceImageHeaderEvidence {
+    ExtensionAndSignature,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceContentMetadata {
     pub workspace_id: String,
     pub relative_path: String,
     pub digest: String,
-    pub media_type: String,
+    pub media_type: WorkspaceImageMediaType,
+    pub image_header_evidence: WorkspaceImageHeaderEvidence,
     pub byte_length: u64,
 }
 
@@ -220,13 +226,7 @@ impl WorkspaceReadSliceRequest {
         require_schema(self.schema_version)?;
         validate_id(&self.workspace_id, "workspaceId")?;
         validate_relative_path(&self.relative_path, "relativePath")?;
-        if self.max_bytes == 0 || self.max_bytes > MAX_WORKSPACE_IO_BYTES {
-            return Err(invalid(
-                format!("maxBytes must be in 1..={MAX_WORKSPACE_IO_BYTES}"),
-                "maxBytes",
-            ));
-        }
-        Ok(())
+        require_workspace_max_bytes(self.max_bytes)
     }
 }
 

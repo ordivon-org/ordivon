@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import os
 import stat
+import ssl
 import threading
 import urllib.parse
 from collections.abc import Mapping
@@ -11,7 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-import httpx
+import certifi
+import httpx2
 
 from anc_canonical import (
     JsonValue,
@@ -265,7 +267,7 @@ class _HttpxPostHandle:
         self._error: Exception | None = None
         self._thread = threading.Thread(
             target=self._run,
-            name="ordivon-deepseek-httpx",
+            name="ordivon-deepseek-http",
             daemon=True,
         )
         self._thread.start()
@@ -306,9 +308,10 @@ class _HttpxPostHandle:
                 failure_code=AgentTurnFailureCode.FAILED,
             )
         headers = {**self._headers, "Accept-Encoding": "identity"}
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             proxy=self._https_proxy,
-            timeout=httpx.Timeout(self._timeout_seconds),
+            verify=ssl.create_default_context(cafile=certifi.where()),
+            timeout=httpx2.Timeout(self._timeout_seconds),
             trust_env=False,
             follow_redirects=False,
             http1=True,
@@ -370,13 +373,13 @@ class _HttpxPostHandle:
             self._error.__cause__ = error
         except AgentTurnAdapterError as error:
             self._error = error
-        except httpx.TimeoutException as error:
+        except httpx2.TimeoutException as error:
             self._error = AgentTurnAdapterError(
                 "DeepSeek request timed out",
                 failure_code=AgentTurnFailureCode.TIMEOUT,
             )
             self._error.__cause__ = error
-        except httpx.RequestError as error:
+        except httpx2.RequestError as error:
             self._error = AgentTurnAdapterError(
                 f"DeepSeek connection failed: {error}",
                 failure_code=AgentTurnFailureCode.TRANSPORT_FAILED,
@@ -400,10 +403,10 @@ class _HttpxPostHandle:
 
 
 class HttpClientDeepSeekTransport:
-    """One-request-per-handle HTTPX transport with active task cancellation.
+    """One-request-per-handle HTTPX2 transport with active task cancellation.
 
     The optional proxy is deliberately restricted to a Workstation-owned IPv4
-    loopback CONNECT endpoint. HTTPX establishes an HTTP tunnel and performs
+    loopback CONNECT endpoint. HTTPX2 establishes an HTTP tunnel and performs
     end-to-end TLS with the target; inherited proxy state is disabled.
     """
 
@@ -855,6 +858,7 @@ class DeepSeekTurnAdapter:
                 raw_arguments_preview=raw_bytes[:2_048].decode("utf-8", errors="ignore"),
             )
 
+        truncated_conclusion = False
         for raw_call in raw_calls:
             if not isinstance(raw_call, dict) or raw_call.get("type") != "function":
                 raise ValueError("DeepSeek Tool Call is not a function")
@@ -866,6 +870,24 @@ class DeepSeekTurnAdapter:
             raw_arguments = function.get("arguments")
             if not isinstance(name, str) or not isinstance(raw_arguments, str):
                 raise TypeError("DeepSeek Tool Call name or arguments are invalid")
+            # The Provider explicitly ended at its output limit. A single
+            # admitted conclusion control has no physical effect to reconcile.
+            # Preserve its real identity and usage as a rejected control, even
+            # if the partial JSON happens to parse. Never dispatch a truncated
+            # Runtime action or accept a partial conclusion.
+            if (
+                finish_reason == "length"
+                and capabilities.conclusion
+                and len(raw_calls) == 1
+                and name == _CONCLUSION_TOOL_NAME
+            ):
+                runtime_calls.append(invalid_call(
+                    call_id, name, raw_arguments,
+                    "provider_output_truncated: submit a shorter valid conclusion "
+                    "without repeating already verified operations",
+                ))
+                truncated_conclusion = True
+                continue
             cognition_call = name == _WORKING_SET_TRANSITION_TOOL_NAME
             cognition_allowed = cognition_call and capabilities.working_set_transition
             promotion_call = name == _CALLER_INGRESS_PROMOTION_TOOL_NAME
@@ -1074,7 +1096,7 @@ class DeepSeekTurnAdapter:
                 )
             runtime_calls = corrected_calls
             conclusion = None
-        if finish_reason != "tool_calls":
+        if finish_reason != "tool_calls" and not truncated_conclusion:
             raise ValueError("DeepSeek Tool Turn has an inconsistent finish reason")
 
         usage_value = value.get("usage")

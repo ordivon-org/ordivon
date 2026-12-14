@@ -7,6 +7,7 @@ tests use its verified request and an inert fake Owner, never a live Host effect
 from __future__ import annotations
 
 import asyncio
+import uuid
 from types import SimpleNamespace
 from typing import Any
 
@@ -194,6 +195,7 @@ def test_native_sdk_authorized_host_read_uses_bound_public_identity() -> None:
     from mcp import Client
     from mcp.server import MCPServer
 
+    from ordivon_gateway.capabilities.host.social import register_host_social_tools
     from ordivon_gateway.capabilities.host.work import register_host_work_tools
     from ordivon_gateway.transport.owner_error_projection import owner_error_result
 
@@ -217,11 +219,40 @@ def test_native_sdk_authorized_host_read_uses_bound_public_identity() -> None:
         server.middleware.append(TestIngress())
         server.middleware.append(GatewayCapabilityAuthorizationMiddleware(_Authorizer()))
         register_host_work_tools(server, adapter.call, owner_error_result)
+        register_host_social_tools(server, adapter.call)
 
         async with Client(server, raise_exceptions=False) as sdk:
             result = await sdk.call_tool("work.get", {"workRef": "work:demo:one"})
-        assert result.is_error is False, result
-        assert owner.calls == [("host", "work.get", {"workRef": "work:demo:one", "revision": None})]
+            assert result.is_error is False, result
+            assert owner.calls == [
+                ("host", "work.get", {"workRef": "work:demo:one", "revision": None})
+            ]
+            base = {
+                "topicRef": "topic:demo",
+                "actorRef": "actor:demo",
+                "state": "closed",
+                "expectedState": "open",
+                "expectedHighSequence": 0,
+            }
+            key = str(uuid.uuid5(uuid.NAMESPACE_OID, "topic-wire-fixture"))
+            for extra in (
+                {},
+                {"clientRequestId": key},
+                {"clientRequestId": key.upper()},
+                {"clientRequestId": key.replace("-", "")},
+                {"clientRequestId": "{" + key + "}"},
+                {"clientRequestId": "urn:uuid:" + key},
+                {"clientRequestId": None},
+            ):
+                args = {**base, **extra}
+                before = len(owner.calls)
+                result = await sdk.call_tool("topic.state.set", args)
+                assert not result.is_error, extra
+                assert owner.calls[before:] == [("host", "topic.state.set", args)]
+            for extra in ({"unrecognized": "unused"}, {"clientRequestId": "invalid"}):
+                before = len(owner.calls)
+                result = await sdk.call_tool("topic.state.set", {**base, **extra})
+                assert result.is_error and len(owner.calls) == before
 
     asyncio.run(scenario())
 

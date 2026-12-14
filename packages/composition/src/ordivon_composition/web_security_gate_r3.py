@@ -35,8 +35,8 @@ def read_linked_store_sources(repo_root: Path, binding: dict[str, Any]) -> str:
     A task-local source projection, not installed database evidence. It covers
     both current source files without reintroducing duplicate DDL into store.ts.
     """
-    section = _binding_section(binding)
-    paths = section["paths"]
+    validate_binding(binding)
+    paths = binding["webSecurity"]["paths"]
     store_path = resolve_repo_file(repo_root, paths["storeSource"])
     schema_path = resolve_repo_file(repo_root, paths["schemaSource"])
     store_text = _read(store_path)
@@ -49,49 +49,14 @@ def read_linked_store_sources(repo_root: Path, binding: dict[str, Any]) -> str:
     return store_text + "\n" + _read(schema_path)
 
 
-def _binding_section(binding: dict[str, Any]) -> dict[str, Any]:
-    validate_binding(binding)
-    section = binding.get("webSecurity")
-    if not isinstance(section, dict):
-        raise CircuitContractError("binding webSecurity section is required")
-    paths = section.get("paths")
-    if not isinstance(paths, dict):
-        raise CircuitContractError("binding webSecurity paths are required")
-    for key in (
-        "dependencyContracts",
-        "nativeE2e",
-        "requestSource",
-        "admissionSource",
-        "storeSource",
-        "schemaSource",
-    ):
-        if not isinstance(paths.get(key), str) or not paths[key]:
-            raise CircuitContractError(f"binding webSecurity path is missing: {key}")
-    for key in (
-        "requiredSeams",
-        "forbiddenSourceFragments",
-        "requiredStoreMarkers",
-    ):
-        if not isinstance(section.get(key), list) or not section[key]:
-            raise CircuitContractError(f"binding webSecurity list is missing: {key}")
-    for key in ("requestContractImport", "admissionContractImport"):
-        if not isinstance(section.get(key), str) or not section[key]:
-            raise CircuitContractError(f"binding webSecurity value is missing: {key}")
-    matrix = section.get("expectedMatrix")
-    if not isinstance(matrix, dict) or not matrix:
-        raise CircuitContractError("binding webSecurity expectedMatrix is required")
-    return section
-
-
 def _evidence_ref(prefix: str, value: Any) -> str:
     return f"{prefix}:{canonical_digest(value)}"
 
 
 def _dependency_contract_ok(
     value: dict[str, Any],
-    binding: dict[str, Any],
+    section: dict[str, Any],
 ) -> bool:
-    section = _binding_section(binding)
     seams = value.get("seams")
     if not isinstance(seams, list):
         return False
@@ -121,12 +86,11 @@ def _dependency_contract_ok(
 
 
 def _source_boundary_ok(
-    binding: dict[str, Any],
+    section: dict[str, Any],
     request_source: str,
     admission_source: str,
     store_source: str,
 ) -> bool:
-    section = _binding_section(binding)
     combined = "\n".join((request_source, admission_source, store_source))
     forbidden = tuple(str(item) for item in section["forbiddenSourceFragments"])
     if any(token in combined for token in forbidden):
@@ -142,9 +106,8 @@ def _source_boundary_ok(
 
 def _native_e2e_ok(
     evidence: dict[str, Any],
-    binding: dict[str, Any],
+    section: dict[str, Any],
 ) -> bool:
-    section = _binding_section(binding)
     source = evidence.get("source")
     matrix = evidence.get("matrix")
     if not isinstance(source, dict) or not isinstance(matrix, dict):
@@ -172,7 +135,8 @@ def build_gate_result(
     *,
     gate_id: str = "gate:web-security-agent-authority",
 ) -> dict[str, Any]:
-    _binding_section(binding)
+    validate_binding(binding)
+    section = binding["webSecurity"]
     compiled = compile_manifest(manifest)
     gates = {row["id"]: row for row in manifest["gateRequirements"]}
     gate = gates.get(gate_id)
@@ -180,9 +144,9 @@ def build_gate_result(
         raise CircuitContractError(f"manifest does not declare {gate_id}")
 
     checks = (
-        _dependency_contract_ok(dependency_contracts, binding),
-        _source_boundary_ok(binding, request_source, admission_source, store_source),
-        _native_e2e_ok(native_e2e, binding),
+        _dependency_contract_ok(dependency_contracts, section),
+        _source_boundary_ok(section, request_source, admission_source, store_source),
+        _native_e2e_ok(native_e2e, section),
     )
     standing = "SATISFIED" if all(checks) else "UNSATISFIED"
 
@@ -223,7 +187,8 @@ def main() -> int:
     try:
         manifest = _load_json(args.manifest)
         binding = _load_json(args.binding)
-        section = _binding_section(binding)
+        validate_binding(binding)
+        section = binding["webSecurity"]
         paths = section["paths"]
         dependency_path = resolve_repo_file(args.repo_root, paths["dependencyContracts"])
         with dependency_path.open("rb") as handle:

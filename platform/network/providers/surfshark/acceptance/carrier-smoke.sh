@@ -31,8 +31,8 @@ for candidate in $(ip netns list | awk '{print $1}'); do
   [ -n "$side_ip" ] || continue
   root_route=$(ip -4 route get "$side_ip" 2>/dev/null | head -n 1 || true)
   [ -n "$root_route" ] || continue
-  printf '%s\n' "$root_route" | grep -q ' dev ' || continue
-  if printf '%s\n' "$root_route" | grep -q ' via '; then
+  printf '%s\n' "$root_route" | grep ' dev ' >/dev/null || continue
+  if printf '%s\n' "$root_route" | grep ' via ' >/dev/null; then
     continue
   fi
   namespace=$candidate
@@ -47,9 +47,9 @@ done
 # through the provider default device inside the same namespace.
 for resolver in 1.1.1.1 8.8.8.8; do
   route=$(ip netns exec "$namespace" ip -4 route get "$resolver")
-  printf '%s\n' "$route" | grep -q " dev $default_dev "
+  printf '%s\n' "$route" | grep " dev $default_dev " >/dev/null
 done
-ip netns exec "$namespace" dig @1.1.1.1 example.com A +time=3 +tries=1 +short | grep -Eq '^[0-9]+\.'
+ip netns exec "$namespace" dig @1.1.1.1 example.com A +time=3 +tries=1 +short | grep -E '^[0-9]+\.' >/dev/null
 
 cat >"$CFG" <<'EOF'
 {
@@ -75,10 +75,10 @@ sing-box check -c "$CFG"
 systemd-run --quiet --unit="$UNIT" --property=Type=simple --property=Restart=no \
   /usr/bin/ip netns exec "$namespace" /usr/bin/sing-box run -c "$CFG"
 for _ in $(seq 1 50); do
-  ip netns exec "$namespace" ss -ltn 2>/dev/null | grep -q ":$PORT " && break
+  ip netns exec "$namespace" ss -ltn 2>/dev/null | grep ":$PORT " >/dev/null && break
   sleep 0.1
 done
-ip netns exec "$namespace" ss -ltn | grep -q ":$PORT "
+ip netns exec "$namespace" ss -ltn | grep ":$PORT " >/dev/null
 
 # Direct and provider observations must remain distinct even when a developer
 # login shell exports HTTPS_PROXY, https_proxy or bypass aliases. curl -q

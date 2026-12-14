@@ -6,9 +6,6 @@ mode=${1:-}
 case "$mode" in
   queue) selection=(-m "not node_qualification") ;;
   verify)
-    test -x /bin/bash
-    test -x /usr/bin/awk
-    test -x /usr/bin/rg
     selection=()
     ;;
   *) echo 'usage: verify-harness queue|verify' >&2; exit 2 ;;
@@ -28,6 +25,10 @@ mise run formal:verify
 env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy \
     -u ALL_PROXY -u all_proxy -u NO_PROXY -u no_proxy \
     uv run python -W error::ResourceWarning -m pytest -q "${selection[@]}" tests
+# Queue reuses its existing disposable PG consumer when configured.
+if [[ "$mode" == queue && -n "${HARNESS_PG_TEST_DSN:-}" ]]; then
+  bash crates/harness-pg/tests/run_isolated_pg18.sh --pg-consumers
+fi
 uv run python scripts/check_dependencies.py
 # uv.lock is the single dependency authority. Export its runtime-only hashed
 # closure for official pip-audit; do not hand-maintain a second snapshot.

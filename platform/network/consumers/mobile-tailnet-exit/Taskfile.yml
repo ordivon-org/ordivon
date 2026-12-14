@@ -50,6 +50,9 @@ tasks:
         compare consumers/mobile-tailnet-exit/systemd/network-v2-mobile-tailnet-exit.service /etc/systemd/system/network-v2-mobile-tailnet-exit.service
         compare consumers/mobile-tailnet-exit/config/underlay-derp-connect.json /etc/network-v2/mobile-tailnet-exit/underlay-derp-connect.json
         compare consumers/mobile-tailnet-exit/systemd/network-v2-mobile-tailnet-derp-underlay.service /etc/systemd/system/network-v2-mobile-tailnet-derp-underlay.service
+        # This is an external operator-owned bind source, not a file we can
+        # synthesize or replace. Missing custody is a precondition, not DRIFT.
+        python3 consumers/mobile-tailnet-exit/ready.py --verify-resolver-source || unknown
         # A failed systemd query cannot be interpreted as an outdated unit.
         for unit in network-v2-mobile-tailnet-exit.service network-v2-mobile-tailnet-derp-underlay.service; do
           unit_reload="$(systemctl show "$unit" --property=NeedDaemonReload --value)" || unknown
@@ -157,11 +160,7 @@ tasks:
     desc: Verify installed Mobile Exit SourceCut, Tailscale approval and Gluetun-native health (not iOS client egress)
     deps: [consumer:mobile-tailnet-exit:validate]
     cmds:
-      - cmp -s consumers/mobile-tailnet-exit/run.sh /usr/local/libexec/network-v2/mobile-tailnet-exit-run
-      - cmp -s consumers/mobile-tailnet-exit/ready.py /usr/local/libexec/network-v2/mobile-tailnet-exit-ready
-      - cmp -s consumers/mobile-tailnet-exit/systemd/network-v2-mobile-tailnet-exit.service /etc/systemd/system/network-v2-mobile-tailnet-exit.service
-      - cmp -s consumers/mobile-tailnet-exit/config/underlay-derp-connect.json /etc/network-v2/mobile-tailnet-exit/underlay-derp-connect.json
-      - cmp -s consumers/mobile-tailnet-exit/systemd/network-v2-mobile-tailnet-derp-underlay.service /etc/systemd/system/network-v2-mobile-tailnet-derp-underlay.service
+      - task: consumer:mobile-tailnet-exit:sourcecut
       - systemctl is-active --quiet network-v2-mobile-tailnet-derp-underlay.service
       - ss -ltn '( sport = :19690 )' | grep -q '10.253.239.1:19690'
       - task: consumer:mobile-tailnet-exit:ready
