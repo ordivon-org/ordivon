@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 
-EVAL = Path(__file__).resolve().parents[1] / "evals/fresh_agent_ab/native_readback.py"
+EVAL = Path(__file__).with_name("native_readback_baseline.py")
 
 
 def probe(*args: str) -> subprocess.CompletedProcess[str]:
@@ -98,17 +98,23 @@ def test_oracles_reject_equal_count_replacement_and_wrong_media_digest() -> None
 
 def test_discovery_does_not_repair_missing_structured_binding() -> None:
     api = runpy.run_path(str(EVAL))
-    task = {"name": api["REVIEWED_DATA_TASK"], "aliases": [api["DATA_ALIAS"]]}
+    task = {
+        "name": api["REVIEWED_DATA_TASK"],
+        "aliases": [api["DATA_ALIAS"]],
+        "source": str(api["ROOT"] / api["DATA_MANIFEST"]),
+    }
     assert api["data_route"]([task]) == api["REVIEWED_DATA_TASK"]
     with pytest.raises(api["ProbeFailure"]):
         api["data_route"]([task, task])
     with pytest.raises(api["ProbeFailure"]):
         api["data_route"]([{**task, "name": "another-owner"}])
+    with pytest.raises(api["ProbeFailure"]):
+        api["data_route"]([{**task, "source": str(EVAL)}])
 
 
 def test_public_media_surface_is_identical_when_prose_is_erased() -> None:
     api = runpy.run_path(str(EVAL))
-    surface = EVAL.parents[4] / api["MEDIA_SURFACE"]
+    surface = EVAL.parents[3] / api["MEDIA_SURFACE"]
     raw = subprocess.check_output([sys.executable, "-I", "-B", str(surface)])
     catalog = json.loads(raw)
     erased = {

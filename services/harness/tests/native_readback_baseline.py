@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[3]
 MEDIA = "capabilities/media/productions/archive-archipelago-001/render/archive-archipelago-001.png"
 MEDIA_PRODUCTION = "archive-archipelago-001"
 MEDIA_OUTPUT = "archive-archipelago-png"
@@ -25,7 +25,8 @@ MEDIA_CARRIER = "render/archive-archipelago-001.png"
 MEDIA_SURFACE = "capabilities/media/scripts/studio-agent-surface.py"
 MEDIA_ROOT = Path(MEDIA_SURFACE).parent.parent.as_posix()
 REVIEWED_MEDIA_ACTION = "studio_production_context"
-REVIEWED_DATA_TASK = "//packages/data:verify:digest"
+DATA_MANIFEST = "packages/data/mise.toml"
+REVIEWED_DATA_TASK = f"//{Path(DATA_MANIFEST).parent.as_posix()}:verify:digest"
 DATA_ALIAS = "readback-no-args:digest-source-refinement"
 TASKS = ("digest-classifier", "media-blob")
 PLATFORMS = ("linux", "windows")
@@ -105,7 +106,7 @@ def advertised_read_route(
         raise ProbeFailure(Status.DISCOVERY_GAP, failure_reason)
     # Do not pass native shell bodies, aliases for managing effects, or task-help
     # content to the erased selector. Both sources retain their typed identity.
-    exposed = {"name", "aliases", "inputSchema"}
+    exposed = {"name", "aliases", "inputSchema", "source"}
     if arm == "prose":
         exposed.add("description")
     selected = []
@@ -125,7 +126,10 @@ def data_route(catalog: object, arm: str = "erased") -> str:
         catalog,
         arm=arm,
         matches=lambda item: (
-            isinstance(item.get("aliases"), list) and DATA_ALIAS in item["aliases"]
+            isinstance(item.get("aliases"), list)
+            and DATA_ALIAS in item["aliases"]
+            and isinstance(item.get("source"), str)
+            and Path(item["source"]).resolve() == (ROOT / DATA_MANIFEST).resolve()
         ),
         reviewed_name=REVIEWED_DATA_TASK,
         failure_reason="READBACK_ALIAS_NOT_UNIQUELY_BOUND",
