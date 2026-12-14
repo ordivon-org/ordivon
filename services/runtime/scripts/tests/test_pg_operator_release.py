@@ -220,7 +220,30 @@ class OperatorBinaryProfileGuards(unittest.TestCase):
                 args.candidate_manifest_digest = op.digest(manifest.read_bytes())
                 return op.native_package_plan(args, expected)
 
-            self.assertEqual(len(select(support)), 1)
+            # Exercise the actual preflight -> receipt projection with the Git-bound
+            # helper. ALPM records the package transaction without copying support.
+            receipt = select(support)
+            self.assertNotIn("support", receipt[0])
+
+            def deployed(argv):
+                if argv[:2] == ["/usr/bin/pacman", "-Q"]:
+                    return Namespace(stdout=f"{package} 2-1")
+                return read_only(argv)
+
+            with patch.dict(op.DEPLOY, {"run": deployed}), patch.dict(observations, candidate):
+                op.verify_native_package_receipt(args, record, receipt)
+                for field in ("name", "previous", "candidate", "newVersion"):
+                    with self.subTest(field=field), self.assertRaises(RuntimeError):
+                        op.verify_native_package_receipt(args, record, [{**receipt[0], field: "changed"}])
+                for field in support:
+                    bad = {**record["nativePackages"][0], "support": {**support, field: "changed"}}
+                    with self.subTest(field=field), self.assertRaises(RuntimeError):
+                        op.verify_native_package_receipt(args, {**record, "nativePackages": [bad]}, receipt)
+                with patch.dict(observations, {probe: installed[probe]}), self.assertRaises(RuntimeError):
+                    op.verify_native_package_receipt(args, record, receipt)
+                with patch.dict(candidate, {probe: installed[probe]}), self.assertRaises(RuntimeError):
+                    op.verify_native_package_receipt(args, record, receipt)
+
             with patch.dict(record, {"commit": "d" * 40}), self.assertRaises(RuntimeError):
                 select(support)
             with patch.dict(candidate, {probe: installed[probe]}), self.assertRaises(RuntimeError):
