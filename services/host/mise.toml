@@ -65,6 +65,7 @@ uv run --locked python tools/host_pg19_pitr_verify.py --pg-bin "${HOST_PG19_BIN:
 """
 
 [tasks.queue]
+alias = "ci:verify"
 run = """
 set -euo pipefail
 bash tools/host_queue_verify.sh
