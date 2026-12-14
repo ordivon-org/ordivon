@@ -407,6 +407,19 @@ def test_pg_partial_post_readback_refines_history_including_status(disposable_pg
         ).standing is LedgerReconciliationStanding.CONTRADICTION_NO_REPAIR
 
 
+def _seed_paper_account(db, order):
+    ns = order.namespace
+    fund = AccountingAccount(stable_accounting_id("test-fund", order.account))
+    for account in (fund, ns.account(CapitalAccountRole.AVAILABLE),
+                    ns.account(CapitalAccountRole.ENCUMBRANCE)):
+        assert db.create_account(account) == LedgerApplyStatus.CREATED
+    assert db.apply_immediate_transfer(
+        transfer_id=stable_accounting_id("seed", order.account),
+        debit_account_id=fund.account_id, credit_account_id=ns.available_account_id,
+        amount=3000000000,
+    ) == LedgerApplyStatus.CREATED
+
+
 def test_pg_binance_paper_one_claim_partial_terminal_and_account_budget(disposable_pg_dsn):
     from dataclasses import replace
     from uuid import uuid4
@@ -415,12 +428,8 @@ def test_pg_binance_paper_one_claim_partial_terminal_and_account_budget(disposab
     account="paper-"+uuid4().hex
     order=PaperOrder(account,"qqq-1","QQQUSDT","SELL","SHORT","0.04",2500000000)
     ns=order.namespace
-    fund=AccountingAccount(stable_accounting_id("test-fund",account))
     with PostgresAccountingLedger(disposable_pg_dsn) as db:
-        for a in (fund,ns.account(CapitalAccountRole.AVAILABLE),ns.account(CapitalAccountRole.ENCUMBRANCE)):
-            assert db.create_account(a)==LedgerApplyStatus.CREATED
-        db.apply_immediate_transfer(transfer_id=stable_accounting_id("seed",account),
-            debit_account_id=fund.account_id,credit_account_id=ns.available_account_id,amount=3000000000)
+        _seed_paper_account(db, order)
         store=PaperReservations(db)
         assert store.stage(order)=="STAGED"
         with pytest.raises(ValueError):
@@ -443,6 +452,12 @@ def test_pg_binance_paper_one_claim_partial_terminal_and_account_budget(disposab
         assert store.resolve(order,reality)=="EFFECT_UNKNOWN"
         reality["coverage"]["fillsComplete"]=True
         assert store.resolve(order,dict(reality,accountRef="foreign"))=="EFFECT_UNKNOWN"
+        for bad in (
+            dict(reality, fills=[dict(reality["fills"][0], clientOrderId="foreign")]),
+            dict(reality, orderHistory=[dict(reality["orderHistory"][0], status="PENDING_CANCEL")]),
+            dict(reality, fills=[dict(reality["fills"][0], venueOrderId=None)]),
+        ):
+            assert store.resolve(order, bad) == "EFFECT_UNKNOWN"
         assert db.account(ns.available_account_id).debits_pending==2500000000
         assert store.resolve(order,reality)=="POSTED"
         assert store.resolve(order,reality)=="POSTED"
@@ -457,3 +472,132 @@ def test_pg_binance_paper_one_claim_partial_terminal_and_account_budget(disposab
         reality.update(orderHistory=[dict(row,clientOrderId="spy-1",venueOrderId="51",instrumentId="SPYUSDT",status="EXPIRED",originalQty="0.04",executedQty="0")],fills=[])
         assert store.resolve(smaller,reality)=="VOIDED"
         assert db.account(ns.available_account_id).debits_pending==0
+
+
+@pytest.mark.parametrize("status", ["FILLED", "CANCELED"])
+def test_pg_terminal_owner_is_unique_per_account_symbol_and_venue_order(disposable_pg_dsn, status):
+    from dataclasses import replace
+
+    from ordivon_capital.applications.paper_order_reservation import (
+        ACCOUNT,
+        PaperOrder,
+        PaperReservations,
+        budget_view,
+    )
+
+    unit = 10**8
+    first = PaperOrder(ACCOUNT, "first", "QQQUSDT", "SELL", "SHORT", "1", unit)
+    second = replace(first, client_id="second")
+    other_symbol = replace(first, client_id="third", symbol="SPYUSDT")
+
+    def receipt(o, oid, outcome=status):
+        # Synthetic normalized account trades carry order ID, not necessarily client ID.
+        key = dict(venueOrderId=oid, instrumentId=o.symbol, side=o.side, positionSide=o.leg)
+        filled = outcome == "FILLED"
+        return dict(
+            accountRef=o.account, venue="BINANCE", readAuthorityStanding="READ_ATTESTED",
+            externalFinancialWriteAttempted=False, coverage={"fillsComplete": True},
+            orderHistory=[dict(key, clientOrderId=o.client_id, status=outcome,
+                               originalQty="1", executedQty="1" if filled else "0")],
+            fills=[dict(key, venueTradeId="7", qty="1", price="1")] if filled else [],
+        )
+
+    terminal = "POSTED" if status == "FILLED" else "VOIDED"
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
+        store = PaperReservations(ledger)
+        store.initialize_budget()
+        for o in (first, second, other_symbol):
+            assert store.stage(o) == "STAGED" and store.claim_once(o)
+        race = Barrier(2)
+
+        def resolve(o):
+            race.wait(timeout=10)
+            try:
+                return store.resolve(o, receipt(o, "42"))
+            except ValueError as exc:
+                assert "venue order" in str(exc)
+                return "CONFLICT"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(resolve, [first, second]))
+        assert sorted(results) == ["CONFLICT", terminal]
+        winner, loser = (first, second) if results[0] == terminal else (second, first)
+
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
+        store = PaperReservations(ledger)
+        before = ledger._atomic(budget_view)
+        assert before["pending_minor"] == 2 * unit
+        assert before["used_minor"] == (unit if status == "FILLED" else 0)
+        assert store.inspect(loser) == "EFFECT_UNKNOWN" and not store.claim_once(loser)
+        assert store.resolve(winner, receipt(winner, "42")) == terminal
+        with pytest.raises(ValueError, match="invalid Paper venue order"):
+            store.resolve(loser, receipt(loser, "042"))
+        with pytest.raises(ValueError, match="already bound"):
+            store.resolve(loser, receipt(loser, 42))
+        assert store.inspect(loser) == "EFFECT_UNKNOWN"
+        late = receipt(winner, "42", "CANCELED" if status == "FILLED" else "FILLED")
+        with pytest.raises(ValueError, match="terminal evidence conflict"):
+            store.resolve(winner, late)
+        assert ledger._atomic(budget_view) == before
+        other_account = replace(winner, account="independent-paper-account")
+        _seed_paper_account(ledger, other_account)
+        assert store.stage(other_account) == "STAGED" and store.claim_once(other_account)
+        assert store.resolve(other_account, receipt(other_account, "42")) == terminal
+        assert ledger._atomic(budget_view) == before
+        # Same order and trade numbers on two symbols in one account snapshot.
+        mixed = receipt(other_symbol, "42")
+        foreign = receipt(winner, "42", "FILLED")
+        mixed["orderHistory"].extend(foreign["orderHistory"])
+        mixed["fills"].extend(foreign["fills"])
+        assert store.resolve(other_symbol, mixed) == terminal
+        assert store.resolve(other_symbol, receipt(other_symbol, "42")) == terminal
+        assert ledger._atomic(budget_view)["used_minor"] == (2 * unit if status == "FILLED" else 0)
+        assert store.resolve(loser, receipt(loser, "43")) == terminal
+        assert ledger._atomic(budget_view)["pending_minor"] == 0
+
+
+@pytest.mark.parametrize("account,terms,lifecycle,diagnostic", [
+    ("paper", {"symbol": "QQQUSDT"}, {"venueOrderId": "42"}, "duplicate"),
+    ("paper", {}, {"venueOrderId": "42"}, "invalid"),
+    ("paper", {"symbol": None}, {"venueOrderId": "42"}, "invalid"),
+    ("paper", {"symbol": " QQQUSDT"}, {"venueOrderId": "42"}, "invalid"),
+    (" ", {"symbol": "QQQUSDT"}, {"venueOrderId": "42"}, "invalid"),
+    ("paper", {"symbol": "QQQUSDT"}, None, "invalid"),
+    ("paper", {"symbol": "QQQUSDT"}, {}, "invalid"),
+    ("paper", {"symbol": "QQQUSDT"}, {"venueOrderId": None}, "invalid"),
+    ("paper", {"symbol": "QQQUSDT"}, {"venueOrderId": ""}, "invalid"),
+    ("paper", {"symbol": "QQQUSDT"}, {"venueOrderId": "042"}, "invalid"),
+])
+def test_pg_legacy_receipt_conflicts_block_migration_without_rewriting_history(
+    disposable_pg_dsn, account, terms, lifecycle, diagnostic,
+):
+    from psycopg.types.json import Jsonb
+
+    from ordivon_capital.applications.paper_order_reservation import PaperReservations
+
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
+        PaperReservations(ledger)
+        ids = ["a", "b"] if diagnostic == "duplicate" else ["a"]
+
+        def legacy_rows(db):
+            # Only this test's disposable DB: reproduce the pre-index table.
+            db.execute("DROP INDEX IF EXISTS ordivon_capital.paper_symbol_order")
+            db.execute("""ALTER TABLE ordivon_capital.paper_order_reservations
+                DROP CONSTRAINT IF EXISTS paper_venue_identity""")
+            for client in ids:
+                db.execute("""
+                    INSERT INTO ordivon_capital.paper_order_reservations
+                        (account_ref, client_id, terms, state, resolution)
+                    VALUES (%s, %s, %s, 'VOIDED', %s)
+                """, (account, client, Jsonb(terms), Jsonb({"lifecycle": lifecycle})))
+
+        def snapshot(db):
+            return [db.execute(f"SELECT * FROM ordivon_capital.{table} ORDER BY 1, 2").fetchall()
+                    for table in ("paper_order_reservations", "accounts", "transfers")]
+
+        ledger._atomic(legacy_rows)
+        before = ledger._atomic(snapshot)
+        assert len(before[0]) == len(ids)
+        with pytest.raises(ValueError, match=f"{diagnostic} Paper venue order; reconcile"):
+            PaperReservations(ledger)
+        assert ledger._atomic(snapshot) == before

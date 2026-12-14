@@ -200,3 +200,75 @@ def test_incomplete_fill_page_cannot_settle_even_when_visible_qty_matches():
 def test_regressive_execution_snapshot_cannot_release_funds():
     x=reconcile_fix_intent(intent=INTENT,reality=reality(orders=[order("PARTIALLY_FILLED","0.01")],history=[order("CANCELED","0")]))
     assert x["standing"]=="CONTRADICTORY" and x["reservationResolution"]=="NO_MUTATION"
+
+
+@pytest.mark.parametrize("bucket", ["openOrders", "orderHistory", "fills"])
+def test_one_venue_order_cannot_witness_two_client_intents(bucket):
+    row = order("FILLED", "0.1")
+    trade = fill()  # The native trade list has no client ID; the order row binds it.
+    snapshot = reality(history=[row], fills=[trade])
+    if bucket == "fills":
+        trade["clientOrderId"] = "other"
+    else:
+        snapshot[bucket].append(dict(row, clientOrderId="other"))
+    result = reconcile_fix_intent(intent=INTENT, reality=snapshot)
+    assert (result["standing"], result["reservationResolution"]) == ("CONTRADICTORY", "NO_MUTATION")
+
+
+@pytest.mark.parametrize("oid", ["other", None])
+def test_fill_naming_the_client_but_not_the_venue_order_cannot_be_discarded(oid):
+    snapshot = reality(history=[order("CANCELED")], fills=[dict(fill(oid), clientOrderId="C-1")])
+    result = reconcile_fix_intent(intent=INTENT, reality=snapshot)
+    assert result["reservationResolution"] == "NO_MUTATION"
+
+
+def test_conflicting_terminal_rows_do_not_settle_in_either_order():
+    rows = [order("CANCELED"), order("FILLED", "0.1")]
+    for history in (rows, rows[::-1]):
+        out = reconcile_fix_intent(intent=INTENT, reality=reality(history=history, fills=[fill()]))
+        assert out["standing"] == "CONTRADICTORY" and out["reservationResolution"] == "NO_MUTATION"
+
+
+def test_unattributed_trade_is_not_proof_of_zero_fills():
+    snapshot = reality(history=[order("CANCELED")], fills=[fill(None)])
+    out = reconcile_fix_intent(intent=INTENT, reality=snapshot)
+    assert out["standing"] == "AMBIGUOUS" and out["reservationResolution"] == "NO_MUTATION"
+
+
+def test_mixed_symbol_account_trades_are_scoped_by_order_and_instrument():
+    from ordivon_capital.trading.binance_key_permission import attest
+    from ordivon_capital.trading.private_reality import normalize_binance_usdm_observer
+
+    # Synthetic SDK rows through the actual observer. Neither trade has a client ID.
+    row = dict(order_id=1, symbol="BTCUSDT", side="BUY")
+    trade = dict(row, id=7, qty="0.1", price="50010")
+    snapshot = normalize_binance_usdm_observer({
+        "externalFinancialWriteAttempted": False,
+        "credentialRestrictions": attest({"enableReading": True}),
+        "exactLookup": dict(orderFound=True, venueOrderId="1", fillsComplete=True),
+        "calls": {
+            "query_order": dict(ok=True, data=dict(row, client_order_id="C-1", status="FILLED",
+                                                   orig_qty="0.1", executed_qty="0.1")),
+            "account_trade_list": dict(ok=True, data=[dict(trade, symbol="ETHUSDT"), trade]),
+        },
+    })
+    assert len(snapshot["fills"]) == 2 and snapshot["coverage"]["fillsComplete"]
+    for fills in (snapshot["fills"], snapshot["fills"][::-1]):
+        out = reconcile_fix_intent(intent=INTENT, reality=dict(snapshot, fills=fills))
+        assert (out["standing"], out["matchedFillCount"]) == ("POSITIVE_EXECUTION", 1)
+
+
+@pytest.mark.parametrize("instrument", [None, "", " ", 42, [], "BTCUSDT.OKX"])
+def test_malformed_or_wrong_venue_trade_does_not_disappear(instrument):
+    for row, fills in ((order("CANCELED"), []), (order("FILLED", "0.1"), [fill()])):
+        for oid in ("1", None):
+            suspect = dict(fill(oid), instrumentId=instrument)
+            snapshot = reality(history=[row], fills=[suspect, *fills])
+            out = reconcile_fix_intent(intent=INTENT, reality=snapshot)
+            assert out["reservationResolution"] == "NO_MUTATION"
+
+
+def test_cross_symbol_trade_claiming_the_same_client_is_conflicting_evidence():
+    foreign = dict(fill(), instrumentId="ETHUSDT", clientOrderId="C-1")
+    snapshot = reality(history=[order("FILLED", "0.1")], fills=[fill(), foreign])
+    assert reconcile_fix_intent(intent=INTENT, reality=snapshot)["reservationResolution"] == "NO_MUTATION"
