@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
-repo="$(cd "$(dirname "$0")/.." && pwd)"
+repo="$(cd "$(dirname "$0")/.." && pwd -P)"
+sdk=$(jq -er '.capabilities.binanceUsdmFutures.interpreter' "$repo/config/capability_dependencies.json")
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repo/src"
-exec uv run --no-project --python /root/external/binance-sdk-usdm/17.4.0/.venv/bin/python --with 'psycopg[binary]==3.3.9' python "$repo/tools/usdm_account_session.py" "$@"
+if [[ -f "$repo/REVISION" ]]; then
+    # An installed observer never resolves packages or falls back to the host cache.
+    pg="$repo/.venv/observer-pg"
+    [[ -f "$pg/psycopg/__init__.py" && -f "$pg/psycopg_binary/__init__.py" ]] ||
+        { echo "Missing staged CPython 3.14 PostgreSQL overlay" >&2; exit 1; }
+    export PSYCOPG_IMPL=binary PYTHONPATH="$pg:$PYTHONPATH"
+    exec "$sdk" -sPB "$repo/tools/usdm_account_session.py" "$@"
+fi
+exec uv run --no-project --python "$sdk" --with-requirements "$repo/scripts/usdm-observer-cp314.lock" \
+    python "$repo/tools/usdm_account_session.py" "$@"

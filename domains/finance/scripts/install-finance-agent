@@ -8,13 +8,13 @@ unit=ordivon-capital-usdm-observe.service
 release="$prefix/releases/$rev"
 tape=ordivon-capital-tape.service
 case "$#:${1-}" in
-    0:|1:--enable-paper) ;;
-    *) echo "usage: $0 [--enable-paper]" >&2; exit 2 ;;
+    0:|1:--stage|1:--enable-paper) ;;
+    *) echo "usage: $0 [--stage | --enable-paper]" >&2; exit 2 ;;
 esac
-install -d -m 0755 "$prefix/releases"
+[[ -d "$prefix/releases" ]] || install -d -m 0755 "$prefix/releases"
 exec 9<"$prefix/releases"
 flock -n 9
-if [[ $# == 1 ]]; then
+if [[ ${1-} == --enable-paper ]]; then
     # Explicit operator action on the installed revision only. No observer cutover.
     [[ "$(realpath -e "$prefix/current")" == "$release" ]]
     cd "$release/domains/capital"
@@ -110,24 +110,47 @@ trap cleanup EXIT
     echo "$rev" > "$stage/domains/capital/REVISION"
     chmod 0755 "$stage"
 )
+# Core and the external SDK use distinct Python ABIs and may have different
+# offline wheel stores. An occupied release is checked, never synchronized.
+core_cache=${ORDIVON_FINANCE_CORE_CACHE:-${UV_CACHE_DIR:-$HOME/.cache/uv}}
+sdk_cache=${ORDIVON_FINANCE_SDK_CACHE:-$HOME/.cache/uv}
+check=()
 if [[ -e "$release" || -L "$release" ]]; then
     [[ -d "$release" && ! -L "$release" ]]
     diff -qr --no-dereference -x .venv -x __pycache__ "$stage" "$release"
-    cd "$release/domains/capital"
-    uv sync --locked --no-dev --group research --check
+    check=(--check)
 else
     mv -T "$stage" "$release"
     fresh=1
-    cd "$release/domains/capital"
-    python=$(readlink -e "$capital/.venv/bin/python")
-    uv sync --locked --no-dev --group research --python "$python"
 fi
+cd "$release/domains/capital"
+if (( ! fresh )); then
+    [[ -x .venv/bin/python && -d .venv/observer-pg && ! -L .venv && ! -L .venv/observer-pg ]]
+fi
+export UV_PROJECT_ENVIRONMENT="$PWD/.venv"
+uv sync --cache-dir "$core_cache" --offline --no-python-downloads --locked --no-dev --group research "${check[@]}"
+sdk=$(jq -er '.capabilities.binanceUsdmFutures.interpreter' config/capability_dependencies.json)
+"$sdk" -IB -c '
+import json, sys
+from importlib.metadata import version
+spec = json.load(open("config/capability_dependencies.json"))["capabilities"]["binanceUsdmFutures"]
+if sys.version_info[:2] != (3, 14) or version(spec["package"]) != spec["version"]:
+    sys.exit("USD-M SDK or CPython 3.14 binding mismatch")
+'
+uv pip sync --cache-dir "$sdk_cache" --offline --no-python-downloads --no-config \
+    --require-hashes --only-binary :all: --python "$sdk" --target .venv/observer-pg \
+    scripts/usdm-observer-cp314.lock "${check[@]}"
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -c 'import psycopg, sklearn, pyarrow, ordivon_capital.applications.usdm_session, ordivon_capital.applications.usdm_capture, ordivon_capital.markets.usdm_prints'
 # This path must terminate before any database or provider request.
 status=0
 reply=$(ORDIVON_CAPITAL_USDM_PG_DSN="" UV_OFFLINE=1 bash scripts/run-usdm-account-session --status) || status=$?
 [[ $status == 2 ]]
 jq -e '. == {"phase":"UNCONFIGURED"}' <<< "$reply" >/dev/null
+if [[ ${1-} == --stage ]]; then
+    fresh=0
+    printf 'STAGED %s\n' "$rev"
+    exit 0
+fi
 # Both Paper services also execute through current; their timers may be
 # armed without running. An unrelated release must not advance their code.
 if [[ ! "$prefix/current" -ef "$release" ]]; then

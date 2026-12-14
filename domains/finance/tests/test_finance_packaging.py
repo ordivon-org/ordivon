@@ -240,6 +240,7 @@ if os.environ.get("PAPER_FAIL") == "1":
     [
         "none", "inactive", "probe", "restart", "occupied", "sync", "unhealthy", "replay",
         "active-paper", "armed-opportunities", "state-error", "no-previous",
+        "stage", "stage-no-core", "stage-no-sdk", "stage-damaged",
     ],
 )
 def test_observation_upgrade_preserves_operator_choices(source_tree, tmp_path, fault):
@@ -274,6 +275,8 @@ def test_observation_upgrade_preserves_operator_choices(source_tree, tmp_path, f
         PATH=f"{tools}:/usr/bin:/bin",
         HOME=str(tmp_path),
         TRACE=str(trace),
+        ORDIVON_FINANCE_CORE_CACHE=str(tmp_path / "cp315"),
+        ORDIVON_FINANCE_SDK_CACHE=str(tmp_path / "cp314"),
         FAULT=fault,
         GIT_CONFIG_NOSYSTEM="1",
     )
@@ -283,16 +286,29 @@ def test_observation_upgrade_preserves_operator_choices(source_tree, tmp_path, f
         path.write_text('#!/bin/bash\nset -eu\necho "' + name + ' $*" >> "$TRACE"\n' + body)
         path.chmod(0o755)
 
-    stub("python", 'if [[ "$1" = -m ]]; then echo \'{"initialized":true}\'; fi\n')
+    stub("python", """
+if [[ ${!#} = --status ]]; then
+    [[ $FAULT != probe && $PSYCOPG_IMPL = binary && -z $ORDIVON_CAPITAL_USDM_PG_DSN ]] || exit 42
+    echo '{"phase":"UNCONFIGURED"}'
+    exit 2
+fi
+""")
     stub("uv", """
+[[ $* = *--offline* && $* = *--no-python-downloads* ]] || exit 50
 if [[ $1 = sync ]]; then
-    [[ $FAULT != sync ]] || exit 39
+    [[ $* = *"--cache-dir $ORDIVON_FINANCE_CORE_CACHE"* && $* = *--locked* ]] || exit 51
+    [[ $FAULT != sync && $FAULT != stage-no-core ]] || exit 39
     if [[ $* = *--check* ]]; then exit; fi
     mkdir -p .venv/bin
     ln -sf "$(command -v python)" .venv/bin/python
-elif [[ $1 = run ]]; then
-    [[ $FAULT != probe ]] || exit 42
-    if [[ ${!#} = --status ]]; then echo '{"phase":"UNCONFIGURED"}'; exit 2; fi
+elif [[ $1 = pip && $2 = sync ]]; then
+    [[ $* = *"--cache-dir $ORDIVON_FINANCE_SDK_CACHE"* && $* = *--require-hashes* ]] || exit 52
+    [[ $FAULT != stage-no-sdk ]] || exit 40
+    if [[ $* = *--check* ]]; then exit; fi
+    mkdir -p .venv/observer-pg/{psycopg,psycopg_binary}
+    touch .venv/observer-pg/{psycopg,psycopg_binary}/__init__.py
+else
+    exit 53
 fi
 """)
     stub("systemd-analyze", "exit 0\n")
@@ -335,6 +351,11 @@ case "$1" in
 esac
 """)
     git = ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"]
+    config = Path("domains/finance/config/capability_dependencies.json")
+    (repo / config).write_text(json.dumps({
+        "capabilities": {"binanceUsdmFutures": {"interpreter": str(tools / "python")}}
+    }))
+    subprocess.run([*git, "add", str(config)], env=env, cwd=repo, check=True)
     subprocess.run([*git, "commit", "-qm", "fixture"], env=env, cwd=repo, check=True)
     rev = subprocess.check_output([*git, "rev-parse", "HEAD"], env=env, cwd=repo, text=True).strip()
     candidate = prefix / "releases" / rev
@@ -346,8 +367,10 @@ esac
     script.write_text(script.read_text().replace("/opt/", f"{tmp_path}/opt/").replace(
         "/etc/", f"{tmp_path}/etc/"
     ))
+    stage_only = fault.startswith("stage")
+    command = ["bash", str(script)] + (["--stage"] if stage_only else [])
     result = subprocess.run(
-        ["bash", str(script)], cwd=repo, env=env, text=True, capture_output=True, timeout=30
+        command, cwd=repo, env=env, text=True, capture_output=True, timeout=30
     )
     calls = trace.read_text().splitlines()
     assert not any("LAB_READ" in c or " -m " in c for c in calls), calls
@@ -355,7 +378,31 @@ esac
                not c.startswith(("systemctl show ", "systemctl is-active "))]
     tape = "systemctl try-restart ordivon-capital-tape.service"
     observer = "systemctl try-restart ordivon-capital-usdm-observe.service"
-    if fault in {"none", "inactive", "replay"}:
+    if stage_only:
+        assert not any(c.startswith(("systemctl ", "systemd-analyze ")) for c in calls)
+        assert current.resolve() == old and not list(prefix.glob("new-*"))
+        if fault in {"stage-no-core", "stage-no-sdk"}:
+            assert result.returncode == (39 if fault == "stage-no-core" else 40)
+            assert not candidate.exists()
+            return
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == f"STAGED {rev}"
+        installed = candidate / "domains/capital"
+        pg = installed / ".venv/observer-pg/psycopg_binary/__init__.py"
+        assert pg.is_file()
+        trace.write_text("")
+        if fault == "stage-damaged":
+            pg.unlink()
+            # A damaged occupied release must not fall back to a host cache or be repaired.
+            command = ["bash", str(script)]
+        replay = subprocess.run(command, cwd=repo, env=env, timeout=30)
+        assert (replay.returncode == 0) is (fault == "stage")
+        assert pg.exists() is (fault == "stage")
+        assert current.resolve() == old
+        calls = trace.read_text().splitlines()
+        assert sum(c.startswith("uv ") and " --check" in c for c in calls) == 2
+        assert not any(c.startswith(("systemctl ", "systemd-analyze ", "LAB_READ", "uv run")) for c in calls)
+    elif fault in {"none", "inactive", "replay"}:
         assert result.returncode == 0, result.stderr
         assert current.resolve() == candidate
         assert changes == ([tape] if fault == "inactive" else [tape, observer])
@@ -427,3 +474,12 @@ def test_equity_paper_installer_reads_exact_native_lock(source_tree, tmp_path, m
     assert (result.returncode == 0) is matches, result.stderr
     if not matches:
         assert "differs from the exact source lock" in result.stderr
+
+
+def test_observer_overlay_tracks_locked_pg_versions():
+    core = tomllib.loads((DOMAIN / "uv.lock").read_text())
+    locked = {row["name"]: row["version"] for row in core["package"]}
+    requirements = (DOMAIN / "scripts/usdm-observer-cp314.lock").read_text().splitlines()
+    assert {line.split()[0] for line in requirements if line and not line.startswith("#")} == {
+        f"{name}=={locked[name]}" for name in ("psycopg", "psycopg-binary")
+    }
