@@ -70,12 +70,13 @@ try {
     $errorName = ($_.FullyQualifiedErrorId -split ',')[0]
     if ($errorName -notmatch '^[A-Za-z0-9.]+$') { $errorName = 'ScriptError' }
     [Console]::Error.WriteLine("materializer $($cause.GetType().FullName) HRESULT=$($cause.HResult) line=$line stack=$lines category=$category id=$errorName")
-    if ($lines -eq '80,168') {
-        [Console]::Error.WriteLine("Empty fixture ACL lookup: $($cause.Message -replace '[0-9a-fA-F]{32,}', '[identifier]')")
-    }
     exit $cause.HResult
 }
 """
+        # A pwsh parent can export PowerShell 7 modules through Python to
+        # Windows PowerShell 5.1. Let the requested engine resolve its own
+        # Microsoft.PowerShell.Security module for Get-Acl.
+        env = {k: v for k, v in os.environ.items() if k.casefold() != "psmodulepath"}
         return subprocess.run(
             [
                 "powershell.exe",
@@ -87,7 +88,7 @@ try {
                 runner,
             ],
             env={
-                **os.environ,
+                **env,
                 "FIXTURE_ROOT": str(prefix),
                 "FIXTURE_NAME": self.service,
                 "FIXTURE_SCRIPT": str(SCRIPT),
