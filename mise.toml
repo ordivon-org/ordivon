@@ -6,24 +6,16 @@ shell = "bash -c"
 
 [monorepo]
 config_roots = [
-  "tools/formal",
-  "studies/experimental-episodes/episode-store",
-  "packages/composition",
-  "packages/data",
-  "catalogs/authorities",
-  "services/runtime",
-  "services/host",
-  "services/harness",
-  "extensions/chatgpt-skills-mcp",
-  "platform/security",
-  "platform/workstation",
-  "platform/network",
-  "capabilities/artifact",
-  "capabilities/distribution",
-  "capabilities/media",
-  "domains/game",
-  "domains/finance",
-  "apps/web",
+  "apps/*",
+  "capabilities/*",
+  "catalogs/*",
+  "domains/*",
+  "extensions/*",
+  "packages/*",
+  "platform/*",
+  "services/*",
+  "studies/experimental-episodes/*",
+  "tools/*",
 ]
 lockfile = false
 
