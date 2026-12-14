@@ -1721,6 +1721,18 @@ def require_attested_projection(args: argparse.Namespace, manifest: dict) -> Non
         raise RuntimeError("attested Runtime projection changed")
 
 
+def release_attestation_command(subject: Path, proof: dict[str, str]) -> list[str]:
+    """One release identity for both hosted preparation and independent offline inspection."""
+    return [
+        "/usr/bin/gh", "attestation", "verify", str(subject),
+        "--repo", "ordivon-org/ordivon", "--hostname", "github.com", "--deny-self-hosted-runners",
+        "--predicate-type", "https://slsa.dev/provenance/v1",
+        "--cert-oidc-issuer", "https://token.actions.githubusercontent.com",
+        "--cert-identity", proof["workflow"], "--source-ref", proof["sourceRef"],
+        "--source-digest", proof["repositoryCommit"], "--signer-digest", proof["repositoryCommit"],
+    ]
+
+
 @contextmanager
 def native_preparation_input(args: argparse.Namespace):
     """Only the operator config supplies paths. A hosted manifest stays immutable."""
@@ -1749,21 +1761,14 @@ def native_preparation_input(args: argparse.Namespace):
     raw = args.prepared_manifest.read_bytes()
     if "sha256:" + hashlib.sha256(raw).hexdigest() != args.prepared_manifest_digest:
         raise RuntimeError("attested Runtime manifest digest changed")
-    repo = "ordivon-org/ordivon"
-    workflow, release = proof["workflow"], proof["repositoryCommit"]
     with tempfile.TemporaryDirectory() as tmp:
         snapshot = Path(tmp) / "candidate-manifest.json"
         snapshot.write_bytes(raw)
         for subject in [snapshot, *subjects[1:]]:
             try:
-                verified = subprocess.run([
-                    "/usr/bin/gh", "attestation", "verify", str(subject),
-                    "--repo", repo, "--hostname", "github.com", "--deny-self-hosted-runners",
-                    "--predicate-type", "https://slsa.dev/provenance/v1",
-                    "--cert-oidc-issuer", "https://token.actions.githubusercontent.com",
-                    "--cert-identity", workflow, "--source-ref", ref,
-                    "--source-digest", release, "--signer-digest", release,
-                ], capture_output=True, timeout=120, check=False)
+                verified = subprocess.run(
+                    release_attestation_command(subject, proof), capture_output=True, timeout=120, check=False,
+                )
             except subprocess.TimeoutExpired as error:
                 raise RuntimeError("protected Runtime attestation verifier timed out") from error
             if verified.returncode or identities() != initial:

@@ -39,6 +39,100 @@ def unprivileged():
 
 
 class OperatorBinaryProfileGuards(unittest.TestCase):
+    def test_offline_operator_pins_three_exact_subjects_and_only_independent_material(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = root / "services/runtime"
+            target = op.DEPLOY["pg_release_candidate_path"](source, "1"*40)
+            target.mkdir(parents=True)
+            names = sorted(op._REQUIRED_NATIVE_RELEASE_BINARIES)
+            subjects = ["candidate-manifest.json", *names]
+            raw = {name: name.encode() for name in subjects}
+            for name, data in raw.items():
+                (target / name).write_bytes(data)
+            ref = "refs/tags/runtime-v0.3.6"
+            proof = {"manifestDigest": op.digest(raw[subjects[0]]), "sourceRef": ref,
+                     "workflow": "https://github.com/ordivon-org/ordivon/.github/workflows/runtime-release.yml@" + ref,
+                     "repositoryCommit": "2"*40}
+            manifest = target / "ordivon-deployment-manifest.json"
+            manifest.write_text(json.dumps({
+                "releaseProvenance": proof,
+                "artifacts": [{"name": n, "digest": op.digest(raw[n]), "mode": 0o755,
+                               "bytes": len(raw[n]), "kind": "binary"} for n in names],
+            }))
+            args = Namespace(source_repo=source, commit="1"*40, binaries=names,
+                             candidate_dir=target, candidate_manifest=manifest)
+            commitment = op.digest(manifest.read_bytes())
+            commands = []
+
+            def run(argv, **kwargs):
+                commands.append(argv)
+                self.assertEqual(argv[:3], ["/usr/bin/gh", "attestation", "verify"])
+                subject = Path(argv[3])
+                self.assertEqual(subject.read_bytes(), raw[subject.name])
+                self.assertFalse(subject.is_relative_to(target))
+                options = {o: argv[argv.index(o)+1] for o in (
+                    "--custom-trusted-root", "--bundle", "--source-ref", "--source-digest",
+                    "--signer-digest", "--cert-identity", "--cert-oidc-issuer", "--repo",
+                )}
+                self.assertEqual(options["--cert-identity"], proof["workflow"])
+                self.assertEqual(options["--cert-oidc-issuer"], "https://token.actions.githubusercontent.com")
+                self.assertEqual(options["--repo"], "ordivon-org/ordivon")
+                self.assertIn("--deny-self-hosted-runners", argv)
+                self.assertEqual(options["--source-ref"], ref)
+                for key in ("--source-digest", "--signer-digest"):
+                    self.assertEqual(options[key], proof["repositoryCommit"])
+                self.assertEqual(Path(options["--custom-trusted-root"]).read_bytes(), b"operator root")
+                self.assertEqual(Path(options["--bundle"]).read_text(), op.digest(raw[subject.name]) + ".jsonl")
+                self.assertEqual(set(kwargs["env"]), {"PATH", "HOME", "GH_CONFIG_DIR", "GH_NO_UPDATE_NOTIFIER"})
+                if mutate and subject.name == subjects[-1]:
+                    mutate.write_bytes(b"changed during final verification")
+                return subprocess.CompletedProcess(argv, int(subject.name == reject))
+
+            def material(path):
+                if path == op.RUNTIME_TRUSTED_ROOT:
+                    return b"operator root"
+                self.assertEqual(path.parent, op.RUNTIME_PROVENANCE)
+                return path.name.encode()
+
+            with patch.dict(op.DEPLOY, {"require_attested_projection": lambda *_: None}), (
+                patch.object(op, "read_operator_material", side_effect=material)
+            ), (
+                patch.object(op.subprocess, "run", side_effect=run)
+            ):
+                mutate = reject = None
+                op.verify_package_attestations(args, commitment)
+                self.assertEqual([Path(c[3]).name for c in commands], subjects)
+                self.assertTrue(all(not Path(c[3]).exists() for c in commands))
+                for reject in subjects:
+                    with self.assertRaises(op.PreDispatchNoPhysicalEffect):
+                        op.verify_package_attestations(args, commitment)
+                reject = None
+                for name in subjects:
+                    (target / name).write_bytes(b"changed")
+                    with self.assertRaises(op.PreDispatchNoPhysicalEffect):
+                        op.verify_package_attestations(args, commitment)
+                    (target / name).write_bytes(raw[name])
+                for mutate in [*(target / name for name in subjects), manifest]:
+                    original = mutate.read_bytes()
+                    with self.assertRaises(op.PreDispatchNoPhysicalEffect):
+                        op.verify_package_attestations(args, commitment)
+                    mutate.write_bytes(original)
+                manifest.write_bytes(manifest.read_bytes() + b" ")
+                with self.assertRaises(op.PreDispatchNoPhysicalEffect):
+                    op.verify_package_attestations(args, commitment)
+
+    def test_local_alias_and_writable_material_are_never_operator_trust(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "operator.jsonl"
+            path.write_bytes(b"caller material")
+            path.chmod(0o666)
+            link = path.with_suffix(".link")
+            link.symlink_to(path)
+            for item in (path, link):
+                with self.assertRaises(RuntimeError):
+                    op.read_operator_material(item)
+
     def test_owned_package_rechecks_each_installed_preimage_before_cutover(self) -> None:
         # Substitute ALPM/archives, not the plan or the second check at dispatch.
         package = op.NATIVE_PAYLOAD
@@ -1180,6 +1274,21 @@ class NativePgReleaseOperator(unittest.TestCase):
             op.DEPLOY["bind_native_package_manifest"](args)
         self.assertEqual(output.read_bytes(), output_bytes)
 
+    def test_package_commitment_without_provenance_never_dispatches(self) -> None:
+        plan = [{"name": op.NATIVE_PAYLOAD, "previous": {}, "candidate": {},
+                 "oldVersion": "1", "newVersion": "2"}]
+        with patch.object(op, "native_package_plan", return_value=plan), (
+            patch.object(op, "dispatch_claim", side_effect=AssertionError("unverified dispatch"))
+        ), patch.object(op, "verified_release_consumer"):
+            result = op.apply_release(self.args)
+        self.assertEqual(result["status"], "not_committed")
+        self.assertTrue(result["preDispatchNoPhysicalEffect"])
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) AS n FROM job_events WHERE job_id=%s AND event_type=%s",
+            (self.job_id, op.DISPATCH_EVENT),
+        ).fetchone()["n"], 0)
+        self.assertEqual((self.install / "ordivon-runtime-pg").read_bytes(), b"old-pg-runtime")
+
     def test_package_authority_routes_existing_effect_and_replay(self) -> None:
         names = ("ordivon-runtime-pg", "ordivon-runtime-runner")
         plan = [{"name": op.NATIVE_PAYLOAD, "previous": {}, "candidate": {},
@@ -1193,6 +1302,7 @@ class NativePgReleaseOperator(unittest.TestCase):
                 (self.install / name).write_bytes((self.candidate / name).read_bytes())
         calls = []
         with patch.object(op, "native_package_plan", return_value=plan), \
+             patch.object(op, "verify_package_attestations") as verified, \
              patch.object(op, "apply_native_packages", side_effect=native_backend), \
              patch.object(op, "pg_mcp_readiness", return_value={
                  "toolCount": 20, "toolCatalogDigest": "sha256:" + "f"*64,
@@ -1205,6 +1315,7 @@ class NativePgReleaseOperator(unittest.TestCase):
             self.assertEqual(result["pgTerminal"], "succeeded")
             self.assertEqual(result["nativePackages"], plan)
             self.assertTrue(op.apply_release(self.args)["replayed"])
+        verified.assert_called_once_with(self.args, self.args.candidate_manifest_digest)
         self.assertEqual(transactions, [False])
         self.assertEqual(len(calls), 2)
 
@@ -1226,6 +1337,7 @@ class NativePgReleaseOperator(unittest.TestCase):
                 raise RuntimeError("new native package failed readiness")
             return {"toolCount": 20, "toolCatalogDigest": "sha256:" + "f"*64}
         with patch.object(op, "native_package_plan", return_value=plan), \
+             patch.object(op, "verify_package_attestations") as verified, \
              patch.object(op, "apply_native_packages", side_effect=native_backend), \
              patch.object(op, "pg_mcp_readiness", side_effect=readiness), \
              patch.dict(op.DEPLOY, {
@@ -1234,6 +1346,7 @@ class NativePgReleaseOperator(unittest.TestCase):
              }), patch.object(op, "verified_release_consumer"):
             with self.assertRaisesRegex(RuntimeError, "rolled_back"):
                 op.apply_release(self.args)
+        verified.assert_called_once_with(self.args, self.args.candidate_manifest_digest)
         self.assertEqual(transactions, [False, True])
         self.assertEqual({n: (self.install / n).read_bytes() for n in names}, old)
         result = json.loads((self.args.receipt_root / f"effect-{self.args.effect_id}" /
