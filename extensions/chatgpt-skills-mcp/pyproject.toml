@@ -20,7 +20,7 @@ dependencies = [
 [dependency-groups]
 dev = ["ruff==0.17.7"]
 test = [
-  "httpx==0.29.0",
+  "httpx2==2.18.1",
   "jsonschema>=4.26,<5",
   "pytest==9.2.0",
 ]

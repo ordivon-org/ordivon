@@ -13,7 +13,7 @@ for candidate in (ROOT / "src", ROOT / "scripts"):
         sys.path.insert(0, str(candidate))
 
 try:
-    import httpx
+    import httpx2
     from mcp.server import MCPServer  # noqa: F401
 except ImportError as exc:  # pragma: no cover - deployment environment gate
     raise unittest.SkipTest(f"Skills MCP runtime dependencies unavailable: {exc}")
@@ -471,8 +471,8 @@ class SkillsMcpSurfaceTests(unittest.TestCase):
 
         async def exercise():
             async with app.app.router.lifespan_context(app.app):
-                transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8895") as client:
+                transport = httpx2.ASGITransport(app=app)
+                async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1:8895") as client:
                     unauth = await client.post(
                         "/mcp",
                         headers={
@@ -522,8 +522,8 @@ class SkillsMcpSurfaceTests(unittest.TestCase):
 
         async def exercise():
             async with app.app.router.lifespan_context(app.app):
-                transport = httpx.ASGITransport(app=app)
-                async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8895") as client:
+                transport = httpx2.ASGITransport(app=app)
+                async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1:8895") as client:
                     return await client.post(
                         "/mcp",
                         headers={
