@@ -55,6 +55,11 @@ fi
 
 # The shared release may be referenced by frozen research jobs. Never sync into
 # an occupied generation or publish over a conflicting source/Task identity.
+# Materializing a dangling current target is itself a cutover.
+if [[ -L "$prefix/current" && ! -d "$prefix/current/domains/capital" ]]; then
+    echo "Broken current generation; restore the previous binding first" >&2
+    exit 1
+fi
 previous=$(readlink "$prefix/current" || test ! -e "$prefix/current")
 active=()
 attempted=()
@@ -114,11 +119,16 @@ trap cleanup EXIT
 # offline wheel stores. An occupied release is checked, never synchronized.
 core_cache=${ORDIVON_FINANCE_CORE_CACHE:-${UV_CACHE_DIR:-$HOME/.cache/uv}}
 sdk_cache=${ORDIVON_FINANCE_SDK_CACHE:-$HOME/.cache/uv}
-check=()
+# Staging and replay never use the network. Fresh normal installation
+# preserves uv's configured index/offline policy for locked wheels.
+mode=(--no-python-downloads)
+if [[ ${1-} == --stage || -e "$release" ]]; then
+    mode+=(--offline)
+fi
 if [[ -e "$release" || -L "$release" ]]; then
     [[ -d "$release" && ! -L "$release" ]]
     diff -qr --no-dereference -x .venv -x __pycache__ "$stage" "$release"
-    check=(--check)
+    mode+=(--check)
 else
     mv -T "$stage" "$release"
     fresh=1
@@ -128,18 +138,20 @@ if (( ! fresh )); then
     [[ -x .venv/bin/python && -d .venv/observer-pg && ! -L .venv && ! -L .venv/observer-pg ]]
 fi
 export UV_PROJECT_ENVIRONMENT="$PWD/.venv"
-uv sync --cache-dir "$core_cache" --offline --no-python-downloads --locked --no-dev --group research "${check[@]}"
+uv sync --cache-dir "$core_cache" --locked --no-dev --group research "${mode[@]}"
 sdk=$(jq -er '.capabilities.binanceUsdmFutures.interpreter' config/capability_dependencies.json)
 "$sdk" -IB -c '
 import json, sys
 from importlib.metadata import version
+from binance_common.configuration import ConfigurationRestAPI
+from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import DerivativesTradingUsdsFutures
 spec = json.load(open("config/capability_dependencies.json"))["capabilities"]["binanceUsdmFutures"]
 if sys.version_info[:2] != (3, 14) or version(spec["package"]) != spec["version"]:
     sys.exit("USD-M SDK or CPython 3.14 binding mismatch")
 '
-uv pip sync --cache-dir "$sdk_cache" --offline --no-python-downloads --no-config \
+uv pip sync --cache-dir "$sdk_cache" --no-config \
     --require-hashes --only-binary :all: --python "$sdk" --target .venv/observer-pg \
-    scripts/usdm-observer-cp314.lock "${check[@]}"
+    scripts/usdm-observer-cp314.lock "${mode[@]}"
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -c 'import psycopg, sklearn, pyarrow, ordivon_capital.applications.usdm_session, ordivon_capital.applications.usdm_capture, ordivon_capital.markets.usdm_prints'
 # This path must terminate before any database or provider request.
 status=0

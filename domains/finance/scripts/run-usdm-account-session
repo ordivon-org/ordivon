@@ -3,7 +3,7 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 sdk=$(jq -er '.capabilities.binanceUsdmFutures.interpreter' "$repo/config/capability_dependencies.json")
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repo/src"
-if [[ -f "$repo/REVISION" ]]; then
+if [[ -f "$repo/REVISION" || $repo == */domains/capital ]]; then
     # An installed observer never resolves packages or falls back to the host cache.
     pg="$repo/.venv/observer-pg"
     [[ -f "$pg/psycopg/__init__.py" && -f "$pg/psycopg_binary/__init__.py" ]] ||

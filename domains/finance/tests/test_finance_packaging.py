@@ -240,7 +240,7 @@ if os.environ.get("PAPER_FAIL") == "1":
     [
         "none", "inactive", "probe", "restart", "occupied", "sync", "unhealthy", "replay",
         "active-paper", "armed-opportunities", "state-error", "no-previous",
-        "stage", "stage-no-core", "stage-no-sdk", "stage-damaged",
+        "stage", "stage-no-core", "stage-no-sdk", "stage-damaged", "stage-dangling",
     ],
 )
 def test_observation_upgrade_preserves_operator_choices(source_tree, tmp_path, fault):
@@ -294,7 +294,12 @@ if [[ ${!#} = --status ]]; then
 fi
 """)
     stub("uv", """
-[[ $* = *--offline* && $* = *--no-python-downloads* ]] || exit 50
+[[ $* = *--no-python-downloads* ]] || exit 50
+if [[ $FAULT = stage* || $* = *--check* ]]; then
+    [[ $* = *--offline* ]] || exit 54
+else
+    [[ $* != *--offline* ]] || exit 55
+fi
 if [[ $1 = sync ]]; then
     [[ $* = *"--cache-dir $ORDIVON_FINANCE_CORE_CACHE"* && $* = *--locked* ]] || exit 51
     [[ $FAULT != sync && $FAULT != stage-no-core ]] || exit 39
@@ -359,6 +364,11 @@ esac
     subprocess.run([*git, "commit", "-qm", "fixture"], env=env, cwd=repo, check=True)
     rev = subprocess.check_output([*git, "rev-parse", "HEAD"], env=env, cwd=repo, text=True).strip()
     candidate = prefix / "releases" / rev
+    if fault == "stage-dangling":
+        current.unlink()
+        current.symlink_to(candidate.relative_to(prefix))
+    if current.is_symlink():
+        pointer = (current.lstat().st_ino, current.readlink())
     if fault == "occupied":
         (candidate / "domains/capital").mkdir(parents=True)
         (candidate / "domains/capital/REVISION").write_text("other\n")
@@ -380,6 +390,11 @@ esac
     observer = "systemctl try-restart ordivon-capital-usdm-observe.service"
     if stage_only:
         assert not any(c.startswith(("systemctl ", "systemd-analyze ")) for c in calls)
+        assert (current.lstat().st_ino, current.readlink()) == pointer
+        if fault == "stage-dangling":
+            assert result.returncode != 0 and "current" in result.stderr
+            assert not candidate.exists() and not current.exists() and not calls
+            return
         assert current.resolve() == old and not list(prefix.glob("new-*"))
         if fault in {"stage-no-core", "stage-no-sdk"}:
             assert result.returncode == (39 if fault == "stage-no-core" else 40)
@@ -398,7 +413,7 @@ esac
         replay = subprocess.run(command, cwd=repo, env=env, timeout=30)
         assert (replay.returncode == 0) is (fault == "stage")
         assert pg.exists() is (fault == "stage")
-        assert current.resolve() == old
+        assert (current.lstat().st_ino, current.readlink()) == pointer
         calls = trace.read_text().splitlines()
         assert sum(c.startswith("uv ") and " --check" in c for c in calls) == 2
         assert not any(c.startswith(("systemctl ", "systemd-analyze ", "LAB_READ", "uv run")) for c in calls)
