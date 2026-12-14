@@ -227,6 +227,9 @@ class AffectedOwnersTests(unittest.TestCase):
                 with self.subTest(wrong=wrong):
                     cut = commit(task.replace('"services/one"', json.dumps(wrong)))
                     self.assertEqual(MODULE.verification_projects(repo, cut, owners=()), ())
+            reserved = commit(task.replace("one:verify", "formal:verify"))
+            with self.assertRaisesRegex(ValueError, "reserved.*formal:verify"):
+                MODULE.verification_projects(repo, reserved)
             duplicate = commit(task + task.replace("one:verify", "other:verify"))
             with self.assertRaisesRegex(ValueError, "duplicate root"):
                 MODULE.verification_projects(repo, duplicate, owners=())

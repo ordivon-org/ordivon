@@ -297,6 +297,9 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
                 label, _, role = task.rpartition(":")
                 if role != "verify" or not re.fullmatch(r"[a-zA-Z0-9_.-]+", label):
                     continue
+                # The preflight job consumes this task outside project shards.
+                if task == "formal:verify":
+                    raise ValueError("reserved repository task: formal:verify")
                 root = directory + "/"
                 if root in projects:
                     raise ValueError("conflicting project and explicit root verify task")

@@ -63,6 +63,7 @@ class ShardQueueTests(unittest.TestCase):
 
         for names in (
             ["//packages/probe:verify", "//services/probe:verify"],
+            ["root.app:verify", "//services/peer.v2:verify"],
             ["//studies/experimental-episodes/episode-store:verify", "//catalogs/authorities:verify"],
             ["//services/harness:queue", "//platform/network:ci"],
         ):
