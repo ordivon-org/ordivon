@@ -473,32 +473,60 @@ def _validate_task_bindings(
     return recheck
 
 
+def _finance_z3_changed(repo: Path, paths: tuple[str, ...], base: str | None, head: str | None) -> bool:
+    manifest = "tools/formal/mise.toml"
+    if manifest not in paths:
+        return False
+    # A path-only query cannot rule out an edit to the shared solver.
+    if not base or not head:
+        return True
+
+    def pin(revision: str):
+        if not _git("-C", str(repo), "ls-tree", revision, "--", manifest):
+            return None
+        config = tomllib.loads(_git("-C", str(repo), "show", f"{revision}:{manifest}"))
+        return config.get("tools", {}).get("pypi:z3-solver")
+
+    return pin(base) != pin(head)
+
+
 def validate_queue_task_selection(
     selected_owners: list[str],
     requested_tasks: list[str],
     changed_paths: list[str] | tuple[str, ...] = (),
+    *,
+    base: str | None = None,
+    head: str | None = None,
 ) -> None:
     """Fail closed on the *real* queue consumer's owner and source-task contract.
 
     The only source-only verification task is the existing formal:verify. It
     is never a fake Owner or a substitute for another Owner's queue gate.
     """
+    # Queue admission consumes the entire event interval. A partial temporal
+    # projection is useful for explanation but never for dropping queue tasks.
     repo = ROOT_TASKS_PATH.parent
     projects = affected_owners.verification_projects(repo)
-    canonical = {owner.name: owner.queue_task for owner in projects}
-    # The queue consumes the already projected source impact, not merely the
-    # producer's asserted Owner list. Otherwise a consistently empty/partial
-    # (verificationOwners, queueVerifyTasks) pair would pass and silently
-    # skip a real Runtime consumer or a cross-cutting Owner verification.
-    #
-    # This compares the caller's changedPaths to the existing native
-    # dependency/consumer closure. It DOES NOT prove changedPaths matches Git
-    # bytes, installed effects, complete dynamic consumers or formal proof.
-    if changed_paths:
+    impact = None
+    if base or head:
+        impact = build_plan(base=base, head=head)
+        if sorted(changed_paths) != sorted(impact["changedPaths"]):
+            raise ValueError("queue paths do not match exact Git changes")
+    elif changed_paths:
         impact = build_plan(
             changed_files=changed_paths, owners=projects,
             source=(repo, "HEAD") if (repo / ".git").exists() else None,
         )
+    _validate_queue_impact(selected_owners, requested_tasks, projects, impact)
+
+
+def _validate_queue_impact(
+    selected_owners: list[str], requested_tasks: list[str],
+    projects: tuple[affected_owners.Owner, ...], impact: dict | None,
+) -> None:
+    canonical = {owner.name: owner.queue_task for owner in projects}
+    changed_paths = impact["changedPaths"] if impact is not None else ()
+    if impact is not None:
         if selected_owners != impact["verificationOwners"]:
             raise ValueError(
                 "queue source impact must include the exact canonical "
@@ -574,7 +602,7 @@ def build_plan(
     source: tuple[Path, str] | None = None,
 ) -> dict[str, object]:
     explicit_paths = tuple(path for path in changed_files if path)
-    if explicit_paths:
+    if explicit_paths and not base and not head:
         paths = explicit_paths
         base_revision = None
         head_revision = None
@@ -583,20 +611,28 @@ def build_plan(
         # It is still not a complete base/head Git range.
         repo, revision = source or (affected_owners.SOURCE_REPO_ROOT, None)
     else:
-        if source is not None:
-            raise ValueError("source is only valid with explicit changed files")
         if not base or not head:
-            raise ValueError("base and head are required when changed_files is empty")
-        base_revision = _git("rev-parse", f"{base}^{{commit}}")
-        head_revision = _git("rev-parse", f"{head}^{{commit}}")
+            raise ValueError("base and head are required for a Git interval")
+        # A read-only explanation may run outside the qualified repository.
+        # Use the requested object namespace for both refs and every pin read.
+        repo = source[0] if source else Path(_git("rev-parse", "--show-toplevel"))
+
+        def resolve(spec: str) -> str:
+            return _git("-C", str(repo), "rev-parse", "--verify", "--end-of-options", spec)
+
+        base_revision = resolve(f"{base}^{{commit}}")
+        head_revision = resolve(f"{head}^{{commit}}")
+        if source and head_revision != source[1]:
+            raise ValueError("source cut differs from the Git interval head")
         revision = head_revision
-        head_tree = _git("rev-parse", f"{head_revision}^{{tree}}")
-        # Bind this consumer's actual Git-selected repository to the same
-        # immutable object namespace as its own _git SourceCut reads.
-        repo = Path(_git("rev-parse", "--show-toplevel"))
+        head_tree = resolve(f"{head_revision}^{{tree}}")
         paths = affected_owners.changed_paths(
             base_revision, head_revision, source_repo_root=repo
         )
+        if explicit_paths:
+            if not set(explicit_paths).issubset(paths):
+                raise ValueError("scoped paths contradict exact Git changes")
+            paths = explicit_paths
     owners, direct = affected_owners.select_changes(
         paths, repo=repo, revision=revision, owners=owners,
     )
@@ -665,6 +701,14 @@ def build_plan(
         # A change to the shared TLC runner/pin selects its real Gateway consumer,
         # not a new business dependency between the entire Runtime and Gateway.
         verification_names = tuple(sorted((*verification_names, gateway.name)))
+
+    # A solver pin changes one test dependency, not the Finance product.
+    # Project identities come from the subject Git tree, never a runner alias.
+    if _finance_z3_changed(repo, normalized_paths, base_revision, head_revision):
+        finance = next((owner for owner in owners if owner.root == "domains/finance/"), None)
+        if finance is not None and finance.name not in verification_names:
+            verification_names = tuple(sorted((*verification_names, finance.name)))
+            supplemental = tuple(sorted((*supplemental, finance.name)))
 
     # Formal proofs live in the existing repository Tool source region, not an
     # invented domain Owner. A changed proof/checker source must still route to
@@ -810,17 +854,25 @@ def explain_source_impacts(
     paths = [affected_owners._normalize(path) for path in changed]
     if len(paths) != len(set(paths)):
         raise ValueError("duplicate changed source path")
-    validate_queue_task_selection(verify_owners, queue_tasks, paths)
     # Queue allowlisting alone proves each *provided* task is legitimate,
     # not that every affected consumer was selected. Recompute the complete
     # existing native impact plan rather than trusting a caller's subset.
     # The empty set is an actual SourceCut change frontier, not an excuse
     # to omit producer/policy readset qualification. Reuse the same canonical
     # plan at the identical immutable cut instead of rejecting empty input.
-    canonical = (
-        build_plan(changed_files=paths, owners=projects, source=(repo, cut)) if paths
-        else build_plan(base=source_cut, head=source_cut, owners=projects)
-    )
+    if plan.get("baseRevision") or declared_head:
+        canonical = build_plan(
+            base=plan.get("baseRevision"), head=declared_head, changed_files=paths,
+            owners=projects, source=(repo, cut),
+        )
+        if not paths and canonical["changedPaths"]:
+            raise ValueError("empty projection contradicts Git changes")
+    else:
+        canonical = (
+            build_plan(changed_files=paths, owners=projects, source=(repo, cut)) if paths
+            else build_plan(base=source_cut, head=source_cut, owners=projects, source=(repo, cut))
+        )
+    _validate_queue_impact(verify_owners, queue_tasks, projects, canonical)
     for name in (
         "queueClass", "directOwners", "verificationOwners", "verifyTasks",
         "queueVerifyTasks", "scopeIds", "crossCutting",
@@ -940,7 +992,7 @@ def build_qualified_temporal_impact(
     if not prefixes or len(prefixes) > 8 or len(set(prefixes)) != len(prefixes):
         raise ValueError("temporal impact requires 1..8 distinct scoped Git prefixes")
     repo = Path(__file__).resolve().parents[2]
-    current = source.exact_commit(repo, _git("rev-parse", "HEAD"))
+    current = source.exact_commit(repo, _git("-C", str(repo), "rev-parse", "HEAD"))
     if head != current:
         raise ValueError("temporal impact requires exact current HEAD SourceCut")
     from selector_source_contract import qualify_selector_source
@@ -966,11 +1018,8 @@ def build_qualified_temporal_impact(
         raise ValueError("scoped source delta contradicts canonical exact Git changed paths")
     unseen_paths = sorted(full_cut_paths - changed)
     paths = sorted(changed)
-    plan = build_plan(changed_files=paths) if paths else None
+    plan = build_plan(changed_files=paths, base=base, head=head, source=(repo, head)) if paths else None
     if plan is not None:
-        validate_queue_task_selection(
-            plan["verificationOwners"], plan["queueVerifyTasks"], paths
-        )
         # Important: the trusted canonical producer itself verifies that all
         # executable analysis and policy readsets match this exact source cut.
         explained = explain_source_impacts(plan, source_cut=head, repo=repo)
@@ -980,7 +1029,7 @@ def build_qualified_temporal_impact(
         # producer could emit a falsely empty complete queue while declaring
         # itself equivalent to the immutable Git SourceCut.
         explained = explain_source_impacts(
-            build_plan(base=head, head=head), source_cut=head, repo=repo
+            build_plan(base=head, head=head, source=(repo, head)), source_cut=head, repo=repo
         )
     return {
         "kind": "ordivon.phase2.temporal-source-verified-consumer-selection",
