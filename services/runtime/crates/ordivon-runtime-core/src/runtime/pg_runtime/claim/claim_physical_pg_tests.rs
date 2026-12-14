@@ -114,6 +114,14 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
             thread::park();
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Ok(expected) = std::env::var("ORDIVON_TEST_PRIVATE_PID_UID") {
+        use std::os::unix::fs::MetadataExt;
+        let uid: u32 = expected.parse().unwrap();
+        assert_ne!(uid, 0);
+        assert_eq!(std::process::id(), 1, "missing private PID namespace");
+        assert_eq!(fs::metadata("/proc/self").unwrap().uid(), uid);
+    }
     let dsn = std::env::var("ORDIVON_PG_TEST_DSN")
         .expect("test-only PostgreSQL DSN is explicitly required");
     let id = Uuid::now_v7().simple().to_string();

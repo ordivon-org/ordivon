@@ -192,7 +192,41 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
             )
             self.assertEqual(env["RUST_TEST_NOCAPTURE"], "1")
 
-    def test_independent_hosted_lanes_preserve_both_native_outcomes(self):
+    def test_cache_systemd_witness_has_private_pids_and_no_root_identity(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, "path", [str(ROOT), *sys.path]):
+            from scripts import pg_disposable_physical as driver
+
+        with (
+            tempfile.TemporaryDirectory() as raw,
+            patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}),
+            patch.object(driver.shutil, "which", side_effect=lambda name: "/usr/bin/" + name),
+            patch.object(driver.os, "geteuid", return_value=1001),
+            patch.object(driver.os, "getegid", return_value=1002),
+            patch.object(driver.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as invoke,
+        ):
+            artifact = Path(raw) / "test"
+            artifact.write_bytes(b"Cargo test fixture")
+            dsn = "dbname=postgres user=postgres host=/var/tmp/ordivon-runtime-ci-pg port=5432 connect_timeout=10"
+            for value in ("", "dbname=other", dsn + " password=invalid"):
+                with self.assertRaises(ValueError):
+                    driver.run_systemd_witness(artifact, driver.CACHE_CASE, {"ORDIVON_PG_TEST_DSN": value})
+            with patch.object(driver.os, "geteuid", return_value=0), self.assertRaises(ValueError):
+                driver.run_systemd_witness(artifact, driver.CACHE_CASE, {"ORDIVON_PG_TEST_DSN": dsn})
+            invoke.assert_not_called()
+            driver.run_systemd_witness(artifact, driver.CACHE_CASE, {"ORDIVON_PG_TEST_DSN": dsn})
+            argv = invoke.call_args.args[0]
+            self.assertTrue({"--property=User=1001", "--property=Group=1002", "--property=PrivatePIDs=yes",
+                             "--property=NoNewPrivileges=yes", "--property=CapabilityBoundingSet=",
+                             "--property=PrivateNetwork=yes", "--property=ProtectSystem=strict",
+                             "--setenv=ORDIVON_TEST_PRIVATE_PID_UID=1001", "--setenv=ORDIVON_PG_TEST_DSN=" + dsn}
+                            <= set(argv))
+            self.assertEqual(argv[-4:], [driver.CACHE_CASE, "--exact", "--ignored", "--test-threads=1"])
+
+    def test_independent_hosted_lanes_preserve_all_native_outcomes(self):
+        from itertools import product
         import hashlib
         import io
         import sys
@@ -210,7 +244,10 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
                 'assert!(std::env::var("ORDIVON_TEST_ORDINARY").unwrap() == "pass");}'
                 '#[test] #[ignore] fn '
                 + driver.ROOT_RUNNER_CASE
-                + '() {assert!(std::env::var("ORDIVON_TEST_ROOT").unwrap() == "pass");}',
+                + '() {assert!(std::env::var("ORDIVON_TEST_ROOT").unwrap() == "pass");}'
+                '#[test] #[ignore] fn '
+                + driver.CACHE_CASE
+                + '() {assert!(std::env::var("ORDIVON_TEST_CACHE").unwrap() == "pass");}',
                 encoding="utf-8",
             )
             subprocess.run(
@@ -218,47 +255,48 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
                 check=True, capture_output=True, text=True, timeout=45,
             )
             artifact = (binary, hashlib.sha256(binary.read_bytes()).hexdigest())
-            for ordinary, root in (("pass", "pass"), ("fail", "pass"),
-                                   ("pass", "fail"), ("fail", "fail")):
-                with self.subTest(ordinary=ordinary, root=root):
+            for ordinary, root, cache in product(("pass", "fail"), repeat=3):
+                with self.subTest(ordinary=ordinary, root=root, cache=cache):
                     env = {**os.environ, "ORDIVON_TEST_ORDINARY": ordinary,
-                           "ORDIVON_TEST_ROOT": root}
+                           "ORDIVON_TEST_ROOT": root, "ORDIVON_TEST_CACHE": cache}
 
-                    def fixture_root(executable, case):
+                    def fixture_witness(executable, case, env):
                         return subprocess.run(
                             [str(executable), case, "--exact", "--ignored", "--test-threads=1"],
                             env=env, capture_output=True, text=True, timeout=15,
                         )
 
-                    # This is real libtest output from both independent cases,
+                    # This is real libtest output from all three independent cases,
                     # not a claim to have used the production system manager.
                     with (
                         patch.object(driver, "required_pg_physical_witnesses", return_value=frozenset()),
-                        patch.object(driver, "run_root_runner_systemd", side_effect=fixture_root) as carrier,
+                        patch.object(driver, "run_systemd_witness", side_effect=fixture_witness) as carrier,
                     ):
                         output = io.StringIO()
                         with redirect_stdout(output):
-                            if ordinary == root == "pass":
+                            if ordinary == root == cache == "pass":
                                 self.assertEqual(driver.verify_native_selection(
-                                    artifact, env, systemd_root=True), 2)
+                                    artifact, env, systemd_root=True), 3)
                             else:
                                 with self.assertRaises(RuntimeError) as failed:
                                     driver.verify_native_selection(artifact, env, systemd_root=True)
                                 self.assertEqual("ordinary:" in str(failed.exception), ordinary == "fail")
                                 self.assertEqual("root:" in str(failed.exception), root == "fail")
+                                self.assertEqual("cache:" in str(failed.exception), cache == "fail")
                         self.assertEqual("PG_LIBTEST_ARTIFACT_SHA256=" in output.getvalue(),
-                                         ordinary == root == "pass")
-                        carrier.assert_called_once_with(binary, driver.ROOT_RUNNER_CASE)
+                                         ordinary == root == cache == "pass")
+                        self.assertEqual([call.args[1] for call in carrier.call_args_list],
+                                         [driver.ROOT_RUNNER_CASE, driver.CACHE_CASE])
 
-            def drift_after_root(executable, case):
-                result = fixture_root(executable, case)
+            def drift_after_root(executable, case, env):
+                result = fixture_witness(executable, case, env)
                 with executable.open("ab") as stream:
                     stream.write(b"drift")
                 return result
 
             with (
                 patch.object(driver, "required_pg_physical_witnesses", return_value=frozenset()),
-                patch.object(driver, "run_root_runner_systemd", side_effect=drift_after_root),
+                patch.object(driver, "run_systemd_witness", side_effect=drift_after_root),
                 self.assertRaisesRegex(ValueError, "artifact changed"),
             ):
                 driver.verify_native_selection(artifact, env, systemd_root=True)

@@ -47,6 +47,7 @@ QUINT_CASE = "pg18_quint_connect_native_refinement"
 # disposable PG portfolio, even when its module or business name changes.
 SYSTEMD_ONLY_CASE = "native_systemctl_missing_unit_is_explicit_negative_evidence"
 ROOT_RUNNER_CASE = "pg_native_runner_cancel_wins_after_step_preparation_before_spawn"
+CACHE_CASE = "runtime_owned_pin_prevents_close_and_rejects_postclose_birth"
 SEPARATE_LANES = frozenset({STAGE_CASE, WINDOWS_PG_WITNESS_CASE, SYSTEMD_ONLY_CASE})
 
 
@@ -156,10 +157,22 @@ def compile_pg_test_binary(cargo: str, env: dict[str, str], *, quint: bool = Fal
     return binary, native.sha256(binary)
 
 
-def run_root_runner_systemd(binary: Path, case: str) -> subprocess.CompletedProcess[str]:
-    """Use the existing authorized native system manager; never synthesize invocation identity."""
-    if case.rsplit("::", 1)[-1] != ROOT_RUNNER_CASE:
-        raise ValueError("native systemd witness must be the exact existing Runner case")
+def run_systemd_witness(binary: Path, case: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Keep the privileged Runner and the unprivileged private PID fixture distinct."""
+    witness = case.rsplit("::", 1)[-1]
+    properties = []
+    if witness == CACHE_CASE:
+        # The fixture creates all consumers inside this PID namespace. A
+        # complete negative must not depend on reading other hosted services.
+        uid, gid = os.geteuid(), os.getegid()
+        dsn = env.get("ORDIVON_PG_TEST_DSN")
+        if (not uid or not gid or dsn !=
+                "dbname=postgres user=postgres host=/var/tmp/ordivon-runtime-ci-pg port=5432 connect_timeout=10"):
+            raise ValueError("cache fixture requires ordinary hosted identity and disposable PG socket")
+        properties = [f"--property=User={uid}", f"--property=Group={gid}", "--property=PrivatePIDs=yes",
+                      f"--setenv=ORDIVON_TEST_PRIVATE_PID_UID={uid}", f"--setenv=ORDIVON_PG_TEST_DSN={dsn}"]
+    elif witness != ROOT_RUNNER_CASE:
+        raise ValueError("unknown native systemd witness")
     systemd = shutil.which("systemd-run")
     if not systemd:
         raise RuntimeError("native systemd carrier unavailable")
@@ -170,7 +183,7 @@ def run_root_runner_systemd(binary: Path, case: str) -> subprocess.CompletedProc
     with tempfile.TemporaryDirectory(prefix="ordivon-native-runner-", dir="/var/tmp") as raw:
         root = Path(raw)
         # The ordinary hosted user owns the immutable presentation, while
-        # the native manager owns a distinct private UID-0 scratch directory.
+        # the manager gives each witness a separate private scratch directory.
         root.chmod(0o755)
         staged = root / "libtest"
         runtime_name = root.name
@@ -193,14 +206,14 @@ def run_root_runner_systemd(binary: Path, case: str) -> subprocess.CompletedProc
              "--property=ProtectSystem=strict", "--property=ProtectHome=yes",
              "--property=NoNewPrivileges=yes", "--property=CapabilityBoundingSet=",
              f"--property=RuntimeDirectory={runtime_name}", "--property=RuntimeDirectoryMode=0700",
-             f"--setenv=TMPDIR={scratch}", "--property=WorkingDirectory=/tmp", "--",
+             *properties, f"--setenv=HOME={scratch}", f"--setenv=TMPDIR={scratch}", "--property=WorkingDirectory=/tmp", "--",
              str(staged), case, "--exact", "--ignored", "--test-threads=1"],
             capture_output=True, text=True, timeout=90,
         )
         if sha256(staged) != sha256(binary):
             raise ValueError("native systemd witness artifact changed")
         if result.returncode:
-            print("PG_ROOT_CARRIER_FAILURE:", result.stderr[-1200:], file=sys.stderr)
+            print("PG_SYSTEMD_CARRIER_FAILURE:", witness, result.stderr[-1200:], file=sys.stderr)
         return result
 
 
@@ -254,11 +267,11 @@ def verify_native_selection(
         if identity is not None:
             raise ValueError("native systemd partition belongs to the full inventory")
         roots = frozenset(case for case in expected if case.rsplit("::", 1)[-1] == ROOT_RUNNER_CASE)
-        if len(roots) != 1 or not expected - roots:
-            raise ValueError("missing or ambiguous native root witness")
-        ordinary = expected - roots
-        # The two native carriers are independent verification obligations.
-        # A completed test failure must not hide the other carrier's verdict.
+        cache = frozenset(case for case in expected if case.rsplit("::", 1)[-1] == CACHE_CASE)
+        ordinary = expected - roots - cache
+        if len(roots) != 1 or len(cache) != 1 or not ordinary:
+            raise ValueError("missing or ambiguous native systemd witness")
+        # A completed test failure must not hide another carrier's verdict.
         # Artifact drift or an execution exception still stops qualification.
         failures = []
 
@@ -270,10 +283,11 @@ def verify_native_selection(
                 return 0
 
         count = observe("ordinary", run(*sorted(ordinary), "--exact", "--ignored", "--test-threads=1"), ordinary)
-        unchanged()
-        root_result = run_root_runner_systemd(binary, next(iter(roots)))
-        unchanged()
-        count += observe("root", root_result, roots)
+        for lane, cases in (("root", roots), ("cache", cache)):
+            unchanged()
+            result = run_systemd_witness(binary, next(iter(cases)), test_env)
+            unchanged()
+            count += observe(lane, result, cases)
         if failures:
             raise RuntimeError("; ".join(failures))
     else:
