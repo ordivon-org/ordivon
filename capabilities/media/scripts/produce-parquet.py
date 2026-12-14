@@ -74,6 +74,13 @@ def publish(output: Path, contract: bytes, write: Callable[[BinaryIO], None]) ->
                 fresh.st_gid,
             ):
                 raise PermissionError("cannot preserve destination type or ownership")
+            # Atomic replacement cannot promise ACL or extended-label preservation.
+            if (
+                prior.st_mode & 0o7000
+                or os.listxattr(output, follow_symlinks=False)
+                or os.listxattr(candidate, follow_symlinks=False)
+            ):
+                raise PermissionError("cannot preserve extended destination metadata")
             if not os.access(output, os.W_OK):
                 raise PermissionError("destination is not writable")
             candidate.chmod(prior.st_mode & 0o777)

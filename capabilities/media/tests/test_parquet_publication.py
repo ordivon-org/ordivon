@@ -83,6 +83,11 @@ class PublicationBoundary(unittest.TestCase):
                 publish(output, b"{}", lambda stream: stream.write(data))
                 self.assertEqual(output.read_bytes(), data)
                 self.assertEqual(output.stat().st_mode & 0o777, 0o604)
+                output.write_bytes(b"marked")
+                with mock.patch("os.listxattr", return_value=["system.posix_acl_access"]):
+                    with self.assertRaises(PermissionError):
+                        publish(output, b"{}", lambda stream: stream.write(data))
+                self.assertEqual(output.read_bytes(), b"marked")
                 alias = output.with_name("alias")
                 alias.symlink_to(output)
                 with self.assertRaises(OSError):
