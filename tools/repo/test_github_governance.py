@@ -2009,6 +2009,18 @@ exit 0
         )
         self.assertEqual(selected.returncode, 0, selected.stderr)
         self.assertEqual(selected.stdout.strip(), "//catalogs/authorities:verify")
+        # The Artifact test reads this venue profile, not every reference.
+        for path, readers in (
+            ("catalogs/authorities/README.md", []),
+            ("catalogs/authorities/venues/fse-2027-research-r1.json", ["//capabilities/artifact:queue"]),
+        ):
+            with self.subTest(path=path):
+                queue = subprocess.check_output(
+                    [sys.executable, str(ROOT / "tools/repo/convergence_plan.py"),
+                     "--changed-file", path, "--format", "queue-tasks"],
+                    cwd=ROOT, text=True, timeout=20,
+                )
+                self.assertEqual(queue.splitlines(), [*readers, "//catalogs/authorities:verify"])
 
     def assert_media_processing_qualification(self, script: str) -> None:
         # The current owner task uses simple standalone command lines. Compare
@@ -2104,7 +2116,7 @@ exit 0
         )
         self.assertEqual(queue.splitlines(), [
             "//capabilities/artifact:queue", "//capabilities/media:verify",
-            "//catalogs/authorities:verify", "//platform/workstation:ci",
+            "//platform/workstation:ci",
         ])
 
     def test_network_shellcheck_uses_mature_root_queue_not_nested_action(self) -> None:
