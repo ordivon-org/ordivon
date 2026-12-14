@@ -73,7 +73,7 @@ class SelectorManifestShapeError(ValueError):
     """Parsed manifest bytes do not have the required source-witness shape."""
 
 
-def _object_rows(document: object, field: str) -> list[dict[str, object]]:
+def object_rows(document: object, field: str) -> list[dict[str, object]]:
     """Validate container shape before selecting exact declared witnesses."""
     if not isinstance(document, dict):
         raise SelectorManifestShapeError(f"selector manifest containing {field} must be an object")
@@ -83,6 +83,18 @@ def _object_rows(document: object, field: str) -> list[dict[str, object]]:
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
             raise SelectorManifestShapeError(f"selector manifest {field} row {index} must be an object")
+    return rows
+
+
+def source_regions(manifest: dict) -> list[dict]:
+    rows = object_rows(manifest, "source_regions")
+    for index, row in enumerate(rows):
+        name = row.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise SelectorManifestShapeError(f"source_regions row {index} requires a name")
+        for field, items in (("paths", row.get("paths")), ("exclude", row.get("exclude", []))):
+            if not isinstance(items, list) or not all(isinstance(x, str) and x.strip() for x in items):
+                raise SelectorManifestShapeError(f"source_regions row {index} requires a string list for {field}")
     return rows
 
 
@@ -218,7 +230,7 @@ def qualify_selector_source(
         repo, "show", f"{source_cut}:tools/repo/dependency_contracts.toml"
     ).decode("utf-8"))
     scanned: set[str] = set()
-    for seam in _object_rows(contracts, "seams"):
+    for seam in object_rows(contracts, "seams"):
         kind = seam.get("kind")
         if kind not in ("TEST_ONLY_SOURCE_CONTRACT", "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"):
             continue
@@ -265,7 +277,7 @@ def qualify_selector_source(
     relocation = json.loads(_native(
         repo, "show", f"{source_cut}:docs/architecture/structure-r2-transition-r1.json"
     ))
-    for row in _object_rows(relocation, "mappings"):
+    for row in object_rows(relocation, "mappings"):
         for old, new in deployed_source_moves(row):
             presence(old)
             presence(new)

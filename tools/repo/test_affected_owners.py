@@ -42,6 +42,53 @@ def _seed_runtime_project(repo: Path) -> None:
 
 
 class ProjectRoleTests(unittest.TestCase):
+    def test_discovery_does_not_require_a_move_manifest(self):
+        mapping = self.repo / "docs/architecture/structure-r2-transition-r1.json"
+        mapping.parent.mkdir(parents=True)
+        for raw in ("{}", '{"mappings":[null]}', "invalid"):
+            with self.subTest(raw=raw):
+                mapping.write_text(raw)
+                cut = self.snapshot()
+                projects = MODULE.verification_projects(self.repo, cut)
+                self.assertEqual([p.name for p in projects], ["//services/runtime"])
+                paths = ("services/runtime/mise.toml",)
+                if raw == "{}":
+                    self.assertEqual(MODULE.select_changes(paths, repo=self.repo, revision=cut),
+                                     (projects, projects))
+                else:
+                    with self.assertRaises(ValueError):
+                        MODULE.select_changes(paths, repo=self.repo, revision=cut)
+
+    def test_invalid_v2_regions_cannot_classify_a_path_or_hide_a_project(self):
+        prefix = _MANIFEST_HEADER.replace("= 1", "= 2") + "[[source_regions]]\n"
+        for row in ('paths = ["tools/"]', 'name = "x"', 'name = "x"\npaths = "tools/"',
+                    'name = "x"\npaths = [0]', 'name = "x"\npaths = ["tools/"]\nexclude = "/"'):
+            with self.subTest(row=row):
+                self.policy.write_text(prefix + row + "\n")
+                cut = self.snapshot()
+                with self.assertRaisesRegex(ValueError, "source_regions"):
+                    MODULE.select_changes(("tools/repo/owners.toml",), repo=self.repo, revision=cut)
+
+    def test_removing_a_project_entry_cannot_strand_its_unchanged_sources(self):
+        self.policy.write_bytes(MODULE_PATH.with_name("owners.toml").read_bytes())
+        self.config.write_text(self.config.read_text().replace('"services/*"', '"services/*","tools/*"'))
+        root = self.repo / "tools/probe"
+        root.mkdir()
+        file = root / "module.py"
+        file.touch()
+        for name in ("mise.toml", ".mise.toml", "mise-tasks/verify.sh"):
+            entry = root / name
+            entry.parent.mkdir(exist_ok=True)
+            entry.write_text('[tasks.verify]\nrun = "false"\n' if name.endswith("toml") else "exit 97")
+            entry.chmod(0o755)
+            path = "tools/probe/" + name
+            MODULE.select_changes((path,), repo=self.repo, revision=self.snapshot())
+            entry.unlink()
+            with self.assertRaisesRegex(ValueError, "tools/probe/module.py"):
+                MODULE.select_changes((path,), repo=self.repo, revision=self.snapshot())
+        file.unlink()
+        self.assertEqual(MODULE.select_changes((path,), repo=self.repo, revision=self.snapshot())[1], ())
+
     def test_partition_cannot_disappear_with_the_mise_root_or_policy_file_type(self):
         self.policy.write_bytes(MODULE_PATH.with_name("owners.toml").read_bytes())
         gap = "tools/probe/mise.toml"

@@ -176,14 +176,14 @@ def _relocations(
 ) -> _Relocations:
     """Route only a deployed move with an absent origin and matching project."""
     if __package__:
-        from .selector_source_contract import deployed_source_moves
+        from .selector_source_contract import deployed_source_moves, object_rows
     else:
-        from selector_source_contract import deployed_source_moves
+        from selector_source_contract import deployed_source_moves, object_rows
 
     by_root = {owner.root: owner for owner in owners}
     by_project = {o.name: o for o in owners if o.name == "//" + o.root.rstrip("/")}
     aliases: list[tuple[str, Owner]] = []
-    for row in mapping["mappings"]:
+    for row in object_rows(mapping, "mappings"):
         for old, new in deployed_source_moves(row):
             former = row.get("owner")
             if not old.endswith("/") and not new.endswith("/"):
@@ -308,7 +308,22 @@ class _GitProjects:
     projects: tuple[Owner, ...] = ()
     tracked: frozenset[str] = frozenset()
     regions: tuple[dict, ...] | None = None
-    relocated: _Relocations = ()
+    moves: bytes | None = None
+    directories: frozenset[str] = frozenset()
+    regular: frozenset[str] = frozenset()
+
+    def relocations(self) -> _Relocations:
+        if self.moves is None:
+            return ()
+
+        def moved(old: str, new: str) -> bool:
+            origin = old.removesuffix("/")
+            return (
+                origin not in self.tracked and origin not in self.directories
+                and (new[:-1] in self.directories if new.endswith("/") else new in self.regular)
+            )
+
+        return _relocations(self.projects, json.loads(self.moves), moved)
 
     def check_coverage(self, changed: tuple[str, ...]) -> None:
         # Standalone Mise trees have no repository partition. Legacy v1 trees
@@ -322,7 +337,25 @@ class _GitProjects:
 
         # Deleted paths still participate in routing. Only present entries
         # can be gaps in the selected commit's source partition.
-        paths = tuple(sorted(self.tracked.intersection(map(_normalize, changed))))
+        if __package__:
+            from .ci_mise_source_witness import PROJECT_MANIFESTS, project_script
+        else:
+            from ci_mise_source_witness import PROJECT_MANIFESTS, project_script
+
+        delta = set(map(_normalize, changed))
+        # A verifier edit can reclassify unchanged siblings. Check its subject
+        # subtree even when the task itself has just disappeared from Git.
+        roots = set()
+        for path in map(PurePosixPath, delta):
+            if path.name in PROJECT_MANIFESTS and path.parent != PurePosixPath("."):
+                roots.add(path.parent.as_posix() + "/")
+            elif project_script(path):
+                roots.add(path.parent.parent.as_posix() + "/")
+        touched = self.tracked.intersection(delta)
+        if roots:
+            prefixes = tuple(roots)
+            touched = touched.union(p for p in self.tracked if p.startswith(prefixes))
+        paths = tuple(sorted(touched))
         gaps = registration_gaps(paths, {
             "owners": [{"name": p.name, "root": p.root} for p in self.projects],
             "source_regions": self.regions,
@@ -387,7 +420,14 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
     manifest = tomllib.loads(blobs[files[policy]].decode()) if policy in files else None
     legacy = manifest is not None and _manifest_version(manifest) == 1
     regions = manifest.get("source_regions", []) if manifest else []
-    partition = tuple(regions) if manifest is not None and not legacy else None
+    partition = None
+    if manifest is not None and not legacy:
+        if __package__:
+            from .selector_source_contract import source_regions
+        else:
+            from selector_source_contract import source_regions
+        regions = source_regions(manifest)
+        partition = tuple(regions)
     config = tomllib.loads(blobs[files["mise.toml"]].decode()) if "mise.toml" in files else {}
     monorepo = config.get("monorepo")
     if (config.get("monorepo_root") is not True or not isinstance(monorepo, dict)
@@ -473,19 +513,11 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
         if project is not None:
             result.append(project)
 
-    def moved(old: str, new: str) -> bool:
-        origin = old.removesuffix("/")
-        return (
-            origin not in tracked and origin not in directories
-            and (new[:-1] in directories if new.endswith("/") else new in regular)
-        )
-
-    verified = _unique_projects(tuple(result))
-    relocated = (
-        _relocations(verified, json.loads(blobs[files[_MOVES]]), moved)
-        if _MOVES in files else ()
+    return _GitProjects(
+        projects=_unique_projects(tuple(result)), tracked=frozenset(tracked), regions=partition,
+        moves=blobs[files[_MOVES]] if _MOVES in files else None,
+        directories=frozenset(directories), regular=frozenset(regular),
     )
-    return _GitProjects(verified, frozenset(tracked), partition, relocated)
 
 
 def verification_manifest(repo: Path, revision: str, manifest: dict) -> dict:
@@ -515,7 +547,7 @@ def select_changes(
     if revision is not None:
         if owners is not None and owners != source.projects:
             raise ValueError("inconsistent Git project selection")
-        projects, relocated = source.projects, source.relocated
+        projects, relocated = source.projects, source.relocations()
     else:
         projects = source.projects if owners is None else owners
         relocated = _deployed_relocation_origins(projects, repo)
@@ -808,7 +840,10 @@ def main() -> int:
     source_cut: dict[str, str] | None = None
     if args.all:
         selection_basis = "ALL_OWNERS"
-        selected = verification_projects(SOURCE_REPO_ROOT)
+        try:
+            selected = verification_projects(SOURCE_REPO_ROOT)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
         paths: tuple[str, ...] = ()
     else:
         if args.changed_file:
