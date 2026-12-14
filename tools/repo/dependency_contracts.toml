@@ -628,3 +628,27 @@ source_glob = "services/gateway/packaging/project_host_reads.py"
 allowed_fragment = "ordivon_host_v2.work_contracts"
 kind = "BUILD_ONLY_TYPED_CONTRACT_PROJECTION"
 contract_ref = "services/host/src/ordivon_host_v2/work_contracts.py"
+
+[[seams]]
+from_owner = "//services/harness"
+to_owner = "//packages/data"
+source_glob = "services/harness/tests/native_readback_baseline.py"
+allowed_fragment = "packages/data/mise.toml"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "packages/data/mise.toml"
+
+[[seams]]
+from_owner = "//services/harness"
+to_owner = "//capabilities/media"
+source_glob = "services/harness/tests/native_readback_baseline.py"
+allowed_fragment = "capabilities/media/scripts/studio-agent-surface.py"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "capabilities/media/src/ordivon_studio/agent_surface_contracts.py"
+
+[[seams]]
+from_owner = "//services/harness"
+to_owner = "//capabilities/media"
+source_glob = "services/harness/tests/native_readback_baseline.py"
+allowed_fragment = "capabilities/media/productions/archive-archipelago-001/render/archive-archipelago-001.png"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "capabilities/media/productions/archive-archipelago-001/production.json"

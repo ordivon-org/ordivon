@@ -142,3 +142,7 @@ export ORDIVON_TLA_TOOLS_JAR="$("$runtime_root/scripts/tla-formal" ensure)"
 )
 
 """
+
+[tasks."eval:native-readback"]
+description = "Compare native readback with and without help; use --plan for blinded briefs"
+run = "python -I -B tests/native_readback_baseline.py"
