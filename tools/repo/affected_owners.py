@@ -62,6 +62,20 @@ def _manifest_version(data: dict) -> int:
     return version
 
 
+def _source_regions(manifest: dict) -> list[dict]:
+    rows = manifest.get("source_regions", [])
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("source_regions requires a list of tables")
+    for index, row in enumerate(rows):
+        name = row.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"source_regions row {index} requires a name")
+        for field, items in (("paths", row.get("paths")), ("exclude", row.get("exclude", []))):
+            if not isinstance(items, list) or not all(isinstance(x, str) and x.strip() for x in items):
+                raise ValueError(f"source_regions row {index} requires a string list for {field}")
+    return rows
+
+
 def parse_owners(text: str) -> tuple[Owner, ...]:
     """One typed manifest contract, independent of the source transport."""
     data = tomllib.loads(text)
@@ -422,11 +436,7 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
     regions = manifest.get("source_regions", []) if manifest else []
     partition = None
     if manifest is not None and not legacy:
-        if __package__:
-            from .selector_source_contract import source_regions
-        else:
-            from selector_source_contract import source_regions
-        regions = source_regions(manifest)
+        regions = _source_regions(manifest)
         partition = tuple(regions)
     config = tomllib.loads(blobs[files["mise.toml"]].decode()) if "mise.toml" in files else {}
     monorepo = config.get("monorepo")

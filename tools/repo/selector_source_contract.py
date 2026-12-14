@@ -86,18 +86,6 @@ def object_rows(document: object, field: str) -> list[dict[str, object]]:
     return rows
 
 
-def source_regions(manifest: dict) -> list[dict]:
-    rows = object_rows(manifest, "source_regions")
-    for index, row in enumerate(rows):
-        name = row.get("name")
-        if not isinstance(name, str) or not name.strip():
-            raise SelectorManifestShapeError(f"source_regions row {index} requires a name")
-        for field, items in (("paths", row.get("paths")), ("exclude", row.get("exclude", []))):
-            if not isinstance(items, list) or not all(isinstance(x, str) and x.strip() for x in items):
-                raise SelectorManifestShapeError(f"source_regions row {index} requires a string list for {field}")
-    return rows
-
-
 def matches_source_path(path: str, source: str) -> bool:
     """A trailing slash denotes a subtree. Other Git locators name one entry."""
     return path.startswith(source) if source.endswith("/") else path == source
