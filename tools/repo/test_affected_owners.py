@@ -41,6 +41,97 @@ def _seed_runtime_project(repo: Path) -> None:
     (project / "mise.toml").write_text('[tasks.verify]\nrun = "exit 97"\n', encoding="utf-8")
 
 
+class ProjectRoleTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name)
+        self.git("init", "-q")
+        _seed_runtime_project(self.repo)
+        self.config = self.repo / "mise.toml"
+        self.policy = self.repo / "tools/repo/owners.toml"
+        self.policy.parent.mkdir(parents=True)
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-C", str(self.repo), "-c", "user.name=Test", "-c",
+             "user.email=test@example.invalid", *args], text=True,
+        ).strip()
+
+    def snapshot(self):
+        self.git("add", ".")
+        self.git("commit", "-qm", "roles")
+        return self.git("rev-parse", "HEAD")
+
+    def test_committed_local_roles_survive_removed_renamed_and_swapped_shortcuts(self):
+        verify = '[tasks.verify]\nrun="false"\n'
+        queue = '[tasks.queue]\nrun="false"\n'
+        ci = '[tasks.ci]\nrun="false"\n'
+        mark = 'alias="ci:verify"\n'
+        for name, body in {
+            "split": verify, "portable": verify + ci + mark,
+            "only": ci + mark, "private": verify + queue + ci,
+            "utility": queue, "local": ci,
+        }.items():
+            directory = self.repo / "services" / name
+            directory.mkdir()
+            (directory / "mise.toml").write_text(body)
+        (self.repo / "services/split/.mise.toml").write_text(queue + 'alias=["local", "ci:verify"]\n')
+        bare = self.snapshot()
+        root = self.config.read_text()
+        self.policy.write_text(_MANIFEST_HEADER.replace("= 1", "= 2"))
+        shortcuts = (
+            '[tasks."a:verify"]\ndepends=["//services/split:verify"]\n'
+            '[tasks."a:queue"]\ndepends=["//services/split:queue"]\n'
+            '[tasks."b:ci"]\ndepends=["//services/local:ci"]\n'
+        )
+        self.config.write_text(root + shortcuts)
+        current = self.snapshot()
+        self.config.write_text(root + shortcuts.replace("a:", "other:").replace("/split:", "/private:"))
+        swapped = self.snapshot()
+        self.policy.write_text(_MANIFEST_HEADER)
+        legacy = self.snapshot()
+
+        def routes(cut):
+            return {p.name: (p.task, p.queue_task) for p in MODULE.verification_projects(self.repo, cut)}
+
+        expected = {
+            "//services/" + name: ("//services/" + name + ":" + task, "//services/" + name + ":" + selected)
+            for name, task, selected in (
+                ("runtime", "verify", "verify"), ("private", "verify", "verify"),
+                ("split", "verify", "queue"), ("portable", "ci", "ci"), ("only", "ci", "ci"),
+            )
+        }
+        for cut in (bare, current, swapped):
+            with self.subTest(cut=cut):
+                self.assertEqual(routes(cut), expected)
+                split, = (p for p in MODULE.verification_projects(self.repo, cut) if p.name == "//services/split")
+                self.assertEqual(split.task_source, "services/split/mise.toml")
+                self.assertEqual(split.queue_source, "services/split/.mise.toml")
+        previous = routes(legacy)
+        self.assertEqual(previous["//services/private"][1], "//services/private:queue")
+        self.assertEqual(previous["//services/split"][1], "//services/split:verify")
+        self.assertIn("//services/local", previous)
+        self.assertNotIn("//services/only", previous)
+
+    def test_ambiguous_or_unbound_local_alias_never_selects_a_fallback(self):
+        verify = '[tasks.verify]\nrun="false"\n'
+        queue = '[tasks.queue]\nrun="false"\n'
+        mark = 'alias="ci:verify"\n'
+        path = self.repo / "services/runtime/mise.toml"
+        for body in (
+            verify + mark, verify + '[tasks.other]\nrun="false"\n' + mark, queue + mark,
+            verify + queue + 'alias=["ci:verify", "ci:verify"]\n',
+            verify + queue + mark + '[tasks.ci]\nrun="false"\n' + mark,
+            verify + queue + mark + '[tasks."ci:verify"]\nrun="false"\n',
+        ):
+            path.write_text(body)
+            cut = self.snapshot()
+            path.write_text(verify)
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                MODULE.verification_projects(self.repo, cut)
+
+
 class AffectedOwnersTests(unittest.TestCase):
     def names(self, *paths: str) -> list[str]:
         return [owner.name for owner in MODULE.owners_for_paths(paths)]
@@ -137,7 +228,7 @@ class AffectedOwnersTests(unittest.TestCase):
                     owners=MODULE.verification_projects(repo, owners=MODULE.load_owners(manifest)),
                 )
 
-    def test_native_task_sources_are_independent_per_role_and_commit(self) -> None:
+    def test_v1_native_task_sources_are_independent_per_role_and_commit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
 
@@ -162,6 +253,7 @@ class AffectedOwnersTests(unittest.TestCase):
 
             git("init", "-q")
             git("config", "core.filemode", "true")
+            source("tools/repo/owners.toml", _MANIFEST_HEADER)
             source("mise.toml", 'monorepo_root=true\n[monorepo]\nconfig_roots=["packages/*"]\n'
                    '[tasks."a:verify"]\ndepends=["//packages/a:verify"]\n'
                    '[tasks."a:queue"]\ndepends=["//packages/a:queue"]\n'
@@ -396,13 +488,13 @@ class AffectedOwnersTests(unittest.TestCase):
             "probe:queue": described, "copy:queue": {"depends": [target]},
         }), {})
 
-    def test_git_delegates_select_only_exact_compatible_roles(self) -> None:
+    def test_v1_git_delegates_select_only_exact_compatible_roles(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             repo = Path(folder)
             policy = repo / "tools/repo/owners.toml"
             policy.parent.mkdir(parents=True)
             policy.write_text(
-                '[[source_regions]]\npaths = ["catalogs/content/", "tools/formal/", "tools/repo/", '
+                _MANIFEST_HEADER + '[[source_regions]]\npaths = ["catalogs/content/", "tools/formal/", "tools/repo/", '
                 '"libs/parent/docs/", "libs/region/", "LICENSE"]\n'
             )
             header = (
@@ -961,8 +1053,8 @@ class AffectedOwnersTests(unittest.TestCase):
                     read()
 
     def test_manifest_schema_version_requires_exact_integer(self) -> None:
-        text = MODULE.MANIFEST_PATH.read_text(encoding="utf-8")
-        for version in ("true", "false", "1.0", "1e0", '"1"', "0", "2", "[1]", "{value = 1}"):
+        text = _MANIFEST_HEADER
+        for version in ("true", "false", "1.0", "1e0", '"1"', "2.0", "2e0", '"2"', "0", "3", "[1]", "{value = 1}"):
             with self.subTest(version=version):
                 invalid = text.replace("schema_version = 1\n", f"schema_version = {version}\n", 1)
                 with self.assertRaisesRegex(ValueError, "schema_version"):
@@ -972,7 +1064,11 @@ class AffectedOwnersTests(unittest.TestCase):
                     path.write_text(invalid, encoding="utf-8")
                     with self.assertRaisesRegex(ValueError, "schema_version"):
                         MODULE.load_owners(path)
-        self.assertEqual(MODULE.parse_owners(text), MODULE.load_owners())
+        current = text.replace("schema_version = 1", "schema_version = 2")
+        self.assertEqual(MODULE.parse_owners(current), ())
+        self.assertEqual(MODULE.parse_owners(current + "owners = []"), ())
+        with self.assertRaises(ValueError):
+            MODULE.parse_owners(_LEGACY_MANIFEST.replace(text, current, 1))
 
     def test_source_region_cannot_admit_unregistered_executable_path(self) -> None:
         text = MODULE.MANIFEST_PATH.read_text(encoding="utf-8")

@@ -40,7 +40,9 @@ def _seed_subject_projects(repo: Path):
             tasks = sorted({project.task, project.queue_task})
             selected.update(tasks)
             source.write_text("".join(
-                f'[tasks.{task.rsplit(":", 1)[1]}]\nrun = "false"\n' for task in tasks
+                f'[tasks.{task.rsplit(":", 1)[1]}]\nrun = "false"\n'
+                + ('alias = "ci:verify"\n' if task.endswith((":queue", ":ci")) else "")
+                for task in tasks
             ), encoding="utf-8")
         else:
             (directory / "input.txt").touch()
@@ -242,26 +244,81 @@ class NativeProjectQueueTests(unittest.TestCase):
               self.assertRaisesRegex(ValueError, "native project")):
             MODULE.validate_queue_task_selection([self.name], [self.task])
 
-    def test_queue_binds_role_specific_sources(self):
+    def test_ci_alias_selects_the_local_toml_role_without_a_root_wrapper(self):
+        verify = self.project / "mise-tasks/verify"
+        verify.parent.mkdir()
+        verify.write_text("#!/bin/sh\nexit 73\n")
+        verify.chmod(0o755)
         manifest = self.project / ".mise.toml"
-        manifest.write_text('[tasks.verify]\nrun = "false"\n')
-        with mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot("hidden manifest")}):
-            MODULE.validate_queue_task_selection([self.name], [self.task])
+        for role, alias in (("queue", '["probe", "ci:verify"]'), ("ci", '"ci:verify"')):
+            manifest.write_text(f'[tasks.{role}]\nalias = {alias}\nrun = "false"\n')
+            task = f"{self.name}:{role}"
+            with (self.subTest(role=role),
+                  mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot(role)})):
+                MODULE.validate_queue_task_selection([self.name], [task])
+                for other in (self.task, self.name + ":ci:verify"):
+                    with self.assertRaisesRegex(ValueError, "canonical owner tasks"):
+                        MODULE.validate_queue_task_selection([self.name], [other])
+
+    def test_file_role_alias_cannot_redirect_a_local_verifier(self):
+        (self.project / ".mise.toml").write_text('[tasks.verify]\nrun = "false"\n')
         for role in ("queue", "ci"):
-            with self.subTest(role=role):
-                script = self.project / "mise-tasks" / role
-                script.parent.mkdir(exist_ok=True)
-                script.write_text("#!/bin/sh\nexit 73\n")
-                script.chmod(0o755)
-                task = f"{self.name}:{role}"
-                original = self.root.read_text()
-                with self.root.open("a") as out:
-                    for bound, target in (("verify", self.task), (role, task)):
-                        out.write(f'[tasks."probe:{bound}"]\ndepends = ["{target}"]\n')
-                with mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot(role)}):
+            script = self.project / "mise-tasks" / role
+            script.parent.mkdir(exist_ok=True)
+            script.write_text("#!/bin/sh\nexit 73\n")
+            script.chmod(0o755)
+            task = f"{self.name}:{role}"
+            with (self.subTest(role=role),
+                  mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot(role)})):
+                MODULE.validate_queue_task_selection([self.name], [self.task])
+                with self.assertRaisesRegex(ValueError, "canonical owner tasks"):
                     MODULE.validate_queue_task_selection([self.name], [task])
-                self.root.write_text(original)
-                script.unlink()
+            script.write_text('#!/bin/sh\n#MISE alias="ci:verify"\nexit 73\n')
+            with (self.subTest(file_alias=role),
+                  mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot("file alias")}),
+                  self.assertRaisesRegex(ValueError, "native project.*ci:verify")):
+                MODULE.validate_queue_task_selection([self.name], [self.task])
+            script.unlink()
+
+    def test_native_lookup_rejects_a_real_task_shadowing_the_alias(self):
+        # Native validate permits this shadow. Exercise the runtime check
+        # independently of the selector's own rejection of the TOML.
+        project, = (p for p in MODULE.affected_owners.verification_projects(self.repo)
+                    if p.name == "//services/host")
+        with (self.repo / project.queue_source).open("a") as out:
+            out.write('[tasks."ci:verify"]\nrun = "false"\n')
+        with (mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot("shadow")}),
+              self.assertRaisesRegex(ValueError, "native project.*ci:verify")):
+            MODULE._validate_task_bindings([project.queue_task], {project.queue_task: project})
+
+    def test_ci_alias_requires_unique_scoped_listing_and_exact_reverse_lookup(self):
+        project = "//services/host"
+        task = project + ":queue"
+        marker = project + ":ci:verify"
+        native = MODULE._mise_tasks
+        for error in ("absent", "duplicate", "other", "redirect", "source"):
+            def read(directory, *args):
+                row = native(directory, *args)
+                if args[0] == "ls":
+                    queue, = (r for r in row if r["name"] == task)
+                    if error == "absent":
+                        queue["aliases"] = []
+                    elif error == "duplicate":
+                        queue["aliases"].append("ci:verify")
+                    elif error == "other":
+                        other, = (r for r in row if r["name"] == project + ":verify")
+                        other["aliases"].append("ci:verify")
+                if args == ("info", marker):
+                    if error == "redirect":
+                        row["name"] = project + ":verify"
+                    elif error == "source":
+                        row["source"] = str(self.root)
+                return row
+
+            with (self.subTest(error=error), mock.patch.object(MODULE, "_mise_tasks", read),
+                  mock.patch.dict(os.environ, {"GITHUB_SHA": self.base}),
+                  self.assertRaisesRegex(ValueError, "native project.*ci:verify")):
+                MODULE.validate_queue_task_selection([project], [task])
 
     def test_task_info_must_match_listing_and_committed_source(self):
         manifest = self.repo / self.path
@@ -272,7 +329,7 @@ class NativeProjectQueueTests(unittest.TestCase):
             for key, forged in (
                 ("source", str(self.root)), ("dir", str(self.project) + "/."),
                 ("file", str(manifest)), ("config_sources", [str(manifest), str(self.root)]),
-                ("run", ["other"]),
+                ("run", ["other"]), ("aliases", ["ci:verify"]),
             ):
                 def read(directory, *args, key=key, forged=forged):
                     row = native(directory, *args)

@@ -24,7 +24,7 @@ SOURCE_CONTRACTS = tuple(
 ROOTS: dict[str, str] = {}
 TASKS_BY_OWNER: dict[str, str] = {}
 # Root runners declare the project directory and canonical task together.
-# An alias is a convenience for people, never an extra queue obligation.
+# Root aliases never add a queue obligation.
 ROOT_TASKS = tomllib.loads((HERE.parents[1] / "mise.toml").read_text())["tasks"]
 for key, row in ROOT_TASKS.items():
     if key.partition(":")[2] == "verify" and isinstance(row, dict) and "dir" in row and "run" in row:
@@ -37,15 +37,17 @@ for key, row in ROOT_TASKS.items():
 for project in sorted({seam[end] for seam in SEAMS for end in ("from_owner", "to_owner")} - ROOTS.keys()):
     assert project.startswith("//"), project
     ROOTS[project] = project[2:] + "/"
-    # A bare local task name cannot opt a project into a special queue.
-    delegated = [
-        project + suffix for suffix in (":queue", ":ci")
-        for row in ROOT_TASKS.values()
-        if isinstance(row, dict) and isinstance(row.get("description", ""), str)
-        and {k: v for k, v in row.items() if k != "description"} == {"depends": [project + suffix]}
-    ]
-    assert len(delegated) <= 1, project
-    TASKS_BY_OWNER[project] = delegated[0] if delegated else project + ":verify"
+    # Read the project declarations independently of both the selector and root shortcuts.
+    marked = []
+    for filename in ("mise.toml", ".mise.toml"):
+        manifest = HERE.parents[1] / ROOTS[project] / filename
+        if manifest.is_file():
+            for role, row in tomllib.loads(manifest.read_text(encoding="utf-8")).get("tasks", {}).items():
+                aliases = row.get("alias", []) if isinstance(row, dict) else []
+                marked.extend(role for alias in ([aliases] if isinstance(aliases, str) else aliases)
+                              if alias == "ci:verify")
+    assert len(marked) <= 1 and set(marked) <= {"ci", "queue"}, project
+    TASKS_BY_OWNER[project] = project + ":" + (marked[0] if marked else "verify")
 TASKS = tuple(TASKS_BY_OWNER.values())
 EXACT_SEAMS = tuple(
     seam for seam in SOURCE_CONTRACTS if seam.get("selection_scope") == "PATH"
@@ -86,7 +88,10 @@ def test_declared_project_has_its_own_queue_route(project, root):
     path = root + ("mise.toml" if TASKS_BY_OWNER[project].startswith("//") else "verification-probe.py")
     plan = convergence_plan.build_plan(changed_files=[path])
     assert plan["directOwners"] == [project]
-    assert plan["queueVerifyTasks"].count(TASKS_BY_OWNER[project]) == 1
+    selected = TASKS_BY_OWNER[project]
+    verify = project + ":verify" if selected == project + ":queue" else selected
+    assert plan["verifyTasks"].count(verify) == 1
+    assert plan["queueVerifyTasks"].count(selected) == 1
 
 
 def expected_source_consumers(paths):
