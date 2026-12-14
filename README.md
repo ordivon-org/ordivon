@@ -28,10 +28,8 @@ The non-deployed source-layout transition target is `docs/architecture/STRUCTURE
 
 ## Where to start
 
-Choose the Owner responsible for the fact or effect. Query [owners.toml](tools/repo/owners.toml) for roots and verification tasks, then inspect the task definitions with Mise.
-
 ~~~bash
-python3 tools/repo/affected_owners.py --all --format json
+python3 -ESB tools/repo/affected_owners.py --all --format json
 mise tasks ls --all --json
 ~~~
 

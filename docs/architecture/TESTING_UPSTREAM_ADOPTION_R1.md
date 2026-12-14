@@ -114,8 +114,7 @@ using native lifecycle deletion.
 
 ### Agent guidance — minimal executable sequence
 
-Resolve the actual consumer and natural Owner through the existing
-tools/repo/owners.toml and current Host Work; inspect current SourceCut
+Identify the consumer in the current Host Work. Inspect the SourceCut
 and exact installed/readset dependencies. Reuse method-router,
 recursive-lego-calculus and compositional-contracts only if relevant;
 read the current Skill, do not create a per-property Skill. Select one

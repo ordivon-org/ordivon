@@ -1,15 +1,13 @@
 # Find the Ordivon owner for your task
 
 Choose by the **outcome and authoritative fact or effect**. The
-[Owner queries](../../README.md#where-to-start) list registered roots and
-verification tasks. Registration grants no exclusive execution rights or
-sign-off power. A retired Owner Agent leaves the existing Work and Topic
-available to other authorized Agents.
+[project queries](../../README.md#where-to-start) list verification tasks
+by directory. Discovery grants no execution or sign-off rights.
+A retired Owner Agent leaves the existing Work and Topic available to other authorized Agents.
 
 ## Human: goal to a usable result
 
-1. Find the responsible Owner in [owners.toml](../../tools/repo/owners.toml)
-   and inspect its consumer entrypoints.
+1. Inspect the consumer entrypoints with `mise tasks ls --all --json`.
 2. Ask for a live consumer observation (not only a source commit or test).
    Runtime execution, Host continuity, installed service and domain outcome
    are distinct facts.
@@ -19,9 +17,8 @@ available to other authorized Agents.
 
 ## Agent: consumer to a verified effect
 
-1. Read [AGENTS.md](../../AGENTS.md), locate the natural Owner via
-   [owners.toml](../../tools/repo/owners.toml), and verify the current
-   SourceCut, public contract, native tests and actual final consumer.
+1. Read [AGENTS.md](../../AGENTS.md) and verify the current SourceCut,
+   public contract, native tests and actual final consumer.
 2. Reuse the existing [method router](../../.agents/skills/method-router/SKILL.md)
    when the analysis method is uncertain. Use the
    [Ordivon LEGO (OL) Skill](../../.agents/skills/recursive-lego-calculus/SKILL.md)

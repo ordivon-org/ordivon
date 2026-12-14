@@ -1,10 +1,8 @@
 # Owner / mature LEGO adoption — Human and Agent
 
 This is an **optional reference under the existing recursive-lego-calculus Skill**.
-It adds no Owner, execution service, registry or mandatory gate. For Ordivon
-source maps see `tools/repo/owners.toml`, and for current orchestration see
+It adds no Owner, execution service, registry or mandatory gate. For Ordivon orchestration see
 `docs/architecture/OWNER_MODULARITY_STRUCTURE_LIFECYCLE_PROGRAM_R1.md`.
-These repository paths are informative; they are not portable Skill dependencies.
 
 ## Shared representation
 
@@ -24,8 +22,7 @@ Never infer production adoption from a test-only consumer or a source commit.
 2. **Choose your success predicate.** Can the intended person or product consume
    the new output? Does the service work now, not merely build?
 3. **Use the existing Package and Owner.** Open
-   `catalogs/capabilities/packages/INDEX.md` and the relevant package;
-   check the Owner at `tools/repo/owners.toml`.
+   `catalogs/capabilities/packages/INDEX.md` and the relevant package.
 4. **Compare DELETE / REUSE / mature provider / thin composition** against
    the same outcome and ongoing maintenance burden. Ask only for the options
    that materially change the decision.
