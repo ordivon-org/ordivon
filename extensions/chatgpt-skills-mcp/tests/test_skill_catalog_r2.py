@@ -845,42 +845,74 @@ class SkillCatalogR2IntegrationTests(unittest.TestCase):
             ).snapshot_revision
             self.assertNotEqual(outside, inside)
 
-    def test_real_local_federation_census_and_collision_behavior(self) -> None:
-        config_path = Path("config/skills-mcp.example.json").resolve()
-        if not config_path.is_file():
-            self.skipTest("Skills MCP example config unavailable")
+    def _federation_sources(self) -> tuple[SkillSource, ...]:
         from ordivon_skills.config import load_skills_mcp_config
 
-        config = load_skills_mcp_config(config_path)
-        # Check the directories the loader actually selected. In a clean user
-        # home user-agents is not /root/.agents/skills, even when that exists.
-        required = {"project-ordivon-next", "user-agents", "codex-user", "hermes-user", "obra-superpowers"}
-        roots = {source.source_id: source.root for source in config.sources}
-        self.assertTrue(required <= roots.keys())
-        missing = [name for name in sorted(required) if not roots[name].is_dir()]
+        config = load_skills_mcp_config(Path(__file__).resolve().parents[1] / "config/skills-mcp.example.json")
+        return config.sources
+
+    def test_portable_federation_census_and_collision_behavior(self) -> None:
+        from dataclasses import replace
+
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            project = base / "checkout"
+            sources = tuple(
+                replace(source, root=project / ".agents/skills", project_root=project)
+                if source.source_id == "project-ordivon-next"
+                else replace(source, root=base / source.source_id)
+                for source in self._federation_sources() if source.source_id in self._FEDERATION
+            )
+            roots = {source.source_id: source.root for source in sources}
+            for root in roots.values():
+                root.mkdir(parents=True)
+            for name in ("project-ordivon-next", "user-agents", "codex-user"):
+                write_skill(roots[name], "web-provider-routing", "web-provider-routing", "Select a provider")
+            write_skill(roots["codex-user"], ".system/skill-installer", "skill-installer", "Install skills")
+            write_skill(roots["obra-superpowers"], "test-driven-development", "test-driven-development", "Run tests")
+            self._check_federation(sources)
+            write_skill(roots["hermes-user"], "optional", "optional", "Untrusted compatibility entry")
+            self._check_federation(sources)
+
+    def test_real_local_federation_census_and_collision_behavior(self) -> None:
+        sources = self._federation_sources()
+        missing = [s.source_id for s in sources if s.source_id in self._FEDERATION and not s.root.is_dir()]
         if missing:
             self.skipTest("real Skill roots not installed for this run: " + ", ".join(missing))
-        catalog = SkillCatalog.scan(config.sources)
-        counts = {status.source_id: status.valid for status in catalog.source_statuses}
-        # Project-local inventory is intentionally extensible; assert the
-        # historical baseline rather than freezing a live directory cardinality.
-        self.assertGreaterEqual(counts["project-ordivon-next"], 3)
-        self.assertGreaterEqual(counts["codex-user"], 20)
-        self.assertGreaterEqual(counts["user-agents"], 2)
-        # The optional compatibility root can be intentionally empty. Its
-        # historical package count is not a portable integration contract.
-        hermes = next(status for status in catalog.source_statuses if status.source_id == "hermes-user")
-        self.assertEqual(hermes.health, SourceHealth.READY)
-        self.assertEqual(
-            counts["hermes-user"],
-            sum(record.source_id == "hermes-user" for record in catalog.inventory),
-        )
+        self._check_federation(sources)
+
+    _FEDERATION = {"project-ordivon-next", "user-agents", "codex-user", "hermes-user", "obra-superpowers"}
+
+    def _check_federation(self, sources: tuple[SkillSource, ...]) -> None:
+        roots = {source.source_id: source.root for source in sources}
+        self.assertTrue(self._FEDERATION <= roots.keys())
+        catalog = SkillCatalog.scan(sources)
+        # Compare the installed tree with the public inventory, including
+        # malformed entries. Installation size varies across agents.
+        statuses = {status.source_id: status for status in catalog.source_statuses}
+        for name in sorted(self._FEDERATION):
+            with self.subTest(source=name):
+                status = statuses[name]
+                files = {
+                    directory / "SKILL.md"
+                    for directory, folders, names in roots[name].resolve().walk()
+                    if "SKILL.md" in names or "SKILL.md" in folders
+                }
+                records = [r.main_resource for r in catalog.inventory if r.source_id == name]
+                self.assertEqual(status.discovered, len(files))
+                self.assertEqual(status.valid, len(records))
+                self.assertEqual(len(set(records)), status.valid)
+                self.assertLessEqual(set(records), files)
+                self.assertEqual(len(files.difference(records)), status.invalid)
+                expected = SourceHealth.DEGRADED if status.invalid else SourceHealth.READY
+                self.assertEqual(status.health, expected)
+        self.assertEqual(statuses["hermes-user"].health, SourceHealth.READY)
+        self.assertEqual(statuses["hermes-user"].admitted, 0)
         for mode in ("implicit", "explicit"):
             self.assertFalse(any(
                 record.source_id == "hermes-user"
                 for record in catalog.view(invocation_mode=mode).records
             ))
-        self.assertEqual(counts["obra-superpowers"], 14)
         self.assertIn("obra-superpowers/test-driven-development", [r.skill_id for r in catalog.inventory])
         self.assertEqual(
             catalog.resolve("test-driven-development", invocation_mode="implicit").resolved.skill_id,
@@ -897,10 +929,12 @@ class SkillCatalogR2IntegrationTests(unittest.TestCase):
             catalog.resolve("web-provider-routing", invocation_mode="implicit").resolved.source_id,
             "user-agents",
         )
+        project = next(s for s in sources if s.source_id == "project-ordivon-next")
+        self.assertIsNotNone(project.project_root)
         self.assertEqual(
             catalog.resolve(
                 "web-provider-routing",
-                context=SkillContext(workspace_path=Path("/root/projects/ordivon/meta/next")),
+                context=SkillContext(workspace_path=project.project_root),
                 invocation_mode="implicit",
             ).resolved.source_id,
             "project-ordivon-next",
