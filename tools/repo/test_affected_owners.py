@@ -88,22 +88,28 @@ class AffectedOwnersTests(unittest.TestCase):
 
             git("init", "-q")
             (repo / "mise.toml").write_text(
-                'monorepo_root = true\n[monorepo]\nconfig_roots = ["apps/*","packages/*","tools/*"]\n',
+                'monorepo_root = true\n[monorepo]\nconfig_roots = [\n'
+                '  "apps/*", "packages/*", "tools/*", "catalogs/*", "studies/experimental-episodes/*",\n'
+                '  "libs/product/suite", "single",\n]\n',
                 encoding="utf-8",
             )
             git("add", ".")
             git("commit", "-qm", "base")
             base = git("rev-parse", "HEAD")
-            roots = ["apps/demo", "packages/demo"]
+            roots = [
+                "apps/demo", "catalogs/sample", "libs/product/suite", "packages/demo", "single",
+                "studies/experimental-episodes/demo", "tools/example",
+            ]
             for project in roots:
                 (repo / project).mkdir(parents=True)
                 (repo / project / "mise.toml").write_text('[tasks.verify]\nrun = "true"\n')
-            git("add", "apps", "packages")
+            git("add", *roots)
             git("commit", "-qm", "local verify")
             head = git("rev-parse", "HEAD")
             tasks = [f"//{project}:verify" for project in roots]
             self.assertEqual(select("--base", base, "--head", head), tasks)
-            self.assertEqual(select("--changed-file", "packages/demo/src/lib.rs"), tasks[1:])
+            for project, task in zip(roots, tasks, strict=True):
+                self.assertEqual(select("--changed-file", project + "/src/lib.rs"), [task])
             self.assertEqual(select("--all"), tasks)
             # Worktree and newer trees must not change an earlier selection.
             for project in ("packages/demo", "tools/formal", "apps/legacy", "apps/fixture",
@@ -221,8 +227,10 @@ class AffectedOwnersTests(unittest.TestCase):
             self.assertEqual(MODULE.verification_projects(repo, original, owners=()), (one,))
             self.assertEqual(MODULE.verification_projects(repo, newer, owners=()), (two,))
             self.assertEqual(MODULE.verification_projects(repo, original, owners=(one,)), (one,))
+            configured = commit(task.replace("services/one", "tools/other"))
+            self.assertEqual([o.root for o in MODULE.verification_projects(repo, configured)], ["tools/other/"])
             for wrong in ("services/missing", "services/link", "services/one/", "services/*", "services/data",
-                          "services/group/nested", "services/one/../two", "apps/unconfigured", "tools/other",
+                          "services/group/nested", "services/one/../two", "apps/unconfigured",
                           "/services/one", ["services/one"], False):
                 with self.subTest(wrong=wrong):
                     cut = commit(task.replace('"services/one"', json.dumps(wrong)))
@@ -246,11 +254,15 @@ class AffectedOwnersTests(unittest.TestCase):
             repo = Path(folder)
             policy = repo / "tools/repo/owners.toml"
             policy.parent.mkdir(parents=True)
-            policy.write_text('[[source_regions]]\npaths = ["catalogs/content/"]\n')
+            policy.write_text(
+                '[[source_regions]]\npaths = ["catalogs/content/", "tools/formal/", "tools/repo/", '
+                '"libs/parent/docs/", "libs/region/", "LICENSE"]\n'
+            )
             header = (
                 'monorepo_root = true\n[monorepo]\n'
                 'config_roots = ["services/*", "catalogs/public", "catalogs/content", '
-                '"studies/experimental-episodes/*", "tools/*", "services/group/*"]\n'
+                '"studies/experimental-episodes/*", "tools/*", "services/group/*", "libs/*", '
+                '"libs/team/leaf", "libs/region/child", "bad parent/*", "unsafe...parent/*", "/*"]\n'
             )
             config = repo / "mise.toml"
 
@@ -271,9 +283,15 @@ class AffectedOwnersTests(unittest.TestCase):
                 ("catalogs/other", "verify"),
                 ("studies/experimental-episodes/sample", "verify"),
                 ("services/group/nested", "verify"), ("tools/other", "verify"),
+                ("tools/formal", "verify"), ("tools/repo", "verify"), ("tools/utility", "lint"),
+                ("libs/demo", "verify ci queue"), ("libs/special", "ci queue"),
+                ("libs/team/leaf", "verify"), ("libs/team/sibling", "verify"),
+                ("libs/parent", "verify"), ("libs/region/child", "verify"),
+                ("bad parent/child", "verify"), ("unsafe...parent/child", "verify"),
+                ("libs/.config", "verify"), ("libs/.hidden", "verify"), ("LICENSE-tools", "verify"),
             ):
                 project = repo / root
-                project.mkdir(parents=True)
+                project.mkdir(parents=True, exist_ok=True)
                 (project / "mise.toml").write_text(
                     "".join(f'[tasks.{role}]\nrun = "exit 97"\n' for role in roles.split())
                 )
@@ -291,8 +309,11 @@ class AffectedOwnersTests(unittest.TestCase):
             expected = {
                 "services/local": ("verify", "verify"), "services/split": ("verify", "queue"),
                 "services/both": ("ci", "ci"), "services/only": ("ci", "ci"),
-                "catalogs/public": ("verify", "verify"),
+                "catalogs/public": ("verify", "verify"), "tools/other": ("verify", "verify"),
                 "studies/experimental-episodes/sample": ("verify", "verify"),
+                "services/group/nested": ("verify", "verify"),
+                "libs/demo": ("verify", "verify"), "libs/team/leaf": ("verify", "verify"),
+                "libs/.hidden": ("verify", "verify"),
             }
 
             def check(cut: str, wanted: dict[str, tuple[str, str]]) -> None:
@@ -320,15 +341,29 @@ class AffectedOwnersTests(unittest.TestCase):
                 ("services/only", body + '[tasks."c:verify"]\ndepends = ["//services/other:verify"]\n'),
                 ("services/local", local + '[tasks."local:ci"]\ndepends = ["//services/local:ci"]\n'
                  '[tasks."local:queue"]\ndepends = ["//services/local:queue"]\n'),
-                ("catalogs/public", body.replace("d:verify", "d:queue")),
             ):
                 with self.subTest(root=root, delta=set(bad.splitlines()) - set(body.splitlines())):
                     cut = commit(bad)
                     config.write_text(header + body)
                     check(cut, {k: v for k, v in expected.items() if k != root})
+            # A mislabeled shortcut cannot impersonate a historical route
+            # or remove the independently callable project verification.
+            for role in ("queue", "ci"):
+                with self.subTest(role=role):
+                    bad = body.replace("d:verify", f"d:{role}")
+                    cut = commit(bad)
+                    check(cut, expected)
+                    delegates = MODULE.root_delegates(tomllib.loads(bad)["tasks"])
+                    self.assertNotIn(f"d:{role}", delegates)
+                    public, = (o for o in MODULE.verification_projects(repo, cut)
+                               if o.root == "catalogs/public/")
+                    self.assertIsNone(public.delegated_by)
             absent = commit("")
-            check(absent, {"services/local": ("verify", "verify"),
-                           "services/split": ("verify", "verify"), "services/both": ("verify", "verify")})
+            # The root enables project discovery. Delegates only opt in to
+            # alternate queue/CI roles; removing them leaves bare verify tasks.
+            check(absent, {root: ("verify", "verify") for root in expected if root != "services/only"})
+            header = header.replace('"/*"', '"*"')
+            check(commit(body), {**expected, "LICENSE-tools": ("verify", "verify")})
             check(good, expected)
             MODULE.require_registered_execution_paths(["catalogs/other/doc", "studies/other/doc"], owners=())
 

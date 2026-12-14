@@ -35,7 +35,13 @@ def root_delegates(declared: dict) -> dict[str, str]:
             case {"depends": [str(target)]} if len(row) == 1 and target.startswith("//"):
                 delegates[name] = target
     counts = Counter(delegates.values())
-    return {name: target for name, target in delegates.items() if counts[target] == 1}
+    # A shortcut to verify does not witness a separate queue or CI role.
+    # Drop the misleading label, keeping the direct verifier selectable.
+    return {
+        name: target for name, target in delegates.items()
+        if counts[target] == 1
+        and not (target.endswith(":verify") and name.endswith((":queue", ":ci")))
+    }
 
 
 def load_owners(path: Path = MANIFEST_PATH) -> tuple[Owner, ...]:
@@ -170,6 +176,8 @@ def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> tuple[tuple[str, 
     return tuple(aliases)
 
 
+# Only these source trees require every changed path to have a verifier.
+# Which projects provide one comes from the committed Mise configuration.
 EXECUTABLE_OWNER_ROOTS = (
     "apps/",
     "services/",
@@ -181,9 +189,10 @@ EXECUTABLE_OWNER_ROOTS = (
 )
 
 
-# These mixed-content trees support explicitly delegated projects, without
-# making unrelated catalog or study content require an executable owner.
-_PROJECT_PARENTS = (*EXECUTABLE_OWNER_ROOTS, "catalogs/", "studies/experimental-episodes/")
+# The dedicated preflight also owns this tree on historical cuts without
+# a corresponding source region. It must not enter the project shards.
+FORMAL_ROOT = "tools/formal/"
+FORMAL_SCOPE = FORMAL_ROOT + "source-files.json"
 
 
 def _project_verifier(
@@ -204,8 +213,6 @@ def _project_verifier(
     group = prefix(verify)
     use_queue = queue in wrappers or (bool(group) and group + ":queue" in declared)
     use_ci = ci in wrappers or (bool(group) and group + ":ci" in declared)
-    if not root.startswith(EXECUTABLE_OWNER_ROOTS) and (not group or use_queue or use_ci):
-        return None
     if use_ci:
         ci_group = prefix(ci)
         if (use_queue or not has("ci") or not ci_group
@@ -247,10 +254,7 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
     for row in git("ls-tree", "-rzt", "--full-tree", commit).split(b"\0"):
         if row.startswith(b"040000 tree "):
             directory = os.fsdecode(row.split(b"\t", 1)[1])
-            parent, _, leaf = directory.rpartition("/")
-            if (parent + "/" in _PROJECT_PARENTS and "..." not in leaf
-                    and re.fullmatch(r"[a-zA-Z0-9_.-]+", leaf)):
-                directories.add(directory)
+            directories.add(directory)
             continue
         if row.endswith((b"mise.toml", b"tools/repo/owners.toml")):
             meta, path = row.split(b"\t", 1)
@@ -274,14 +278,23 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
         return ()
     configured = monorepo["config_roots"]
     regions = tomllib.loads(blobs[files[policy]].decode()).get("source_regions", []) if policy in files else []
-    excluded = (*roots, *(path for region in regions for path in region["paths"]))
-    # One directory domain for child configs and root tasks with a literal
-    # dir. Git tree membership excludes links, gitlinks and untracked paths.
-    eligible = {
-        d for d in directories
-        if (d in configured or d.rpartition("/")[0] + "/*" in configured)
-        and not any(path.startswith(d + "/") or (d + "/").startswith(path) for path in excluded)
-    }
+    excluded = {FORMAL_ROOT, *roots, *(path for region in regions for path in region["paths"])}
+
+    def eligible_directory(directory: str) -> bool:
+        # Exact roots and one trailing wildcard. Git supplied the directory
+        # segments; Mise treats a final .config as its parent's configuration.
+        parent, _, leaf = directory.rpartition("/")
+        if directory not in configured and (parent + "/*" if parent else "*") not in configured:
+            return False
+        if leaf == ".config" or "..." in directory or not re.fullmatch(r"[a-zA-Z0-9_./-]+", directory):
+            return False
+        prefix = directory + "/"
+        return not any(
+            path == directory or path.startswith(prefix) or (path.endswith("/") and prefix.startswith(path))
+            for path in excluded
+        )
+
+    eligible = {directory for directory in directories if eligible_directory(directory)}
     projects = {
         d + "/": files[d + "/mise.toml"] for d in eligible if d + "/mise.toml" in files
     }
@@ -469,16 +482,13 @@ def owners_for_paths(
     return tuple(selected)
 
 
-FORMAL_SCOPE = "tools/formal/source-files.json"
-
-
 def parse_formal_scope(text: str) -> tuple[str, ...]:
     rows = json.loads(text)
     if (not isinstance(rows, list) or not 1 <= len(rows) <= 1000
             or any(not isinstance(p, str) or not re.fullmatch(r"[A-Za-z0-9_./-]+", p)
                    or any(part in {"", ".", ".."} for part in p.split("/")) for p in rows)
             or len(set(rows)) != len(rows)
-            or not {"tools/formal/verify.py", "tools/formal/source-files.json"} <= set(rows)):
+            or not {FORMAL_ROOT + "verify.py", FORMAL_SCOPE} <= set(rows)):
         raise ValueError("invalid or incomplete Formal source scope")
     return tuple(rows)
 
@@ -498,7 +508,7 @@ def requires_core_formal_verification(paths: Iterable[str]) -> bool:
     qualified_inputs = _formal_source_files()
     return any(
         (normalized := _normalize(path)) == "mise.toml"
-        or normalized.startswith("tools/formal/")
+        or normalized.startswith(FORMAL_ROOT)
         or normalized in qualified_inputs
         for path in paths
     )

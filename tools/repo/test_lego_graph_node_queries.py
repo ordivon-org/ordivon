@@ -94,6 +94,21 @@ class NodeQueryTests(unittest.TestCase):
                 self.assertEqual(subprocess.check_output(read["argv"], cwd=self.repo),
                                  subprocess.check_output(["git", "show", f"{cut}:{target}"], cwd=self.repo))
 
+    def test_nested_project_resolves_from_the_last_planning_directory(self):
+        project = "libs/planning/reader"
+        path = project + "/planning/lego-plan-r1.json"
+        (self.repo / path).parent.mkdir(parents=True)
+        (self.repo / path).write_text(json.dumps(plan(ACTION)))
+        (self.repo / "libs/source.py").write_bytes(b"parent")
+        target = project + "/source.py"
+        (self.repo / target).write_bytes(b"child")
+        cut = self.commit(plan(ACTION))
+        ref = path + "#C01"
+        row = self.query(cut, "--node-ref", ref)["node"]
+        self.assertEqual(row["nextAction"]["path"], target)
+        self.assertEqual(row["nextAction"], row["evidenceReads"][0]["read"])
+        self.assertEqual(subprocess.check_output(row["nextAction"]["argv"], cwd=self.repo), b"child")
+
     def test_head_index_reads_only_tracked_regular_blobs(self):
         root = CLI.parents[2]
         top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=root,
