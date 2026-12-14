@@ -75,3 +75,42 @@ def test_installed_sdk_verifier_rejects_schema_drift_even_when_tools_unchanged()
     with pytest.raises(BaseExceptionGroup) as error:
         asyncio.run(module.main())
     assert "Gateway MCP tool input/output schema drift" in repr(error.value)
+
+
+def test_gateway_qualified_reads_match_original_host_sdk_and_shipped_types():
+    import subprocess
+
+    root = ROOT.parents[1]
+    source = root / "tools/repo/check_host_gateway_mcp_consumer_surface.py"
+
+    def from_host(*args):
+        return subprocess.check_output(
+            [
+                "uv",
+                "run",
+                "--isolated",
+                "--locked",
+                "--no-default-groups",
+                "--project",
+                str(ROOT.parent / "host"),
+                "python",
+                *args,
+            ],
+            cwd=root,
+            text=True,
+            timeout=120,
+        )
+
+    original = json.loads(from_host(str(source), "--emit", "host"))
+    generated = from_host(str(ROOT / "packaging/project_host_reads.py"))
+    shipped = ROOT / "src/ordivon_gateway/capabilities/host/read_outputs.py"
+    assert shipped.read_text(encoding="utf-8") == generated
+
+    async def compare():
+        async with Client(build_server(), raise_exceptions=True) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            for name in ("work.list", "message.get"):
+                assert tools[name].output_schema == original[name]["outputSchema"]
+                assert tools[name].input_schema == original[name]["inputSchema"]
+
+    asyncio.run(compare())

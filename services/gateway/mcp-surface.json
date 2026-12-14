@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "kind": "ordivon.mcp-tool-surface",
   "service": "ordivon-gateway",
-  "packageVersion": "0.10.35",
-  "surfaceEpoch": 30,
+  "packageVersion": "0.10.36",
+  "surfaceEpoch": 31,
   "tools": [
     "actor.declare",
     "artifact.read",
@@ -49,5 +49,5 @@
     "work.list",
     "work.snapshot.commit"
   ],
-  "contractDigest": "sha256:d4401d9e5485277faa93ba7aa42c1e4948e98bc48366e1db7657de6b189e9b8e"
+  "contractDigest": "sha256:c02ed39e55a2c8f70c07ba0d9c23829385d03b261daadbd7ebfd7aec78b5de37"
 }

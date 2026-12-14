@@ -28,7 +28,7 @@ def _page_fields(name):
     }
 
 
-def test_public_sdk_host_pagination_matches_owner_intervals_defaults_and_forwarding():
+def test_public_sdk_host_pagination_matches_owner_intervals_defaults_and_forwarding(host_reads):
     calls = []
 
     class RecordingOwner:
@@ -37,6 +37,8 @@ def test_public_sdk_host_pagination_matches_owner_intervals_defaults_and_forward
 
         async def call_tool(self, owner_id, tool_name, arguments):
             calls.append((owner_id, tool_name, arguments))
+            if tool_name == "work.list":
+                return host_reads["work.list"]
             return {"forwarded": tool_name}
 
     async def scenario():
