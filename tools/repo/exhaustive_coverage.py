@@ -19,6 +19,7 @@ import stat
 import subprocess
 import tomllib
 from pathlib import Path
+from typing import Literal, TypedDict
 
 
 def _source_git_env(*, local_only: bool = False) -> dict[str, str]:
@@ -131,9 +132,102 @@ FIELDS = {
 }
 
 
+class BlobRead(TypedDict):
+    path: str
+    blob: str
+    effects: list[Literal["read"]]
+    argv: list[str]
+
+
+def _blob_read(entries: dict[str, str], path: str) -> BlobRead:
+    identity = entries.get(path, "")
+    if not re.fullmatch(r"100(?:644|755):blob:[0-9a-f]{40}", identity):
+        raise ValueError(f"expected regular Git source: {path}")
+    blob = identity.rsplit(":", 1)[1]
+    return {"path": path, "blob": blob, "effects": ["read"],
+            "argv": ["git", "--no-replace-objects", "--no-lazy-fetch",
+                     "--no-optional-locks", "cat-file", "blob", blob]}
+
+
+def _next_read(entries: dict[str, str], path: str, plan: dict, node: dict) -> BlobRead | None:
+    """Only a typed source read may select an object. No shell, task or authority."""
+    action = node.get("nextAction")
+    if action is None or isinstance(action, str):
+        return None
+    owner, _, name = path.partition("/planning/")
+    version = plan.get("schemaVersion")
+    if (not owner or name != "lego-plan-r1.json" or type(version) is not int or version != 1
+            or not isinstance(action, dict) or set(action) != {"effects", "path"} or action["effects"] != ["read"]):
+        raise ValueError(f"{path}#{node['id']}: unsupported nextAction")
+    ref = action["path"]
+    if (not isinstance(ref, str) or ref != ref.strip() or "\\" in ref or ":" in ref
+            or any(part in {"", ".", ".."} for part in ref.split("/"))
+            or any(ord(c) < 32 for c in ref)):
+        raise ValueError(f"{path}#{node['id']}: expected canonical owner-relative path")
+    target = f"{owner}/{ref}"
+    project = plan.get("project")
+    evidence = project.get("sourceEvidence") if isinstance(project, dict) else None
+    if (not isinstance(evidence, list) or ref.startswith(owner + "/")
+            or evidence.count(ref) + evidence.count(target) != 1):
+        raise ValueError(f"{path}#{node['id']}: expected one sourceEvidence binding for {target}")
+    local = node.get("evidence")
+    if not isinstance(local, list) or (ref not in local and target not in local):
+        raise ValueError(f"{path}#{node['id']}: target is outside node evidence")
+    return _blob_read(entries, target)
+
+
+def _plan_paths(paths: set[str]) -> list[str]:
+    return sorted(p for p in paths if p.endswith(".json")
+                  and "lego-plan" in p.rsplit("/", 1)[-1].lower())
+
+
+def _plan_nodes(path: str, nodes: list) -> dict[str, dict]:
+    local_ids = {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            raise ValueError(f"{path}: a node is not a JSON object")
+        local = node.get("id")
+        if not isinstance(local, str) or not local:
+            raise ValueError(f"{path}: node ID is missing or empty")
+        if local in local_ids:
+            raise ValueError(f"{path}: duplicate local node ID {local}")
+        local_ids[local] = node
+    return local_ids
+
+
+def node_query(repo: Path, source: str, ref: str | None) -> dict:
+    exact_commit(repo, source, local_only=True)
+    entries = {e["path"]: e["sourceIdentity"] for e in tree(repo, source, local_only=True)}
+    paths = set(entries) if ref is None else {ref.partition("#")[0]} & entries.keys()
+    nodes = []
+    for path in _plan_paths(paths):
+        observation = _blob_read(entries, path)
+        raw = git(repo, "cat-file", "blob", observation["blob"], local_only=True)
+        obj = _strict_json(raw.decode("utf-8"), path)
+        if not isinstance(obj, dict) or "#" in path:
+            raise ValueError(f"invalid plan: {path}")
+        if not isinstance(obj.get("nodes"), list):
+            continue
+        if obj.get("kind") != "ordivon.project-lego-plan":
+            raise ValueError(f"unexpected plan kind: {path}")
+        for i, (local, node) in enumerate(_plan_nodes(path, obj["nodes"]).items()):
+            if "#" in local or local != local.strip():
+                raise ValueError(f"{path}: ambiguous local ID")
+            nodes.append({"nodeRef": f"{path}#{local}", "pointer": f"/nodes/{i}",
+                          "localId": local, "observation": observation,
+                          "nextAction": _next_read(entries, path, obj, node)})
+    result = {"sourceCut": source, "shell": False, "removeEnvironmentPrefixes": ["GIT_"],
+              "execution": "NOT_RUN", "authorityGranted": False}
+    if ref is None:
+        return {**result, "nodes": nodes}
+    hits = [row for row in nodes if row["nodeRef"] == ref]
+    if len(hits) != 1:
+        raise ValueError("expected a unique plan path#localId at the requested source cut")
+    return {**result, "node": hits[0]}
+
+
 def plans(repo: Path, source: str, source_paths: set[str]) -> dict:
-    selected = sorted(p for p in source_paths if p.endswith(".json")
-                      and "lego-plan" in p.rsplit("/", 1)[-1].lower())
+    selected = _plan_paths(source_paths)
     rows = []
     edge_rows = []
     opaque = []
@@ -143,16 +237,8 @@ def plans(repo: Path, source: str, source_paths: set[str]) -> dict:
         if not isinstance(nodes, list):
             opaque.append({"plan": path, "standing": "NON_NODE_PLAN_SHAPE", "kind": obj.get("kind")})
             continue
-        local_ids = set()
-        for node in nodes:
-            if not isinstance(node, dict):
-                raise ValueError(f"{path}: a node is not a JSON object")
-            local = node.get("id")
-            if not isinstance(local, str) or not local:
-                raise ValueError(f"{path}: node ID is missing or empty")
-            if local in local_ids:
-                raise ValueError(f"{path}: duplicate local node ID {local}")
-            local_ids.add(local)
+        local_ids = _plan_nodes(path, nodes)
+        for local, node in local_ids.items():
             shape = ("RESPONSIBILITY_NODE" if all(k in node for k in ("kind", "responsibility"))
                      else "OTHER_NODE_SHAPE")
             present = {k: declared_values(node, v) for k, v in FIELDS.items()}
@@ -742,13 +828,17 @@ def derived_problem_legos(
 
 
 def _load_strict_authority_observation_json(path: Path) -> object:
+    return _strict_json(path.read_text(encoding="utf-8"), "authority observation")
+
+
+def _strict_json(raw: str, subject: str) -> object:
     """Reject ambiguous raw JSON before evidence identity or source-cut checks.
 
     stdlib json.loads otherwise silently overwrites duplicate object members and
     admits nonstandard NaN/Infinity constants, even in ignored envelope fields.
     """
     def reject_constant(value: str) -> object:
-        raise ValueError(f"non-standard JSON constant in authority observation: {value}")
+        raise ValueError(f"non-standard JSON constant in {subject}: {value}")
 
     def finite_float(token: str) -> float:
         # 1e309 is legal JSON syntax but Python decodes it to Infinity without
@@ -757,19 +847,19 @@ def _load_strict_authority_observation_json(path: Path) -> object:
 
         value = float(token)
         if not math.isfinite(value):
-            raise ValueError("non-standard nonfinite authority observation JSON number")
+            raise ValueError(f"non-standard nonfinite {subject} JSON number")
         return value
 
     def unique_members(pairs: list[tuple[str, object]]) -> dict:
         result: dict[str, object] = {}
         for key, value in pairs:
             if key in result:
-                raise ValueError(f"duplicate authority observation JSON field: {key}")
+                raise ValueError(f"duplicate {subject} JSON field: {key}")
             result[key] = value
         return result
 
     return json.loads(
-        path.read_text(encoding="utf-8"),
+        raw,
         parse_constant=reject_constant, parse_float=finite_float,
         object_pairs_hook=unique_members,
     )
@@ -2045,7 +2135,21 @@ def main() -> int:
     parser.add_argument("--cell-max-depth", type=int, default=6)
     parser.add_argument("--lookup-path", action="append", default=[],
                         help="small exact-Git source/path query; repeat for multiple files")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--node-index", action="store_true",
+                           help="list pinned Git reads for declared nodes")
+    selection.add_argument("--node-ref", help="one pinned node read by exact plan path#localId")
     args = parser.parse_args()
+    if args.node_index or args.node_ref is not None:
+        if any(value != parser.get_default(key) for key, value in vars(args).items()
+               if key not in {"source_cut", "repo", "node_index", "node_ref"}):
+            parser.error("node reads are separate from other projections")
+        try:
+            result = node_query(args.repo, args.source_cut, args.node_ref)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, sort_keys=True))
+        return 0
     if args.scope_census:
         if (args.problem_legos or args.reference_path or args.inverse_doc_prefix
                 or args.inverse_doc_after is not None or args.inverse_doc_limit != 48

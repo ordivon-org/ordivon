@@ -41,7 +41,12 @@
         "Retired document currentness, one-off first-contact evaluators and historical live-view tools are not source-of-truth; existing architecture checker remains and a negative CDC rejects their reintroduction.",
         "ROOT_UNOWNED means no matching path in the protected SourceCut Owner manifest, not an inferred root Owner. For those paths the graph partitions exact local/remote tip presence into BOTH_PRESENT, LOCAL_ONLY, REMOTE_ONLY and BOTH_ABSENT; none establishes consumer equivalence or branch-retirement permission."
       ],
-      "nextAction": "Per-Owner Consumer-Driven Contract qualification of surviving divergent histories; no redundant Git scanner.",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "test_source_history_legos.py"
+      },
       "consumerBindings": [
         "tools/repo/test_source_history_identity.py::source_history_legos.history",
         "tools/repo/test_architecture_docs.py::test_git01_graph_projection_has_exact_repository_owner_lego_registration"
@@ -98,7 +103,12 @@
         "Typed LEGO slice blockers must form a well-founded prerequisite DAG; self-cycles and mutual deadlocks fail the current Owner source-bound graph gate.",
         "The existing full repository validation rechecks every registered plan on every invocation, including acceptance-only edits; real consumer/currentness proof remains separate."
       ],
-      "nextAction": "Reuse existing native source-bound validator; no duplicate graph, custom DSL, or new proof runtime.",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "owner_lego_graph_contract.py"
+      },
       "consumerBindings": [
         "tools/repo/test_architecture_docs.py::validate_formal_issue_census",
         "tools/repo/test_architecture_docs.py::test_repository_validation_rechecks_all_registered_plans"
