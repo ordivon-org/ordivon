@@ -2034,6 +2034,33 @@ class ConvergencePlanTests(unittest.TestCase):
             "//platform/workstation:ci", "formal:verify",
         ])
 
+    def test_native_migration_impact_is_exact_and_bidirectional(self) -> None:
+        migration = (
+            "services/runtime/crates/ordivon-runtime-core/sql/"
+            "pg_workspace_activity_generation_r1.sql"
+        )
+        playbook = "platform/workstation/ansible/postgresql-backup.yml"
+        graph = MODULE.load_dependency_graph()
+        self.assertNotIn("//services/runtime", graph["//platform/workstation"])
+        self.assertNotIn("//platform/workstation", graph["//services/runtime"])
+        for path in (migration, playbook):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertTrue({"//services/runtime", "//platform/workstation"} <= set(plan["verificationOwners"]))
+                self.assertIn("//services/runtime:verify", plan["queueVerifyTasks"])
+                self.assertIn("//platform/workstation:ci", plan["queueVerifyTasks"])
+                self.assertNotIn("//platform/workstation", plan["taskLocalTestConsumers"])
+                MODULE.validate_queue_task_selection(
+                    plan["verificationOwners"], plan["queueVerifyTasks"], [path],
+                )
+        for path, absent in (
+            ("services/runtime/crates/ordivon-runtime-core/src/lib.rs", "//platform/workstation"),
+            ("platform/workstation/tests/test_workstation_consequences.py", "//services/runtime"),
+        ):
+            with self.subTest(unrelated=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertNotIn(absent, plan["verificationOwners"])
+
     def test_workstation_environment_fixtures_are_directed_test_consumers(self) -> None:
         """Test-only Game/Media path readings do not create product SCCs."""
         graph = MODULE.load_dependency_graph()

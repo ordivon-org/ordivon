@@ -60,7 +60,7 @@ def check_project_source(path: Path, directory: Path, role: str) -> None:
     raise ValueError(f"native project source mismatch: {directory}:{role}={path}")
 
 
-def qualify(repo: Path) -> Callable[[], None]:
+def qualify(repo: Path, *, formal: bool = False) -> Callable[[], None]:
     """Check native inputs and return a final drift check for later native reads."""
     repo = repo.resolve()
 
@@ -113,6 +113,9 @@ def qualify(repo: Path) -> Callable[[], None]:
 
     manifests = {name for name in entries if name.rpartition("/")[2] in PROJECT_MANIFESTS}
     scripts = {name for name in entries if "mise-tasks/" in name and project_script(Path(name))}
+    if formal:
+        manifests = {"mise.toml", "tools/formal/mise.toml"}
+        scripts = set()
     if not manifests:
         raise ValueError("no native Mise task manifests in Git HEAD")
     directories = sorted(
@@ -120,6 +123,8 @@ def qualify(repo: Path) -> Callable[[], None]:
         | {(repo / name).parent.parent for name in scripts}
     )
     watched = manifests | scripts
+    if formal:
+        watched.add("tools/formal/verify.py")
     load([oid(name) for name in sorted(watched)])
 
     def recheck() -> None:
@@ -143,16 +148,17 @@ def qualify(repo: Path) -> Callable[[], None]:
             raise ValueError("Git HEAD changed during qualification")
 
     recheck()
-    for directory in directories:
+    for directory in ([repo / "tools/formal"] if formal else directories):
         native = subprocess.run(
             ["mise", "--cd", str(directory), "config", "ls", "--json"],
-            cwd=repo, capture_output=True, text=True, check=False, timeout=15,
+            cwd=repo, capture_output=True, text=True, check=False, timeout=20 if formal else 15,
         )
         if native.returncode:
             raise ValueError("native Mise config resolver failed for " + str(directory))
         loaded = json.loads(native.stdout)
         if not isinstance(loaded, list):
             raise ValueError("invalid native Mise config result")
+        in_repo = set()
         for item in loaded:
             if not isinstance(item, dict) or not isinstance(item.get("path"), str):
                 raise ValueError("invalid native Mise config entry")
@@ -167,15 +173,24 @@ def qualify(repo: Path) -> Callable[[], None]:
                 raise ValueError("unqualified native Mise config link")
             check(relative.as_posix())
             watched.add(relative.as_posix())
+            in_repo.add(relative.as_posix())
+        if formal and not manifests <= in_repo:
+            raise ValueError("required Formal Mise configs not actually loaded")
     recheck()
     return recheck
 
 
 def main() -> int:
+    if sys.argv[1:] not in ([], ["--formal"]):
+        print("usage: ci_mise_source_witness.py [--formal]", file=sys.stderr)
+        return 43
+    formal = sys.argv[1:] == ["--formal"]
     try:
-        qualify(Path.cwd())
+        qualify(Path.cwd(), formal=formal)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        print("ERROR: nested Mise task source differs from exact Git HEAD: "
+        scope = ("effective Formal Mise config differs from Git HEAD" if formal
+                 else "nested Mise task source differs from exact Git HEAD")
+        print("ERROR: " + scope + ": "
               + str(exc), file=sys.stderr)
         return 43
     return 0

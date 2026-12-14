@@ -1,0 +1,22 @@
+# Exact local operator package SourceCut: a0ac40ddc3ca9a420f097e27c039284b310d8491
+pkgname=ordivon-runtime-pg-operator
+pkgver=0.1.2.ra0ac40ddc3ca
+pkgrel=2
+pkgdesc='Ordivon independent PostgreSQL Runtime release control plane'
+arch=('any')
+license=('Apache-2.0')
+depends=('python' 'python-psycopg' 'git' 'systemd' 'postgresql')
+options=('!strip' '!debug')
+source=('ordivon-runtime-pg-operator-0.1.2.ra0ac40ddc3ca.tar.gz')
+sha256sums=('c3ac6188a47ea242e741889365e2bdaed479ecb678af87e350e284ff0fe3bb4c')
+package() {
+  local src="$srcdir/source/services/runtime"
+  local dest="$pkgdir/usr/local/libexec/ordivon/pg-release-operator"
+  install -d -m700 "$dest"
+  install -m755 "$src/scripts/ordivon-runtime-deploy" "$src/scripts/ordivon-runtime-pg-operator" "$src/scripts/ordivon-runtime-pg-release-dispatch" "$dest/"
+  install -m644 "$src/scripts/ordivon_runtime_pg_operator.py" "$src/scripts/mcp_probe.py" "$dest/"
+  install -Dm644 "$src/packaging/systemd/ordivon-runtime-pg-release-dispatch.service" "$pkgdir/usr/lib/systemd/system/ordivon-runtime-pg-release-dispatch.service"
+  install -Dm644 "$src/packaging/systemd/ordivon-runtime-pg-release-dispatch.timer" "$pkgdir/usr/lib/systemd/system/ordivon-runtime-pg-release-dispatch.timer"
+  sed -i 's|/opt/ordivon/runtime-pg-operator/.venv/bin/python -B|/usr/bin/python3 -B|' "$pkgdir/usr/lib/systemd/system/ordivon-runtime-pg-release-dispatch.service"
+  install -Dm644 "$src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
