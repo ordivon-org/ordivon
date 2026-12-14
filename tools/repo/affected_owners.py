@@ -23,6 +23,8 @@ class Owner:
     root: str
     task: str
     queue_task: str
+    task_source: str = field(default="mise.toml", kw_only=True)
+    queue_source: str = field(default="mise.toml", kw_only=True)
     # Only the queried Git tree can witness a retired route's root wrapper.
     delegated_by: str | None = field(default=None, kw_only=True, compare=False)
 
@@ -196,17 +198,14 @@ FORMAL_SCOPE = FORMAL_ROOT + "source-files.json"
 
 
 def _project_verifier(
-    root: str, tasks: dict, wrappers: dict[str, str], declared: dict,
+    root: str, tasks: dict[str, str], wrappers: dict[str, str], declared: dict,
 ) -> Owner | None:
     name = "//" + root[:-1]
-    verify, queue, ci = (name + ":" + role for role in ("verify", "queue", "ci"))
+    verify, queue, ci = name + ":verify", name + ":queue", name + ":ci"
 
     def prefix(target: str) -> str:
         label, _, suffix = wrappers.get(target, "").rpartition(":")
         return label if suffix == target.rpartition(":")[2] else ""
-
-    def has(role: str) -> bool:
-        return isinstance(tasks.get(role), (str, list, dict))
 
     # Local utility names do not change selection. Only explicit root routes
     # can select a distinct CI or queue entry, never a mismatched pair.
@@ -215,16 +214,18 @@ def _project_verifier(
     use_ci = ci in wrappers or (bool(group) and group + ":ci" in declared)
     if use_ci:
         ci_group = prefix(ci)
-        if (use_queue or not has("ci") or not ci_group
+        if (use_queue or "ci" not in tasks or not ci_group
                 or ("verify" in tasks and ci_group != group)
                 or ("verify" not in tasks and ci_group + ":verify" in wrappers.values())):
             return None
-        return Owner(name, root, ci, ci, delegated_by=wrappers[ci])
-    if not has("verify"):
+        return Owner(name, root, ci, ci, task_source=tasks["ci"],
+                     queue_source=tasks["ci"], delegated_by=wrappers[ci])
+    if "verify" not in tasks:
         return None
-    if use_queue and (not has("queue") or not group or prefix(queue) != group):
+    if use_queue and ("queue" not in tasks or not group or prefix(queue) != group):
         return None
-    return Owner(name, root, verify, queue if use_queue else verify, delegated_by=wrappers.get(verify))
+    return Owner(name, root, verify, queue if use_queue else verify, task_source=tasks["verify"],
+                 queue_source=tasks["queue" if use_queue else "verify"], delegated_by=wrappers.get(verify))
 
 
 def _native_verifiers(repo: Path, revision: str, roots: tuple[str, ...]) -> tuple[Owner, ...]:
@@ -249,6 +250,7 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
         )
 
     files = {}
+    scripts = set()
     directories = set()
     policy = "tools/repo/owners.toml"
     for row in git("ls-tree", "-rzt", "--full-tree", commit).split(b"\0"):
@@ -256,6 +258,8 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
             directory = os.fsdecode(row.split(b"\t", 1)[1])
             directories.add(directory)
             continue
+        if b"/mise-tasks/" in row and row.startswith(b"100755 blob "):
+            scripts.add(os.fsdecode(row.split(b"\t", 1)[1]))
         if row.endswith((b"mise.toml", b"tools/repo/owners.toml")):
             meta, path = row.split(b"\t", 1)
             mode, kind, oid = meta.split()
@@ -264,9 +268,9 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
     if "mise.toml" not in files:
         return ()
     if __package__:
-        from .ci_mise_source_witness import load_git_blobs
+        from .ci_mise_source_witness import PROJECT_MANIFESTS, PROJECT_ROLES, load_git_blobs
     else:
-        from ci_mise_source_witness import load_git_blobs
+        from ci_mise_source_witness import PROJECT_MANIFESTS, PROJECT_ROLES, load_git_blobs
 
     blobs: dict[bytes, bytes] = {}
     load_git_blobs(git, [files[key] for key in ("mise.toml", policy) if key in files], blobs)
@@ -295,10 +299,35 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
         )
 
     eligible = {directory for directory in directories if eligible_directory(directory)}
-    projects = {
-        d + "/": files[d + "/mise.toml"] for d in eligible if d + "/mise.toml" in files
-    }
-    load_git_blobs(git, list(projects.values()), blobs)
+    manifests = [d + "/" + filename for d in sorted(eligible) for filename in PROJECT_MANIFESTS
+                 if d + "/" + filename in files]
+    load_git_blobs(git, [files[path] for path in manifests], blobs)
+
+    # Native Mise versions disagree on precedence between same-name TOML
+    # and file tasks. Resolve one Git source per role, never by load order.
+    projects: dict[str, dict[str, str]] = {}
+
+    def bind(root: str, role: str, path: str) -> None:
+        tasks = projects.setdefault(root, {})
+        if role in tasks:
+            raise ValueError(f"ambiguous task {root}:{role} in {tasks[role]} and {path}")
+        tasks[role] = path
+
+    for path in manifests:
+        root = path.rpartition("/")[0] + "/"
+        tasks = tomllib.loads(blobs[files[path]].decode()).get("tasks", {})
+        if isinstance(tasks, dict):
+            for role in PROJECT_ROLES:
+                if isinstance(tasks.get(role), (str, list, dict)):
+                    bind(root, role, path)
+    for path in sorted(scripts):
+        directory, _, filename = path.rpartition("/mise-tasks/")
+        role, dot, suffix = filename.partition(".")
+        # File stems are candidates. The native resolver must still return
+        # this exact role, file and directory on the queue platform.
+        if (directory in eligible and role in PROJECT_ROLES
+                and (not dot or re.fullmatch(r"[a-zA-Z0-9_-]+", suffix))):
+            bind(directory + "/", role, path)
     declared = config.get("tasks", {})
     if not isinstance(declared, dict):
         declared = {}
@@ -317,9 +346,8 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
                 if root in projects:
                     raise ValueError("conflicting project and explicit root verify task")
                 result.append(Owner(label, root, task, task))
-    for root, oid in sorted(projects.items()):
-        tasks = tomllib.loads(blobs[oid].decode()).get("tasks")
-        if isinstance(tasks, dict) and (project := _project_verifier(root, tasks, wrappers, declared)):
+    for root, tasks in sorted(projects.items()):
+        if project := _project_verifier(root, tasks, wrappers, declared):
             result.append(project)
     return _unique_projects(tuple(result))
 

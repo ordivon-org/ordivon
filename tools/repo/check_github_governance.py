@@ -8,6 +8,7 @@ from pathlib import Path
 
 import yaml
 from affected_owners import verification_projects
+from ci_mise_source_witness import check_project_source, project_script
 from github_governance.codeowners import active_rooted_codeowners
 from github_governance.codeql import validate_monorepo_codeql
 from github_governance.dependency_coverage import configured_dirs, update_for
@@ -262,16 +263,19 @@ def main() -> int:
             f"project root does not exist or is indirect: {project.name}={project.root}"
         )
         if project.name.startswith("//"):
-            manifest = directory / "mise.toml"
-            assert manifest.is_file() and not manifest.is_symlink(), f"missing native manifest: {project.root}"
-            tasks = tomllib.loads(manifest.read_text(encoding="utf-8")).get("tasks", {})
             prefix = f"//{project.root.rstrip('/')}:"
-            for task in dict.fromkeys((project.task, project.queue_task)):
-                assert task.startswith(prefix) and isinstance(tasks, dict) and isinstance(
-                    tasks.get(task.removeprefix(prefix)), (str, list, dict)
-                ), (
-                    f"missing native project task: {task}"
-                )
+            for task, source in dict.fromkeys((
+                (project.task, project.task_source), (project.queue_task, project.queue_source)
+            )):
+                assert task.startswith(prefix), f"misbound native project task: {task}"
+                role = task.removeprefix(prefix)
+                path = ROOT / source
+                check_project_source(path, directory, role)
+                if not project_script(path):
+                    tasks = tomllib.loads(path.read_text(encoding="utf-8")).get("tasks", {})
+                    assert isinstance(tasks, dict) and isinstance(tasks.get(role), (str, list, dict)), (
+                        f"missing native project task: {task}"
+                    )
         else:
             for task in dict.fromkeys((project.task, project.queue_task)):
                 row = mise_config.get("tasks", {}).get(task)

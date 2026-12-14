@@ -1521,6 +1521,71 @@ exit 0
             finally:
                 report.write_bytes(before)
 
+    def test_gateway_selection_and_execution_follow_the_same_project_after_rename(self):
+        import os
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+        scripts = {step["name"]: step["run"] for step in required_ci_steps(workflow)
+                   if "run" in step and "name" in step}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            repo = root / "checkout"
+            subprocess.run(["git", "clone", "-q", "--shared", str(ROOT), str(repo)],
+                           capture_output=True, check=True, timeout=35)
+
+            def commit():
+                subprocess.run(["git", "add", "-f", "mise.toml", "tools/repo/dependency_contracts.toml",
+                                "services/runtime/scripts/tla-formal", "services/unrelated/probe"],
+                               cwd=repo, check=True)
+                subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@local.invalid",
+                                "commit", "-qm", "fixture"], cwd=repo, check=True)
+                return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+            config = repo / "mise.toml"
+            config.write_text(config.read_text().replace('[tasks."gateway:verify"]', '[tasks."edge:verify"]\nalias = "edge-legacy:verify"')
+                              + '\n[tasks."gateway:verify"]\ndir = "services/unrelated"\nrun = "exit 91"\n')
+            contract = repo / "tools/repo/dependency_contracts.toml"
+            contract.write_text(contract.read_text().replace('_owner = "gateway"', '_owner = "edge"'))
+            (repo / "services/unrelated").mkdir()
+            (repo / "services/unrelated/probe").touch()
+            base = commit()
+            (repo / "services/runtime/scripts/tla-formal").write_text('#!/bin/sh\necho "$1" >> "$TRACE"\n')
+            head = commit()
+            output, trace = root / "output", root / "trace"
+            env = dict(os.environ, RUNNER_TEMP=folder, GITHUB_SHA=head, EVENT_HEAD=head,
+                       EVENT_NAME="merge_group", MERGE_GROUP_BASE=base, MERGE_GROUP_HEAD=head,
+                       GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(root / "summary"),
+                       MISE_TRUSTED_CONFIG_PATHS=str(repo), MISE_OFFLINE="1", MISE_AUTO_INSTALL="0",
+                       MISE_NOT_FOUND_AUTO_INSTALL="0", TRACE=str(trace))
+            env.pop("GITHUB_TOKEN", None)
+
+            def run(step, **extra):
+                script = scripts[step].replace("$" + "{{ needs.root-preflight.outputs.formal }}",
+                                               "false").replace("$" + "{{ github.run_id }}", "12345")
+                stub = ('mise() { case "$1" in run|--cd) echo "$2" >> "$TRACE";; '
+                        '*) command mise "$@";; esac; }\n')
+                trace.write_text("")
+                result = subprocess.run(["bash", "-c", stub + script], cwd=repo,
+                                        env=dict(env, **extra), capture_output=True, text=True, timeout=45)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return trace.read_text().splitlines()
+
+            self.assertEqual(run("Select affected owners"), [])
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            tasks = [task for lane in json.loads(fields["shards"])["include"] for task in lane["tasks"]]
+            self.assertEqual(fields["gateway_observation_formal"], "true")
+            self.assertEqual(tasks.count("edge:verify"), 1)
+            self.assertNotIn("gateway:verify", tasks)
+            for task, installs, extra in (("edge:verify", ["platform/security"], ["ensure", "gateway:formal:verify"]),
+                                          ("gateway:verify", [], [])):
+                with self.subTest(task=task):
+                    settings = {"OWNER_TASKS_JSON": json.dumps([task])}
+                    self.assertEqual(run("Preinstall selected Owner tools with native mise", **settings), installs)
+                    for value in ("true", "false"):
+                        calls = run("Verify affected owners", **settings, GATEWAY_OBSERVATION_FORMAL=value)
+                        self.assertEqual(calls, [task] + (extra if value == "true" else []))
+
     def test_unregistered_mise_projects_reach_the_native_queue_once(self) -> None:
         import os
         import yaml

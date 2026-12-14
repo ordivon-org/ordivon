@@ -126,10 +126,19 @@ jobs:
               python3 tools/repo/convergence_plan.py --base "$base" --head "$head" > "$plan"
               gateway_witness=$(python3 - "$plan" <<'PY'
           import json, sys
+          sys.path.insert(0, "tools/repo")
+          import affected_owners
+          import convergence_plan
+
           with open(sys.argv[1], encoding="utf-8") as handle:
               plan = json.load(handle)
           required = plan["gatewayOwnerObservationFormal"]
-          if type(required) is not bool or (required and "gateway" not in plan["verificationOwners"]):
+          gateway = convergence_plan.gateway_observation_project(
+              affected_owners.verification_projects(), plan["changedPaths"]
+          )
+          if required is not (gateway is not None) or (gateway is not None and (
+              gateway.name not in plan["verificationOwners"] or gateway.queue_task not in plan["queueVerifyTasks"]
+          )):
               raise SystemExit("invalid Gateway witness selection")
           print(str(required).lower())
           PY
@@ -785,7 +794,7 @@ jobs:
           set -euo pipefail
           # GitHub's matrix data is a JSON array from the verified preflight.
           # No word splitting, eval, shell sourcing, or loss of owner identity.
-          python3 - "$RUNNER_TEMP/ordivon-affected-tasks.txt" <<'PYTASKS'
+          gateway_task=$(python3 - "$RUNNER_TEMP/ordivon-affected-tasks.txt" <<'PYTASKS'
           import json
           import os
           import sys
@@ -799,13 +808,15 @@ jobs:
               raise SystemExit("invalid Owner shard task identities")
           if len(tasks) != len(set(tasks)):
               raise SystemExit("duplicate Owner shard task")
-          allowed = {project.queue_task for project in affected_owners.verification_projects()}
-          if set(tasks) - allowed:
+          allowed = {project.queue_task: project.root for project in affected_owners.verification_projects()}
+          if set(tasks) - allowed.keys():
               raise SystemExit("unknown verification task in shard")
           Path(sys.argv[1]).write_text(
               "".join(task + "\n" for task in tasks), encoding="utf-8"
           )
+          print(next((task for task in tasks if allowed[task] == "services/gateway/"), ""))
           PYTASKS
+          )
           while IFS= read -r task || [[ -n "$task" ]]; do
             [[ -z "$task" ]] && continue
             if [[ "$task" == "formal:verify" ]]; then
@@ -887,7 +898,7 @@ jobs:
             else
               mise run "$task" </dev/null
             fi
-            if [[ "$task" == "gateway:verify" ]]; then
+            if [[ "$task" == "$gateway_task" ]]; then
               case "$GATEWAY_OBSERVATION_FORMAL" in
                 true)
                   services/runtime/scripts/tla-formal ensure >/dev/null

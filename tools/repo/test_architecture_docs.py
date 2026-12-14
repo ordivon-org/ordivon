@@ -154,10 +154,10 @@ def _assert_native_owner_routes(root: Path) -> None:
     for project in projects:
         directory = root / project.root
         assert directory.is_dir() and directory.resolve() == directory, project.root
-        for name in {project.task, project.queue_task}:
+        for name, source in ((project.task, project.task_source), (project.queue_task, project.queue_source)):
             local = name.startswith("//")
             entry = tasks.get(name if local else "//:" + name)
-            assert entry and Path(entry["source"]) == (directory if local else root) / "mise.toml", name
+            assert entry and Path(entry["source"]) == root / source, name
             if project not in declared:
                 assert Path(entry["dir"]) == directory, name
                 if name == "chaoxing-autosign:verify":
@@ -169,6 +169,28 @@ def _assert_native_owner_routes(root: Path) -> None:
 
 def test_project_routes_match_native_mise() -> None:
     _assert_native_owner_routes(ROOT)
+
+
+def test_native_routes_can_split_mise_sources_without_an_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MISE_TRUSTED_CONFIG_PATHS", str(tmp_path))
+    policy = tmp_path / "tools/repo/owners.toml"
+    policy.parent.mkdir(parents=True)
+    policy.write_text('schema_version = 1\ntruth_role = "repository-mechanics-only-not-domain-authority"\n')
+    (tmp_path / "mise.toml").write_text(
+        'monorepo_root = true\n[monorepo]\nconfig_roots = ["packages/*"]\n'
+        '[tasks."test:verify"]\ndepends = ["//packages/test:verify"]\n'
+        '[tasks."test:queue"]\ndepends = ["//packages/test:queue"]\n'
+    )
+    for relative in ("test/mise-tasks/queue", "bare/mise-tasks/verify.sh"):
+        script = tmp_path / "packages" / relative
+        script.parent.mkdir(parents=True)
+        script.write_text("#!/bin/sh\nexit 1\n")
+        script.chmod(0o755)
+    (tmp_path / "packages/test/.mise.toml").write_text('[tasks.verify]\nrun = "exit 1"\n')
+    _record_plan_fixture(tmp_path)
+    _assert_native_owner_routes(tmp_path)
 
 
 @pytest.mark.parametrize("wrong", ["//other:queue", "//consumer:missing", None])
@@ -1219,10 +1241,12 @@ def _record_plan_fixture(root: Path) -> None:
 
 def _copy_verification_fixture(source: Path, paths: tuple[str, ...]) -> None:
     """Give the candidate its own Git-bound registry and direct Mise projects."""
+    import shutil
     from tools.repo.affected_owners import verification_projects
 
     projects = verification_projects(ROOT)
-    direct = [project.root + "mise.toml" for project in projects if project.task.startswith("//")]
+    direct = sorted({path for project in projects if project.task.startswith("//")
+                     for path in (project.task_source, project.queue_source)})
     for project in projects:
         if not project.task.startswith("//"):
             directory = source / project.root
@@ -1231,7 +1255,7 @@ def _copy_verification_fixture(source: Path, paths: tuple[str, ...]) -> None:
     for relative in ("tools/repo/owners.toml", "mise.toml", *direct, *paths):
         target = source / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((ROOT / relative).read_bytes())
+        shutil.copy(ROOT / relative, target)
     _record_plan_fixture(source)
 
 
