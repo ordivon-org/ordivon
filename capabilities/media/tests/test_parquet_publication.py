@@ -58,6 +58,61 @@ class PublicationBoundary(unittest.TestCase):
                 self.assertEqual(output.read_bytes(), b"prior")
                 self.assertEqual(list(output.parent.iterdir()), [output])
 
+    def test_receipt_gate_preserves_mode_rejects_symlinks_and_cleans_timeout(self):
+        publish = runpy.run_path(str(MEDIA / "scripts/produce-parquet.py"))["publish"]
+        data = b"candidate"
+        report = json.dumps(
+            {
+                "status": "PASS",
+                "contract": {"sha256": hashlib.sha256(b"{}").hexdigest()},
+                "artifact": {"sha256": hashlib.sha256(data).hexdigest()},
+            }
+        )
+        with tempfile.TemporaryDirectory() as td:
+            output = Path(td) / "prior.parquet"
+            output.write_bytes(b"prior")
+            output.chmod(0o604)
+            with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("verifier", 1)):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    publish(output, b"{}", lambda stream: stream.write(data))
+            self.assertEqual(output.read_bytes(), b"prior")
+            self.assertEqual(list(output.parent.iterdir()), [output])
+            with mock.patch(
+                "subprocess.run", return_value=subprocess.CompletedProcess([], 0, report)
+            ):
+                publish(output, b"{}", lambda stream: stream.write(data))
+                self.assertEqual(output.read_bytes(), data)
+                self.assertEqual(output.stat().st_mode & 0o777, 0o604)
+                alias = output.with_name("alias")
+                alias.symlink_to(output)
+                with self.assertRaises(OSError):
+                    publish(alias, b"{}", lambda stream: stream.write(data))
+                self.assertTrue(alias.is_symlink())
+                self.assertEqual(set(output.parent.iterdir()), {output, alias})
+
+    def test_plan_requires_source_verifier_and_materialized_carrier(self):
+        for missing in (
+            ".venv/bin/python",
+            "scripts/produce-parquet.py",
+            "artifact/scripts/artifact_dataset.py",
+        ):
+
+            def require_existing(path):
+                if path.endswith(missing):
+                    raise FileNotFoundError(path)
+                return path
+
+            with (
+                self.subTest(missing=missing),
+                mock.patch(
+                    "ordivon_studio.equipment._require_existing", side_effect=require_existing
+                ),
+                self.assertRaises(FileNotFoundError),
+            ):
+                compile_operation(
+                    "pyarrow", "dataset.export.parquet", {"output": "x", "schema": "z", "rows": "y"}
+                )
+
 
 class ParquetPublication(unittest.TestCase):
     def setUp(self):
@@ -91,6 +146,7 @@ class ParquetPublication(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=30,
+            umask=0o027,
         )
         after = self.digest()
         self.assertEqual(set(self.output.parent.iterdir()), {self.output} if after else set())
@@ -111,7 +167,10 @@ class ParquetPublication(unittest.TestCase):
     def test_qualified_replacement_and_no_partial_first_publish(self):
         self.write([self.row, self.row], success=False)
         self.write([self.row], success=True)
+        self.assertEqual(self.output.stat().st_mode & 0o777, 0o640)
+        self.output.chmod(0o604)
         self.write([self.row, dict(self.row, id=2)], success=True)
+        self.assertEqual(self.output.stat().st_mode & 0o777, 0o604)
         self.write([dict(self.row, id=None)], success=False)
         self.write([self.row, self.row], success=False)
         self.write([], success=False)
