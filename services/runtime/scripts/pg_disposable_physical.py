@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager, nullcontext
+from enum import Enum
 from pathlib import Path
 
 if __package__:
@@ -190,9 +191,19 @@ def compile_pg_test_binary(cargo: str, env: dict[str, str], *, quint: bool = Fal
     return binary, native.sha256(binary)
 
 
-def run_systemd_witness(binary: Path, case: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+class SystemdPartition(Enum):
+    DIRECT = ()
+    DISPOSABLE = (("root", ROOT_RUNNER_CASE),)
+    HOSTED = (("root", ROOT_RUNNER_CASE), ("cache", CACHE_CASE))
+
+
+def run_systemd_witness(
+    binary: Path, case: str, env: dict[str, str], *, partition: SystemdPartition,
+) -> subprocess.CompletedProcess[str]:
     """Keep the privileged Runner and the unprivileged private PID fixture distinct."""
     witness = case.rsplit("::", 1)[-1]
+    if not any(witness == name for _, name in partition.value):
+        raise ValueError("unexpected native systemd witness for partition")
     properties = []
     if witness == CACHE_CASE:
         # The fixture creates all consumers inside this PID namespace. A
@@ -204,8 +215,6 @@ def run_systemd_witness(binary: Path, case: str, env: dict[str, str]) -> subproc
             raise ValueError("cache fixture requires ordinary hosted identity and disposable PG socket")
         properties = [f"--property=User={uid}", f"--property=Group={gid}", "--property=PrivatePIDs=yes",
                       f"--setenv=ORDIVON_TEST_PRIVATE_PID_UID={uid}", f"--setenv=ORDIVON_PG_TEST_DSN={dsn}"]
-    elif witness != ROOT_RUNNER_CASE:
-        raise ValueError("unknown native systemd witness")
     systemd = shutil.which("systemd-run")
     if not systemd:
         raise RuntimeError("native systemd carrier unavailable")
@@ -228,13 +237,15 @@ def run_systemd_witness(binary: Path, case: str, env: dict[str, str]) -> subproc
         # Authorization is provided by the existing system manager, not by
         # this adapter. Failure is not a skipped witness or an alternate path.
         manager = [systemd]
-        if os.geteuid() != 0 and os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+        if (partition is SystemdPartition.HOSTED and os.geteuid() != 0
+                and os.environ.get("GITHUB_ACTIONS") == "true"
+                and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"):
             native_admin = shutil.which("sudo")
             if not native_admin:
                 raise RuntimeError("hosted native system manager authorization unavailable")
             manager = [native_admin, "-n", "--", systemd]
         result = subprocess.run(
-            [*manager, "--wait", "--pipe", "--collect", "--quiet",
+            [*manager, "--no-ask-password", "--wait", "--pipe", "--collect", "--quiet",
              "--property=Type=exec", "--property=PrivateNetwork=yes",
              "--property=ProtectSystem=strict", "--property=ProtectHome=yes",
              "--property=NoNewPrivileges=yes", "--property=CapabilityBoundingSet=",
@@ -252,7 +263,7 @@ def run_systemd_witness(binary: Path, case: str, env: dict[str, str]) -> subproc
 
 def verify_native_selection(
     compiled: tuple[Path, str], env: dict[str, str],
-    *, identity: str | None = None, systemd_root: bool = False,
+    *, identity: str | None = None, partition: SystemdPartition = SystemdPartition.DIRECT,
 ) -> int:
     """List and execute one Cargo-selected libtest artifact without rebuilding."""
     binary, digest = compiled
@@ -301,13 +312,17 @@ def verify_native_selection(
             raise RuntimeError(f"native PostgreSQL test failed (exit={result.returncode})")
         return native.exact_test_count(result.stdout, cases)
 
-    if systemd_root:
+    if partition is not SystemdPartition.DIRECT:
         if identity is not None:
             raise ValueError("native systemd partition belongs to the full inventory")
-        roots = frozenset(case for case in expected if case.rsplit("::", 1)[-1] == ROOT_RUNNER_CASE)
-        cache = frozenset(case for case in expected if case.rsplit("::", 1)[-1] == CACHE_CASE)
-        ordinary = expected - roots - cache
-        if len(roots) != 1 or len(cache) != 1 or not ordinary:
+        # The Runner requires a real manager invocation even in a local shell.
+        # Only the hosted cache test needs a private PID namespace and CI DSN.
+        managed = {
+            lane: frozenset(case for case in expected if case.rsplit("::", 1)[-1] == name)
+            for lane, name in partition.value
+        }
+        ordinary = expected.difference(*managed.values())
+        if not ordinary or any(len(cases) != 1 for cases in managed.values()):
             raise ValueError("missing or ambiguous native systemd witness")
         # A completed test failure must not hide another carrier's verdict.
         # Artifact drift or an execution exception still stops qualification.
@@ -321,9 +336,9 @@ def verify_native_selection(
                 return 0
 
         count = observe("ordinary", run(*sorted(ordinary), "--exact", "--ignored", "--test-threads=1"), ordinary)
-        for lane, cases in (("root", roots), ("cache", cache)):
+        for lane, cases in managed.items():
             unchanged()
-            result = run_systemd_witness(binary, next(iter(cases)), test_env)
+            result = run_systemd_witness(binary, next(iter(cases)), test_env, partition=partition)
             unchanged()
             count += observe(lane, result, cases)
         if failures:
@@ -361,7 +376,7 @@ def explicit_lane(lane: str) -> int:
             compile_pg_test_binary(cargo, env, quint=quint),
             env,
             identity=QUINT_CASE if quint else STAGE_CASE if stage else None,
-            **({"systemd_root": True} if lane == "--physical-hosted" else {}),
+            partition=SystemdPartition.HOSTED if lane == "--physical-hosted" else SystemdPartition.DIRECT,
         )
     label = "QUINT_PHYSICAL" if quint else "STAGE" if stage else "PHYSICAL"
     print(f"{label}_PG18_PASS={count}/{count}")
@@ -564,7 +579,7 @@ def main(*, quint: bool = False) -> int:
                 n = verify_native_selection(compiled, fixture_env, identity=QUINT_CASE)
                 print(f"DISPOSABLE_QUINT_PG18_PASS={n}/{n}")
             else:
-                n = verify_native_selection(compiled, fixture_env)
+                n = verify_native_selection(compiled, fixture_env, partition=SystemdPartition.DISPOSABLE)
                 print(f"DISPOSABLE_PG18_PASS={n}/{n}")
                 n = verify_native_selection(
                     compiled, fixture_env, identity=WINDOWS_PG_WITNESS_CASE

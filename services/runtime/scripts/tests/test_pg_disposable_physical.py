@@ -36,6 +36,51 @@ class DisposablePg18Contract(unittest.TestCase):
         self.assertEqual(module.failure_diagnostics("\n".join(messages + rejected)), messages)
         self.assertEqual(module.failure_diagnostics(""), [])
 
+    def test_disposable_runner_is_managed_but_windows_and_quint_are_direct(self) -> None:
+        from contextlib import nullcontext
+        from unittest.mock import call
+
+        artifact = (Path("/native"), "digest")
+        with (
+            patch.dict(module.os.environ, {}, clear=True),
+            patch.object(module.shutil, "which", return_value="/qualified/tool"),
+            patch.object(module, "disposable_postgres", side_effect=lambda: nullcontext((Path("/fixture"), 1234))),
+            patch.object(module, "prepare_harness_python", return_value={}),
+            patch.object(module, "compile_pg_test_binary", return_value=artifact),
+            patch.object(module.subprocess, "check_output", return_value=""),
+            patch.object(module, "verify_native_selection", return_value=1) as verify,
+        ):
+            self.assertEqual(module.main(), 0)
+            self.assertEqual(module.main(quint=True), 0)
+        env = module.fixture_environment({}, Path("/fixture"), 1234)
+        self.assertEqual(verify.call_args_list, [
+            call(artifact, env, partition=module.SystemdPartition.DISPOSABLE),
+            call(artifact, env, identity=module.WINDOWS_PG_WITNESS_CASE),
+            call(artifact, env, identity=module.QUINT_CASE),
+        ])
+
+    def test_disposable_requires_one_unambiguous_runner_before_execution(self) -> None:
+        import subprocess
+
+        runner = module.ROOT_RUNNER_CASE
+        for extra in ([], [f"first::{runner}", f"second::{runner}"]):
+            listing = inventory("example::ordinary", *extra)
+            with (
+                self.subTest(extra=extra),
+                patch.object(module.native, "sha256", return_value="digest"),
+                patch.object(module, "required_pg_physical_witnesses", return_value=frozenset()),
+                patch.object(module.subprocess, "run",
+                             return_value=subprocess.CompletedProcess([], 0, listing, "")) as execute,
+                patch.object(module, "run_systemd_witness") as managed,
+                self.assertRaisesRegex(ValueError, "missing or ambiguous"),
+            ):
+                module.verify_native_selection(
+                    (Path("/native"), "digest"), {}, partition=module.SystemdPartition.DISPOSABLE,
+                )
+            self.assertEqual(execute.call_args.args[0], [str(Path("/native")), "--ignored", "--list"])
+            execute.assert_called_once()
+            managed.assert_not_called()
+
     def test_quint_explicit_lane_selects_only_dynamic_native_case(self) -> None:
         from unittest.mock import call
 
@@ -53,7 +98,9 @@ class DisposablePg18Contract(unittest.TestCase):
             self.assertEqual(module.explicit_lane("--quint-physical"), 0)
         env = {"ORDIVON_PG_TEST_DSN": "fixture-only", "PATH": "/qualified"}
         self.assertEqual(compile_binary.call_args, call("/qualified/cargo", env, quint=True))
-        self.assertEqual(verify.call_args, call((Path("/native"), "digest"), env, identity=module.QUINT_CASE))
+        self.assertEqual(verify.call_args, call(
+            (Path("/native"), "digest"), env, identity=module.QUINT_CASE, partition=module.SystemdPartition.DIRECT
+        ))
 
     def test_full_explicit_lane_prepares_existing_harness_source_consumer(self) -> None:
         original = {"ORDIVON_PG_TEST_DSN": "test-only", "PATH": "/qualified"}
