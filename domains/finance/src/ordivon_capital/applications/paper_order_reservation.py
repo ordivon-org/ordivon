@@ -9,6 +9,7 @@ from decimal import Decimal
 from functools import partial
 from typing import Literal
 
+from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from ordivon_capital.accounting.durable import (
@@ -124,17 +125,28 @@ class PaperReservations:
 
     def __init__(self, ledger: PostgresAccountingLedger):
         self.ledger = ledger
-        ledger._atomic(
-            lambda db: db.execute("""
-            CREATE TABLE IF NOT EXISTS ordivon_capital.paper_order_reservations(
-                account_ref text NOT NULL, client_id text NOT NULL, terms jsonb NOT NULL,
-                state text NOT NULL CHECK (state IN ('STAGED','EFFECT_UNKNOWN','POSTED','VOIDED')),
-                resolution jsonb,
-                PRIMARY KEY(account_ref,client_id),
-                CHECK ((state IN ('POSTED','VOIDED'))=(resolution IS NOT NULL))
-            )
-        """)
-        )
+        ledger._atomic(self._initialize)
+
+    @staticmethod
+    def _initialize(db):
+        # USD-M order IDs are scoped to a symbol. Local simulator paper_fill
+        # receipts have no venue lifecycle and keep their own event identity.
+        try:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS ordivon_capital.paper_order_reservations(
+                    account_ref text NOT NULL, client_id text NOT NULL, terms jsonb NOT NULL,
+                    state text NOT NULL CHECK (state IN ('STAGED','EFFECT_UNKNOWN','POSTED','VOIDED')),
+                    resolution jsonb,
+                    PRIMARY KEY(account_ref,client_id),
+                    CHECK ((state IN ('POSTED','VOIDED'))=(resolution IS NOT NULL))
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS paper_symbol_order
+                    ON ordivon_capital.paper_order_reservations
+                    (account_ref, (terms->>'symbol'), (resolution#>>'{lifecycle,venueOrderId}'))
+                    WHERE resolution ? 'lifecycle'
+            """)
+        except UniqueViolation as exc:
+            raise ValueError("duplicate Paper venue order; reconcile existing receipts first") from exc
 
     @staticmethod
     def _row(db, order):
@@ -239,12 +251,18 @@ class PaperReservations:
             resolution_ref="paper-order:" + oid,
             posted_amount=int(scaled) if post else None,
         )
+        # Fence a reused venue receipt before changing balances in this same transaction.
+        try:
+            db.execute(
+                """UPDATE ordivon_capital.paper_order_reservations SET state=%s,resolution=%s
+                WHERE account_ref=%s AND client_id=%s""",
+                (state, Jsonb(resolution), order.account, order.client_id),
+            )
+        except UniqueViolation as exc:
+            if exc.diag.constraint_name != "paper_symbol_order":
+                raise
+            raise ValueError("Paper venue order already bound to another intent") from exc
         self._apply(db, instruction)
-        db.execute(
-            """UPDATE ordivon_capital.paper_order_reservations SET state=%s,resolution=%s
-            WHERE account_ref=%s AND client_id=%s""",
-            (state, Jsonb(resolution), order.account, order.client_id),
-        )
         return state
 
     def initialize_budget(self):

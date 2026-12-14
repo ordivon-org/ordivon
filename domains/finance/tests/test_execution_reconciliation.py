@@ -200,3 +200,37 @@ def test_incomplete_fill_page_cannot_settle_even_when_visible_qty_matches():
 def test_regressive_execution_snapshot_cannot_release_funds():
     x=reconcile_fix_intent(intent=INTENT,reality=reality(orders=[order("PARTIALLY_FILLED","0.01")],history=[order("CANCELED","0")]))
     assert x["standing"]=="CONTRADICTORY" and x["reservationResolution"]=="NO_MUTATION"
+
+
+@pytest.mark.parametrize("bucket", ["openOrders", "orderHistory", "fills"])
+def test_one_venue_order_cannot_witness_two_client_intents(bucket):
+    row = order("FILLED", "0.1")
+    trade = fill()  # The native trade list has no client ID; the order row binds it.
+    snapshot = reality(history=[row], fills=[trade])
+    if bucket == "fills":
+        trade["clientOrderId"] = "other"
+    else:
+        snapshot[bucket].append(dict(row, clientOrderId="other"))
+    result = reconcile_fix_intent(intent=INTENT, reality=snapshot)
+    assert (result["standing"], result["reservationResolution"]) == ("CONTRADICTORY", "NO_MUTATION")
+
+
+@pytest.mark.parametrize("oid", ["other", None])
+def test_fill_naming_the_client_but_not_the_venue_order_cannot_be_discarded(oid):
+    snapshot = reality(history=[order("CANCELED")], fills=[dict(fill(oid), clientOrderId="C-1")])
+    result = reconcile_fix_intent(intent=INTENT, reality=snapshot)
+    assert result["reservationResolution"] == "NO_MUTATION"
+
+
+def test_conflicting_terminal_rows_do_not_settle_in_either_order():
+    rows = [order("CANCELED"), order("FILLED", "0.1")]
+    for history in (rows, rows[::-1]):
+        out = reconcile_fix_intent(intent=INTENT, reality=reality(history=history, fills=[fill()]))
+        assert out["standing"] == "CONTRADICTORY" and out["reservationResolution"] == "NO_MUTATION"
+
+
+
+def test_unattributed_trade_is_not_proof_of_zero_fills():
+    snapshot = reality(history=[order("CANCELED")], fills=[fill(None)])
+    out = reconcile_fix_intent(intent=INTENT, reality=snapshot)
+    assert out["standing"] == "AMBIGUOUS" and out["reservationResolution"] == "NO_MUTATION"

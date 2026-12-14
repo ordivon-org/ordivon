@@ -79,22 +79,6 @@ def _status_to_fix(venue: str, status: str | None) -> tuple[str | None, str | No
     raise ReconciliationError(f'unsupported venue: {venue}')
 
 
-def _find_orders(snapshot: dict[str, Any], client_order_id: str) -> list[dict[str, Any]]:
-    rows=[]
-    for bucket in ('openOrders','orderHistory'):
-        for row in snapshot.get(bucket) or []:
-            if isinstance(row,dict) and row.get('clientOrderId') == client_order_id:
-                rows.append(row)
-    return rows
-
-
-def _matched_fills(snapshot: dict[str, Any], matched_orders: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    order_ids={str(r.get('venueOrderId')) for r in matched_orders if r.get('venueOrderId') is not None}
-    if not order_ids:
-        return []
-    return [r for r in snapshot.get('fills') or [] if isinstance(r,dict) and str(r.get('venueOrderId')) in order_ids]
-
-
 def reconcile_fix_intent(
     *,
     intent: dict[str, Any],
@@ -121,10 +105,16 @@ def reconcile_fix_intent(
     clid=str(intent.get('clOrdId') or '')
     if not clid:
         raise ReconciliationError('FIX ClOrdID required')
-    orders=_find_orders(reality,clid)
-    fills=_matched_fills(reality,orders)
+    rows = [
+        row for bucket in ("openOrders", "orderHistory")
+        for row in reality.get(bucket) or [] if isinstance(row, dict)
+    ]
+    trades = [row for row in reality.get("fills") or [] if isinstance(row, dict)]
+    orders = [row for row in rows if row.get("clientOrderId") == clid]
+    order_ids = {str(r.get("venueOrderId") or "") for r in orders}
+    fills = [r for r in trades if r.get("venueOrderId") and str(r["venueOrderId"]) in order_ids]
 
-    if orders and len({str(row.get('venueOrderId')) for row in orders}) != 1:
+    if len(order_ids) > 1:
         return _result(intent, venue, 'AMBIGUOUS', None, fills,
                        'client order identity maps to multiple venue orders')
     if orders:
@@ -169,6 +159,22 @@ def reconcile_fix_intent(
                     return _result(intent, venue, "CONTRADICTORY", lifecycle, fills, f"unmatched {key}")
         if not order.get("venueOrderId") or order.get("executedQty") is None:
             return _result(intent,venue,"AMBIGUOUS",lifecycle,fills,"missing venue identity or quantity")
+        # Native account trades may omit clientOrderId. The matching order must
+        # bind it uniquely; a contradictory ID must not be silently filtered out.
+        oid = str(order["venueOrderId"])
+        if any(
+            str(r.get("venueOrderId")) == oid and r.get("instrumentId") in allowed_instruments
+            and r.get("clientOrderId") != clid for r in rows
+        ) or any(r.get("clientOrderId", clid) != clid for r in fills):
+            return _result(intent, venue, "CONTRADICTORY", lifecycle, fills,
+                           "venue order maps to a different client intent")
+        if any(r.get("clientOrderId") == clid and str(r.get("venueOrderId")) != oid for r in trades):
+            return _result(intent, venue, "CONTRADICTORY", lifecycle, fills,
+                           "client trade does not bind the venue order")
+        if any(not r.get("venueOrderId") and r.get("instrumentId") in allowed_instruments
+               for r in trades):
+            return _result(intent, venue, "AMBIGUOUS", lifecycle, fills,
+                           "trade without a venue order cannot establish complete coverage")
         requested = _dec(intent.get('orderQty'))
         original = _dec(order.get('originalQty'))
         executed = _dec(order.get('executedQty'))
@@ -179,6 +185,13 @@ def reconcile_fix_intent(
         complete=(reality.get("coverage") or {}).get("fillsComplete") is True
         if any(_dec(r.get("executedQty"))>executed or _dec(r.get("originalQty"))!=requested for r in orders):
             return _result(intent,venue,"CONTRADICTORY",lifecycle,fills,"inconsistent order history")
+        for row in orders[:-1]:
+            prior = _status_to_fix(venue, row.get("status"))
+            if (prior in _TERMINAL_ZERO or prior[1] == "2") and (
+                prior != (exec_type, ord_status) or _dec(row.get("executedQty")) != executed
+            ):
+                return _result(intent, venue, "CONTRADICTORY", lifecycle, fills,
+                               "conflicting terminal order history")
         if fills:
             trade_ids = [row.get('venueTradeId') for row in fills]
             if any(not isinstance(t, str) or not t.strip() for t in trade_ids) or len(set(trade_ids)) != len(trade_ids):
