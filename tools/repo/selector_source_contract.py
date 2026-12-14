@@ -189,8 +189,12 @@ def qualify_selector_source(
         rel = _canonical(source)
         verify_file(seam.get("contract_ref"))
         if source.endswith("/"):
-            if (kind, seam.get("from_owner"), seam.get("to_owner")) != (
-                "TEST_ONLY_NATIVE_RUNTIME_CONSUMER", "runtime", "harness"
+            # This reader also runs standalone from a committed blob on stdin.
+            # Direct project identities must bind the exact Runtime scanner.
+            if (kind, seam.get("from_owner"), seam.get("to_owner"), source, seam.get("contract_ref")) != (
+                "TEST_ONLY_NATIVE_RUNTIME_CONSUMER", "//services/runtime", "//services/harness",
+                "services/runtime/crates/ordivon-runtime-core/src/pg_admission/",
+                "services/harness/tests/original_pg_issuer_native_fixture.py",
             ):
                 raise ValueError("unqualified selector directory readset")
             if rel in scanned:

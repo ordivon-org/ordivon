@@ -24,6 +24,9 @@ DEPENDENCY_PATH = Path(__file__).with_name("dependency_contracts.toml")
 ROOT_TASKS_PATH = Path(__file__).resolve().parents[2] / "mise.toml"
 
 
+_TLA_TOOL_INPUTS = ("services/runtime/formal/toolchain.lock.json", "services/runtime/scripts/tla-formal")
+
+
 # gatewayOwnerObservationFormal drives the whole gateway:formal:verify suite.
 # Keep its inputs independent of worktree existence: a deleted model or
 # counterexample must select the same checker as a modification.
@@ -39,7 +42,7 @@ _GATEWAY_OBSERVATION_INPUTS = {
     "services/gateway/src/ordivon_gateway/logic/runtime_status.py",
     "services/gateway/src/ordivon_gateway/capabilities/discovery.py",
     "services/gateway/src/ordivon_gateway/capabilities/owner_observation.py",
-    "services/runtime/formal/toolchain.lock.json", "services/runtime/scripts/tla-formal",
+    *_TLA_TOOL_INPUTS,
     "mise.toml", ".github/workflows/ci.yml", "tools/repo/convergence_plan.py",
 }
 
@@ -61,6 +64,21 @@ def _digest(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _authority_verifier_uses_composition(source: Path) -> bool:
+    """Verify the source-only uv dependency without scanning Python providers."""
+    try:
+        manifest = tomllib.loads(source.read_text(encoding="utf-8"))
+        dependencies = manifest["project"]["dependencies"]
+        uv = manifest["tool"]["uv"]
+        return (
+            isinstance(dependencies, list) and "ordivon-composition" in dependencies
+            and uv["package"] is False
+            and uv["sources"]["ordivon-composition"] == {"path": "../../packages/composition"}
+        )
+    except (KeyError, TypeError, tomllib.TOMLDecodeError):
+        return False
+
+
 def load_dependency_graph(
     owners: tuple[affected_owners.Owner, ...] | None = None,
     path: Path = DEPENDENCY_PATH,
@@ -70,8 +88,8 @@ def load_dependency_graph(
     # call supplies the subject explicitly, including a possibly empty tuple.
     if owners is None:
         owners = affected_owners.verification_projects()
-    names = {owner.name for owner in owners}
-    graph = {name: set() for name in names}
+    roots = {owner.name: owner.root for owner in owners}
+    graph = {name: set() for name in roots}
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     if data.get("schema_version") != 1:
         raise ValueError("dependency contract schema_version must be 1")
@@ -86,10 +104,11 @@ def load_dependency_graph(
             raise ValueError(f"dependency seam {index} must be a table")
         left = seam.get("from_owner")
         right = seam.get("to_owner")
-        if left not in names or right not in names:
+        if left not in roots or right not in roots:
             raise ValueError(f"dependency seam {index} references unknown owner: {left!r}->{right!r}")
         if left == right:
             raise ValueError(f"dependency seam {index} must cross owner boundaries")
+        consumer_root, provider_root = roots[left], roots[right]
         # A pinned upstream verifier is a Tool dependency, not a live
         # Runtime/Composition consumer edge. Admit only its exact declared
         # public toolchain source; other kinds retain conservative closure.
@@ -99,20 +118,22 @@ def load_dependency_graph(
             # wildcard (which could erase an actual Runtime dependency).
             approved_tool_consumers = {
                 (
-                    "composition", "runtime", "packages/composition/mise.toml",
+                    "packages/composition/", "services/runtime/", "packages/composition/mise.toml",
                     "../../services/runtime", "services/runtime/formal/README.md",
                 ),
                 (
-                    "harness", "runtime", "services/harness/mise.toml",
+                    "services/harness/", "services/runtime/", "services/harness/mise.toml",
                     "../../services/runtime", "services/runtime/formal/README.md",
                 ),
             }
             declared = (
-                left, right, seam.get("source_glob"),
+                consumer_root, provider_root, seam.get("source_glob"),
                 seam.get("allowed_fragment"), seam.get("contract_ref"),
             )
             if declared not in approved_tool_consumers:
                 raise ValueError("unapproved upstream toolchain-only seam")
+            if test_only_consumers is not None:
+                test_only_consumers.extend((left, right, tool, "PATH") for tool in _TLA_TOOL_INPUTS)
             continue
         if seam.get("kind") == "RESEARCH_SOURCE_PROJECTION":
             # A pinned source-corpus citation is not an executable or runtime
@@ -120,15 +141,12 @@ def load_dependency_graph(
             # to downgrade a live Owner dependency to read-only. Existing
             # READ_ONLY_OWNER_PROJECTION runtime consumers retain their graph
             # edge and mandatory verification closure.
-            reference_root = next(
-                owner.root for owner in owners if owner.name == right
-            )
             if (
-                left != "capability-catalog"
+                consumer_root != "catalogs/capabilities/"
                 or seam.get("source_glob") != "catalogs/capabilities/ele/studies.py"
                 or seam.get("contract_ref") != "catalogs/capabilities/ele/README.md"
                 or not isinstance(seam.get("allowed_fragment"), str)
-                or not seam["allowed_fragment"].startswith(reference_root)
+                or not seam["allowed_fragment"].startswith(provider_root)
             ):
                 raise ValueError("unapproved source-only research projection seam")
             continue
@@ -139,7 +157,7 @@ def load_dependency_graph(
         # source+module+contract witness rather than an Owner-pair wildcard.
         if (
             seam.get("kind") == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
-            and (left, right) == ("gateway", "harness")
+            and (consumer_root, provider_root) == ("services/gateway/", "services/harness/")
         ):
             source = "services/gateway/tests/test_pg_real_runtime_owner.py"
             contract = (
@@ -177,7 +195,7 @@ def load_dependency_graph(
         # production Runtime-Harness owner-component dependency.
         if (
             seam.get("kind") == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
-            and (left, right) == ("runtime", "harness")
+            and (consumer_root, provider_root) == ("services/runtime/", "services/harness/")
         ):
             # The original Harness issuer is a *physical test behavior*,
             # not a permanent file address. Its bounded Rust owner source
@@ -226,12 +244,6 @@ def load_dependency_graph(
             # contract without establishing a bidirectional business edge.
             # Derive the finite consumer/provider roots from the existing
             # mechanical Owner manifest, not one hard-coded test filename.
-            consumer_root = next(
-                owner.root for owner in owners if owner.name == left
-            )
-            provider_root = next(
-                owner.root for owner in owners if owner.name == right
-            )
             source = seam.get("source_glob")
             fragment = seam.get("allowed_fragment")
             contract = seam.get("contract_ref")
@@ -269,7 +281,22 @@ def load_dependency_graph(
                 target = repo / path
                 return target.exists() and not target.is_symlink()
 
-            if not (
+            # This checker installs one local package. Its TOML
+            # source denotes the whole physical root, never a sibling prefix.
+            if source == "catalogs/authorities/pyproject.toml":
+                if not (
+                    consumer_root == "catalogs/authorities/"
+                    and provider_root == "packages/composition/"
+                    and fragment == provider_root.rstrip("/")
+                    and contract == "catalogs/authorities/scripts/check_authority_catalog_r1.py"
+                    and seam.get("selection_scope") == "PATH"
+                    and exact_regular_file(source) and exact_regular_file(contract)
+                    and scoped_provider_fragment(fragment)
+                    and _authority_verifier_uses_composition(repo / source)
+                ):
+                    raise ValueError("unapproved test-only source contract")
+                fragment = provider_root
+            elif not (
                 exact_regular_file(source)
                 and source.startswith(consumer_root)
                 and "tests" in source[len(consumer_root):].split("/")
@@ -345,14 +372,19 @@ def _validate_task_bindings(tasks: list[str], projects: dict[str, Path]) -> None
         raise ValueError("invalid native mise task validation inventory")
     for name in tasks:
         directory = projects.get(name)
-        # Mise qualifies root keys only in a monorepo. A legacy root task
-        # may legitimately set a different working directory (e.g. Gateway).
-        keys = (name,) if directory else (name, "//:" + name)
+        # Mise reports a lexical dir even for missing or redirected trees.
+        if directory is not None and (not directory.is_dir() or directory.resolve() != directory):
+            raise ValueError(f"native project working directory mismatch: {name}")
+        # Root-declared projects bind the work directory, but their runner
+        # still comes from the root manifest, not a child configuration.
+        child = name.startswith("//")
+        source = projects[name] if child else repo
+        keys = (name,) if child else (name, "//:" + name)
         matches = [row for row in rows if row.get("name") in keys]
         if (len(matches) != 1 or matches[0].get("global") is not False
-                or matches[0].get("source") != str((directory or repo) / "mise.toml")
+                or matches[0].get("source") != str(source / "mise.toml")
                 or (directory and matches[0].get("dir") != str(directory))):
-            if directory:
+            if child:
                 raise ValueError(f"native project task binding mismatch: {name}")
             raise ValueError(f"selected queue task has no root mise runner: {name}")
         # A Windows-only declaration may validate on Linux with no Linux runner.
@@ -412,14 +444,14 @@ def validate_queue_task_selection(
     if not requested_tasks:
         return
     repo = ROOT_TASKS_PATH.parent
-    direct = {
-        p.queue_task: repo / p.root for p in projects
-        if p.name in selected_owners and p.queue_task.startswith("//")
+    directories = {
+        p.queue_task: repo / p.root for p in projects if p.name in selected_owners
     }
-    _validate_task_bindings(requested_tasks, direct)
+    _validate_task_bindings(requested_tasks, directories)
+    direct = {name: path for name, path in directories.items() if name.startswith("//")}
 
     # Native validation in the root alone never enters monorepo children.
-    for directory in [repo, *direct.values()]:
+    def validate(directory: Path) -> None:
         diagnostic = _mise_tasks(directory, "validate")
         if not isinstance(diagnostic, dict) or not isinstance(diagnostic.get("issues"), list):
             raise ValueError("selected queue tasks require structured native mise validation")
@@ -435,6 +467,18 @@ def validate_queue_task_selection(
                 raise ValueError("selected queue tasks have malformed native mise diagnostics")
             if issue["category"] == "empty-script":
                 raise ValueError(f"{directory}: native mise empty-script warning")
+
+    validate(repo)
+    if len(direct) <= 1:
+        for directory in direct.values():
+            validate(directory)
+        return
+    # Keep errors in selection order while independent Mise processes run.
+    # Each process can start its own workers, so bound the outer fan-out.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for _ in pool.map(validate, direct.values()):
+            pass
 
 
 def build_plan(

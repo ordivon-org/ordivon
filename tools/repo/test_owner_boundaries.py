@@ -39,6 +39,9 @@ class RegistrationTests(unittest.TestCase):
             source.parent.mkdir(parents=True)
             source.write_text("value = 1\n")
             project = source.parent / "mise.toml"
+            provider = root / "packages/provider/mise.toml"
+            provider.parent.mkdir()
+            provider.write_text('[tasks.verify]\nrun="exit 98"\n')
             git(root, "init", "-q")
             cuts = []
             for task in ("inspect", "verify"):
@@ -61,8 +64,8 @@ class RegistrationTests(unittest.TestCase):
             with (patch.object(MODULE, "ROOT", root), patch.object(MODULE, "MANIFEST_PATH", manifest),
                   patch.object(MODULE, "load_policy", return_value=())):
                 self.assertEqual(MODULE.main(), 0)
-                source.write_text('other = "services/runtime"\n')
-                with self.assertRaisesRegex(AssertionError, "//packages/probe->runtime"):
+                source.write_text('other = "packages/provider"\n')
+                with self.assertRaisesRegex(AssertionError, "//packages/probe->//packages/provider"):
                     MODULE.main()
 
     def test_unknown_and_ambiguous_paths_have_distinct_structured_errors(self):
@@ -212,9 +215,9 @@ class OwnerBoundaryTests(unittest.TestCase):
             "prefixservices/runtime-src\n"
         )
         actual = MODULE.findings_for_text(source, text, OWNERS)
-        expected = [(2, "runtime")] + [
+        expected = [(2, "//services/runtime")] + [
             (4, owner.name) for owner in OWNERS
-            if owner.name in {"gateway", "runtime"}
+            if owner.root in {"services/gateway/", "services/runtime/"}
         ]
         self.assertEqual([(f.line, f.to_owner) for f in actual], expected)
 
@@ -262,6 +265,13 @@ class OwnerBoundaryTests(unittest.TestCase):
             with patch.object(MODULE, "ROOT", root):
                 known = observed(first)
                 self.assertEqual(len(known), 3)
+                from dataclasses import replace
+                for edge in seams:
+                    for invalid in (replace(edge, from_owner="runtime"),
+                                    replace(edge, to_owner="//services/host")):
+                        self.assertFalse(MODULE._source_matches_registered_consumer(
+                            known[0], invalid, lambda: known[0].source_path
+                        ))
                 # The mandatory production CLI scans all active files and
                 # rejects stale, ambiguous and unregistered seams. Exercise
                 # the independent lookup-amortization obligation here instead
@@ -386,6 +396,15 @@ class OwnerBoundaryTests(unittest.TestCase):
         )
         self.assertFalse(MODULE._allowed(finding, SEAMS))
 
+    def test_authority_project_dependency_is_checked_independently_of_records(self) -> None:
+        manifest = "catalogs/authorities/pyproject.toml"
+        self.assertTrue(MODULE.is_active_path(manifest))
+        edge, = MODULE.findings_for_text(manifest, (MODULE.ROOT / manifest).read_text(), OWNERS)
+        self.assertEqual((edge.from_owner, edge.to_owner), ("//catalogs/authorities", "//packages/composition"))
+        self.assertTrue(MODULE._allowed(edge, SEAMS))
+        other = self.finding(manifest, 'other = {path="../../packages/data"}')
+        self.assertFalse(MODULE._allowed(other, SEAMS))
+
     def test_external_authority_records_are_navigation_not_runtime_edges(self) -> None:
         self.assertFalse(MODULE.is_active_path(
             "catalogs/authorities/records/iso/iso-28500-2017.json"
@@ -404,7 +423,7 @@ class OwnerBoundaryTests(unittest.TestCase):
         )
         self.assertEqual(
             MODULE.python_package_owners(paths, OWNERS),
-            {"ordivon_host_v2": "host", "ordivon_harness": "harness"},
+            {"ordivon_host_v2": "//services/host", "ordivon_harness": "//services/harness"},
         )
 
     def test_internal_npm_dependency_cannot_hide_behind_package_name(self) -> None:
@@ -437,11 +456,11 @@ name = "runtime-probe"
 harness = { package = "ordivon-harness-core", version = "0.1" }
 '''
         findings = MODULE.package_dependency_findings_for_text(
-            path, source, OWNERS, {}, {"ordivon-harness-core": "harness"}
+            path, source, OWNERS, {}, {"ordivon-harness-core": "//services/harness"}
         )
         self.assertEqual(len(findings), 1)
         self.assertEqual(
-            (findings[0].from_owner, findings[0].to_owner), ("runtime", "harness")
+            (findings[0].from_owner, findings[0].to_owner), ("//services/runtime", "//services/harness")
         )
         self.assertIn("ordivon-harness-core", findings[0].text)
         self.assertFalse(MODULE._allowed(findings[0], SEAMS))
@@ -475,18 +494,18 @@ harness = { package = "ordivon-harness-core", version = "0.1" }
     def test_ast_catches_cross_owner_import_without_path_literal(self) -> None:
         path = "services/harness/src/ordivon_harness/foreign_effect.py"
         text = "from ordivon_host_v2.work_store import WorkStore"
-        namespaces = {"ordivon_host_v2": "host"}
+        namespaces = {"ordivon_host_v2": "//services/host"}
         self.assertEqual(MODULE.findings_for_text(path, text, OWNERS), ())
         findings = MODULE.python_import_findings_for_text(
             path, text, OWNERS, namespaces
         )
         self.assertEqual(len(findings), 1)
-        self.assertEqual((findings[0].from_owner, findings[0].to_owner), ("harness", "host"))
+        self.assertEqual((findings[0].from_owner, findings[0].to_owner), ("//services/harness", "//services/host"))
         self.assertFalse(MODULE._allowed(findings[0], SEAMS))
 
     def test_import_alias_and_own_package_do_not_depend_on_model_wording(self) -> None:
         path = "services/harness/src/ordivon_harness/foreign_effect.py"
-        namespaces = {"ordivon_host_v2": "host", "ordivon_harness": "harness"}
+        namespaces = {"ordivon_host_v2": "//services/host", "ordivon_harness": "//services/harness"}
         foreign = MODULE.python_import_findings_for_text(
             path, "import ordivon_host_v2.work_store as storage", OWNERS, namespaces
         )
@@ -498,9 +517,9 @@ harness = { package = "ordivon-harness-core", version = "0.1" }
 
     def test_public_python_import_needs_source_and_contract_bound_seam(self) -> None:
         path = "services/harness/src/ordivon_harness/public_bridge.py"
-        namespaces = {"ordivon_host_v2": "host"}
+        namespaces = {"ordivon_host_v2": "//services/host"}
         seam = MODULE.Seam(
-            "harness", "host", path, "ordivon_host_v2.public_api",
+            "//services/harness", "//services/host", path, "ordivon_host_v2.public_api",
             "PUBLIC_PACKAGE_DEPENDENCY", "services/host/README.md",
         )
         def inspect(source_path: str, text: str):

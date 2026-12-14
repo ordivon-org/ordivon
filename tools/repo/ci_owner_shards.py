@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import json
 import tomllib
-from collections import Counter
 from pathlib import Path
 
 import affected_owners
@@ -33,17 +32,13 @@ HISTORICAL_SECONDS = {
 DEFAULT_SECONDS = 12
 
 
-def root_delegates() -> dict[str, str]:
-    """Unambiguous single-target root wrappers, without any other behavior."""
+def root_tasks() -> dict:
     with (Path(__file__).resolve().parents[2] / "mise.toml").open("rb") as stream:
-        declared = tomllib.load(stream)["tasks"]
-    delegates = {}
-    for name, row in declared.items():
-        match row:
-            case {"depends": [str(target)]} if len(row) == 1 and target.startswith("//"):
-                delegates[name] = target
-    counts = Counter(delegates.values())
-    return {name: target for name, target in delegates.items() if counts[target] == 1}
+        return tomllib.load(stream)["tasks"]
+
+
+def root_delegates() -> dict[str, str]:
+    return affected_owners.root_delegates(root_tasks())
 
 
 def placement_seconds(tasks: list[str]) -> dict[str, int]:
@@ -58,7 +53,7 @@ def placement_seconds(tasks: list[str]) -> dict[str, int]:
 def validate_current(tasks: list[str]) -> None:
     if not isinstance(tasks, list) or not all(isinstance(task, str) for task in tasks):
         raise ValueError("invalid selected verification task")
-    canonical = {project.queue_task for project in affected_owners.projects_for_tasks(tasks)}
+    canonical = {project.queue_task for project in affected_owners.verification_projects()}
     if set(tasks) - canonical - {"formal:verify"}:
         raise ValueError("unknown selected verification task")
 

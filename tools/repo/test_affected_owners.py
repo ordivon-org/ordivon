@@ -6,8 +6,22 @@ import json
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
+
+_MANIFEST_HEADER = 'schema_version = 1\ntruth_role = "repository-mechanics-only-not-domain-authority"\n'
+_LEGACY_MANIFEST = _MANIFEST_HEADER + """
+[[owners]]
+name = "legacy"
+root = "apps/legacy/"
+verify_task = "legacy:verify"
+queue_verify_task = "legacy:queue"
+[[owners]]
+name = "other"
+root = "services/other/"
+verify_task = "other:verify"
+"""
 
 MODULE_PATH = Path(__file__).with_name("affected_owners.py")
 SPEC = importlib.util.spec_from_file_location("affected_owners", MODULE_PATH)
@@ -15,6 +29,16 @@ assert SPEC is not None and SPEC.loader is not None
 MODULE = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
+
+
+def _seed_runtime_project(repo: Path) -> None:
+    (repo / "mise.toml").write_text(
+        'monorepo_root = true\n[monorepo]\nconfig_roots = ["services/*"]\n',
+        encoding="utf-8",
+    )
+    project = repo / "services/runtime"
+    project.mkdir(parents=True, exist_ok=True)
+    (project / "mise.toml").write_text('[tasks.verify]\nrun = "exit 97"\n', encoding="utf-8")
 
 
 class AffectedOwnersTests(unittest.TestCase):
@@ -37,8 +61,7 @@ class AffectedOwnersTests(unittest.TestCase):
             for file in ("affected_owners.py", "selector_source_contract.py",
                          "ci_mise_source_witness.py"):
                 shutil.copyfile(MODULE_PATH.with_name(file), registry / file)
-            # Keep the registered-root and source-region exclusions independent
-            # of which actual projects have migrated to native selection.
+            # A historical row may describe a former route but cannot select it.
             manifest = registry / "owners.toml"
             manifest.write_text(
                 'schema_version = 1\ntruth_role = "repository-mechanics-only-not-domain-authority"\n'
@@ -81,7 +104,7 @@ class AffectedOwnersTests(unittest.TestCase):
             tasks = [f"//{project}:verify" for project in roots]
             self.assertEqual(select("--base", base, "--head", head), tasks)
             self.assertEqual(select("--changed-file", "packages/demo/src/lib.rs"), tasks[1:])
-            self.assertEqual(select("--all"), ["legacy:queue"] + tasks)
+            self.assertEqual(select("--all"), tasks)
             # Worktree and newer trees must not change an earlier selection.
             for project in ("packages/demo", "tools/formal", "apps/legacy", "apps/fixture",
                             "packages/deep/nested",
@@ -96,12 +119,12 @@ class AffectedOwnersTests(unittest.TestCase):
                 (project / "mise.toml").write_text(body)
             (repo / "packages/link").mkdir()
             (repo / "packages/link/mise.toml").symlink_to("../demo/mise.toml")
-            self.assertEqual(select("--all"), ["legacy:queue"] + tasks)
+            self.assertEqual(select("--all"), tasks)
             git("add", "apps", "tools/formal", "services", "packages")
             git("commit", "-qm", "alias and non-projects")
             self.assertEqual(select("--base", base, "--head", head), tasks)
-            self.assertEqual(select("--all"), ["legacy:queue"] + tasks[1:])
-            self.assertEqual(select("--changed-file", "apps/legacy/mise.toml"), ["legacy:queue"])
+            self.assertEqual(select("--all"), ["//apps/legacy:verify"] + tasks[1:])
+            self.assertEqual(select("--changed-file", "apps/legacy/mise.toml"), ["//apps/legacy:verify"])
             with self.assertRaisesRegex(ValueError, "unregistered"):
                 MODULE.require_registered_execution_paths(
                     ["apps/demo/old"],
@@ -110,16 +133,20 @@ class AffectedOwnersTests(unittest.TestCase):
 
     def test_declared_owner_selection_and_composition_matrix(self) -> None:
         import itertools
-        import tomllib
 
-        # Read the public manifest independently of the implementation's parser.
-        rows = tomllib.loads(MODULE.MANIFEST_PATH.read_text(encoding="utf-8"))["owners"]
+        # The source inventory and the queue must agree on every effective
+        # project, including when the historical owners list is empty.
+        repo = MODULE_PATH.resolve().parents[2]
+        policy = tomllib.loads(MODULE.MANIFEST_PATH.read_text(encoding="utf-8"))
+        rows = MODULE.verification_manifest(repo, "HEAD", policy)["owners"]
+        projects = MODULE.verification_projects(repo)
+        self.assertTrue(rows)
         paths = [row["root"] + "README.md" for row in rows]
         expected = [(row["name"], row["verify_task"],
                      row.get("queue_verify_task", row["verify_task"])) for row in rows]
         def projection(*indices):
             return [(o.name, o.task, o.queue_task)
-                    for o in MODULE.owners_for_paths([paths[i] for i in indices])]
+                    for o in MODULE.owners_for_paths([paths[i] for i in indices], owners=projects)]
         for i, value in enumerate(expected):
             with self.subTest(owner=value[0]):
                 self.assertEqual(projection(i), [value])
@@ -133,7 +160,12 @@ class AffectedOwnersTests(unittest.TestCase):
             ("apps/web", "src/app.ts"),
             ("capabilities/distribution", "mise.toml"),
             ("capabilities/media", "src/ordivon_studio/agent_surface.py"),
+            ("domains/finance", "mise.toml"),
             ("domains/game", "mise.toml"),
+            ("extensions/chatgpt-skills-mcp", "mise.toml"),
+            ("packages/composition", "mise.toml"),
+            ("packages/data", "mise.toml"),
+            ("services/runtime", "mise.toml"),
             ("platform/security", "README.md"),
         ):
             with self.subTest(root=root):
@@ -142,26 +174,185 @@ class AffectedOwnersTests(unittest.TestCase):
                 self.assertEqual(self.tasks(path), [f"//{root}:verify"])
                 self.assertEqual(self.queue_tasks(path), [f"//{root}:verify"])
 
+    def test_workstation_does_not_route_ci_to_host_verification(self) -> None:
+        workstation, = MODULE.owners_for_paths(["platform/workstation/mise.toml"])
+        self.assertEqual(workstation.delegated_by, "workstation:ci")
+        self.assertEqual(workstation.task, "//platform/workstation:ci")
+        self.assertEqual(workstation.queue_task, "//platform/workstation:ci")
+        self.assertNotIn(
+            "//platform/workstation:verify",
+            [o.queue_task for o in MODULE.verification_projects()],
+        )
+
+    def test_root_task_directories_are_qualified_from_one_git_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            policy = repo / "tools/repo/owners.toml"
+            policy.parent.mkdir(parents=True)
+            policy.write_text(_MANIFEST_HEADER + 'owners = []\n[[source_regions]]\npaths = ["services/data/"]\n')
+            for directory in ("services/one", "services/two", "services/data", "services/group/nested",
+                              "apps/unconfigured", "tools/other"):
+                path = repo / directory
+                path.mkdir(parents=True)
+                (path / "source").touch()
+            (repo / "services/link").symlink_to("one", target_is_directory=True)
+            config = repo / "mise.toml"
+            header = 'monorepo_root = true\n[monorepo]\nconfig_roots = ["services/*", "tools/*"]\n'
+            task = '[tasks."one:verify"]\ndir = "services/one"\nrun = "exit 97"\n'
+
+            def git(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", "-C", folder, "-c", "user.name=Test", "-c",
+                     "user.email=test@example.invalid", *args], text=True,
+                ).strip()
+
+            def commit(body: str) -> str:
+                config.write_text(header + body)
+                git("add", ".")
+                git("commit", "-qm", "root task")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            original = commit(task)
+            one = MODULE.Owner("one", "services/one/", "one:verify", "one:verify")
+            two = MODULE.Owner("one", "services/two/", "one:verify", "one:verify")
+            newer = commit(task.replace("services/one", "services/two"))
+            config.write_text(header)
+            self.assertEqual(MODULE.verification_projects(repo, original, owners=()), (one,))
+            self.assertEqual(MODULE.verification_projects(repo, newer, owners=()), (two,))
+            self.assertEqual(MODULE.verification_projects(repo, original, owners=(one,)), (one,))
+            for wrong in ("services/missing", "services/link", "services/one/", "services/*", "services/data",
+                          "services/group/nested", "services/one/../two", "apps/unconfigured", "tools/other",
+                          "/services/one", ["services/one"], False):
+                with self.subTest(wrong=wrong):
+                    cut = commit(task.replace('"services/one"', json.dumps(wrong)))
+                    self.assertEqual(MODULE.verification_projects(repo, cut, owners=()), ())
+            reserved = commit(task.replace("one:verify", "formal:verify"))
+            with self.assertRaisesRegex(ValueError, "reserved.*formal:verify"):
+                MODULE.verification_projects(repo, reserved)
+            duplicate = commit(task + task.replace("one:verify", "other:verify"))
+            with self.assertRaisesRegex(ValueError, "duplicate root"):
+                MODULE.verification_projects(repo, duplicate, owners=())
+            (repo / "services/one/mise.toml").write_text('[tasks.verify]\nrun = "exit 97"\n')
+            overlap = commit(task)
+            with self.assertRaisesRegex(ValueError, "conflicting project"):
+                MODULE.verification_manifest(repo, overlap, {})
+            standalone = commit("")
+            self.assertEqual([o.task for o in MODULE.verification_projects(repo, standalone, owners=())],
+                             ["//services/one:verify"])
+
+    def test_git_delegates_select_only_exact_compatible_roles(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            policy = repo / "tools/repo/owners.toml"
+            policy.parent.mkdir(parents=True)
+            policy.write_text('[[source_regions]]\npaths = ["catalogs/content/"]\n')
+            header = (
+                'monorepo_root = true\n[monorepo]\n'
+                'config_roots = ["services/*", "catalogs/public", "catalogs/content", '
+                '"studies/experimental-episodes/*", "tools/*", "services/group/*"]\n'
+            )
+            config = repo / "mise.toml"
+
+            def commit(body: str) -> str:
+                config.write_text(header + body)
+                for args in (("add", "."), ("commit", "-qm", "routes"), ("rev-parse", "HEAD")):
+                    cut = subprocess.check_output(
+                        ["git", "-C", folder, "-c", "user.name=Test", "-c",
+                         "user.email=test@example.invalid", *args], text=True,
+                    ).strip()
+                return cut
+
+            subprocess.run(["git", "init", "-q", folder], check=True)
+            for root, roles in (
+                ("services/local", "verify queue ci"), ("services/split", "verify queue"),
+                ("services/both", "verify ci"), ("services/only", "ci"),
+                ("catalogs/public", "verify"), ("catalogs/content", "verify"),
+                ("catalogs/other", "verify"),
+                ("studies/experimental-episodes/sample", "verify"),
+                ("services/group/nested", "verify"), ("tools/other", "verify"),
+            ):
+                project = repo / root
+                project.mkdir(parents=True)
+                (project / "mise.toml").write_text(
+                    "".join(f'[tasks.{role}]\nrun = "exit 97"\n' for role in roles.split())
+                )
+            body = "".join(
+                f'[tasks."{prefix}:{role}"]\ndepends = ["//{root}:{role}"]\n'
+                for prefix, root, roles in (
+                    ("a", "services/split", "verify queue"), ("b", "services/both", "verify ci"),
+                    ("c", "services/only", "ci"), ("d", "catalogs/public", "verify"),
+                    ("e", "studies/experimental-episodes/sample", "verify"),
+                    ("f", "catalogs/content", "verify"), ("g", "tools/other", "verify"),
+                    ("h", "catalogs/other", "verify"),
+                )
+                for role in roles.split()
+            )
+            expected = {
+                "services/local": ("verify", "verify"), "services/split": ("verify", "queue"),
+                "services/both": ("ci", "ci"), "services/only": ("ci", "ci"),
+                "catalogs/public": ("verify", "verify"),
+                "studies/experimental-episodes/sample": ("verify", "verify"),
+            }
+
+            def check(cut: str, wanted: dict[str, tuple[str, str]]) -> None:
+                projects = MODULE.verification_projects(repo, cut, owners=())
+                expected_rows = [
+                    (f"//{root}", root + "/", f"//{root}:{task}", f"//{root}:{queue}")
+                    for root, (task, queue) in sorted(wanted.items())
+                ]
+                self.assertEqual([(o.name, o.root, o.task, o.queue_task) for o in projects], expected_rows)
+                rows = MODULE.verification_manifest(repo, cut, {})["owners"]
+                self.assertEqual([(r["name"], r["root"], r["verify_task"],
+                                   r.get("queue_verify_task", r["verify_task"])) for r in rows], expected_rows)
+
+            good = commit(body)
+            check(good, expected)
+            local = body + '[tasks."local:verify"]\ndepends = ["//services/local:verify"]\n'
+            check(commit(local), expected)
+            for root, bad in (
+                ("services/split", body.replace("a:queue", "wrong:queue")),
+                ("services/split", body.replace("//services/split:queue", "//services/missing:queue")),
+                ("services/split", body + '[tasks."extra:queue"]\ndepends = ["//services/split:queue"]\n'),
+                ("services/split", body.replace('[tasks."a:queue"]', '[tasks."a:queue"]\nrun = "false"')),
+                ("services/both", body.replace("b:ci", "b:other")),
+                ("services/both", body.replace("b:ci", "wrong:ci")),
+                ("services/only", body + '[tasks."c:verify"]\ndepends = ["//services/other:verify"]\n'),
+                ("services/local", local + '[tasks."local:ci"]\ndepends = ["//services/local:ci"]\n'
+                 '[tasks."local:queue"]\ndepends = ["//services/local:queue"]\n'),
+                ("catalogs/public", body.replace("d:verify", "d:queue")),
+            ):
+                with self.subTest(root=root, delta=set(bad.splitlines()) - set(body.splitlines())):
+                    cut = commit(bad)
+                    config.write_text(header + body)
+                    check(cut, {k: v for k, v in expected.items() if k != root})
+            absent = commit("")
+            check(absent, {"services/local": ("verify", "verify"),
+                           "services/split": ("verify", "verify"), "services/both": ("verify", "verify")})
+            check(good, expected)
+            MODULE.require_registered_execution_paths(["catalogs/other/doc", "studies/other/doc"], owners=())
+
     def test_existing_consumer_task_contract_matrix(self) -> None:
         for path, task, queue in (
-            ("catalogs/authorities/README.md", "authority-catalog:verify", "authority-catalog:verify"),
-            ("services/host/README.md", "host:verify", "host:queue"),
-            ("services/harness/README.md", "harness:verify", "harness:queue"),
+            ("catalogs/authorities/README.md", "//catalogs/authorities:verify", "//catalogs/authorities:verify"),
+            ("studies/experimental-episodes/episode-store/mise.toml",
+             "//studies/experimental-episodes/episode-store:verify", None),
+            ("services/host/README.md", "//services/host:verify", "//services/host:queue"),
+            ("services/harness/README.md", "//services/harness:verify", "//services/harness:queue"),
             ("services/gateway/src/ordivon_gateway/service.py", "gateway:verify", "gateway:verify"),
-            ("capabilities/artifact/README.md", "artifact:verify", "artifact:queue"),
+            ("capabilities/artifact/README.md", "//capabilities/artifact:verify", "//capabilities/artifact:queue"),
             ("extensions/ordivon-control-plane/plugin.json", "control-plugin:verify", None),
             ("capabilities/preservation/SOURCE_BOUNDARY.json", "preservation:verify", None),
-            ("platform/network/config/sing-box/direct.json", "network:ci", None),
-            ("platform/workstation/tests/test_service_profiles.py", "workstation:ci", None),
+            ("platform/network/config/sing-box/direct.json", "//platform/network:ci", None),
+            ("platform/workstation/tests/test_service_profiles.py", "//platform/workstation:ci", None),
         ):
             with self.subTest(path=path):
                 self.assertEqual(self.tasks(path), [task])
-                if queue is not None:
-                    self.assertEqual(self.queue_tasks(path), [queue])
-        self.assertEqual(self.names("extensions/chatgpt-skills-mcp/src/ordivon_skills/catalog.py"), ["skills"])
+                self.assertEqual(self.queue_tasks(path), [queue or task])
+        self.assertEqual(self.names("extensions/chatgpt-skills-mcp/src/ordivon_skills/catalog.py"), ["//extensions/chatgpt-skills-mcp"])
         self.assertEqual(self.names("domains/game/package.json",
                                     "services/runtime/crates/ordivon-runtime-core/src/lib.rs",
-                                    "services/host/src/ordivon_host/api.py"), ["runtime", "host", "//domains/game"])
+                                    "services/host/src/ordivon_host/api.py"), ["//domains/game", "//services/host", "//services/runtime"])
 
     def test_cross_cutting_contract_matrix(self) -> None:
         expected = [owner.name for owner in MODULE.verification_projects()]
@@ -174,30 +365,30 @@ class AffectedOwnersTests(unittest.TestCase):
     def test_project_agent_skill_changes_select_existing_skills_consumer(self) -> None:
         # Real Skills test reads this canonical project Skill, not just extensions/chatgpt-skills-mcp source.
         source = ".agents/skills/recursive-lego-calculus/SKILL.md"
-        self.assertEqual(self.names(source), ["skills"])
-        self.assertEqual(self.queue_tasks(source), ["skills:verify"])
+        self.assertEqual(self.names(source), ["//extensions/chatgpt-skills-mcp"])
+        self.assertEqual(self.queue_tasks(source), ["//extensions/chatgpt-skills-mcp:verify"])
         self.assertEqual(
             self.names(".agents/skills/recursive-lego-calculus/references/formal-model.md"),
-            ["skills"],
+            ["//extensions/chatgpt-skills-mcp"],
         )
         self.assertEqual(self.names("docs/agent-skills-example.md"), [])
 
     def test_relocated_knowledge_selects_existing_next_consumer(self) -> None:
         self.assertEqual(
             self.names("catalogs/knowledge/lessons/temporal-durable-execution-kernel.md"),
-            ["composition"],
+            ["//packages/composition"],
         )
         self.assertEqual(
             self.queue_tasks("catalogs/knowledge/graphs/ordivon-agent-birth-r1.json"),
-            ["composition:verify"],
+            ["//packages/composition:verify"],
         )
         self.assertEqual(self.names("catalogs/unknown.md"), [])
 
     def test_runtime_release_workflow_selects_actual_runtime_verifier(self) -> None:
         # Tagged release workflow builds Runtime binary, SBOM and attestations.
         source = ".github/workflows/runtime-release.yml"
-        self.assertEqual(self.names(source), ["runtime"])
-        self.assertEqual(self.queue_tasks(source), ["runtime:verify"])
+        self.assertEqual(self.names(source), ["//services/runtime"])
+        self.assertEqual(self.queue_tasks(source), ["//services/runtime:verify"])
         self.assertEqual(self.names(".github/workflows/release-notes-example.yml"), [])
 
     def test_root_mise_formal_task_contract_change_requires_formal_verifier(self) -> None:
@@ -229,17 +420,23 @@ class AffectedOwnersTests(unittest.TestCase):
         # The native Formal source readset consumes this exact Harness adapter.
         # A Harness-only change must invalidate the proof task as well.
         source = "services/harness/src/ordivon_harness/plugin_gateway_effect.py"
-        self.assertEqual(self.names(source), ["harness"])
+        self.assertEqual(self.names(source), ["//services/harness"])
         self.assertTrue(MODULE.requires_core_formal_verification((source,)))
         self.assertFalse(MODULE.requires_core_formal_verification((
             "services/harness/README.md",
         )))
 
-    def test_chaoxing_is_an_independent_registered_app_owner(self) -> None:
-        self.assertEqual(
-            self.tasks("apps/chaoxing-autosign/chaoxing_mvp/ledger.py"),
-            ["chaoxing:verify"],
-        )
+    def test_chaoxing_uses_canonical_name_and_retains_the_mise_alias(self) -> None:
+        project, = MODULE.owners_for_paths(["apps/chaoxing-autosign/chaoxing_mvp/ledger.py"])
+        task = "chaoxing-autosign:verify"
+        self.assertEqual((project.name, project.task, project.queue_task), ("chaoxing-autosign", task, task))
+        root = tomllib.loads(subprocess.check_output(
+            ["git", "--no-replace-objects", "show", "HEAD:mise.toml"],
+            cwd=MODULE.SOURCE_REPO_ROOT, text=True,
+        ))["tasks"]
+        self.assertEqual(root[task]["alias"], "chaoxing:verify")
+        self.assertNotIn("mise run " + task, root["repo:ci"]["run"])
+        self.assertNotIn("mise run chaoxing:verify", root["repo:ci"]["run"])
         MODULE.require_registered_execution_paths(
             ["apps/chaoxing-autosign/chaoxing_mvp/ledger.py"]
         )
@@ -250,16 +447,16 @@ class AffectedOwnersTests(unittest.TestCase):
         # The root repo:ci always checks the repository source tools.
         # Composition additionally *executes* the source-history producer.
         source = "tools/repo/source_history_legos.py"
-        self.assertEqual(self.names("tools/repo/source_content_facets.py"), ["composition"])
-        self.assertEqual(self.names(source), ["composition"])
-        self.assertEqual(self.queue_tasks(source), ["composition:verify"])
+        self.assertEqual(self.names("tools/repo/source_content_facets.py"), ["//packages/composition"])
+        self.assertEqual(self.names(source), ["//packages/composition"])
+        self.assertEqual(self.queue_tasks(source), ["//packages/composition:verify"])
         self.assertEqual(
-            self.names("docs/architecture/EXAMPLE.md", source), ["composition"],
+            self.names("docs/architecture/EXAMPLE.md", source), ["//packages/composition"],
         )
         # An independent actual owner source composes without duplicates.
         self.assertEqual(
             self.names(source, "services/runtime/crates/ordivon-runtime-core/src/lib.rs"),
-            ["composition", "runtime"],
+            ["//packages/composition", "//services/runtime"],
         )
 
     def test_source_history_inherits_full_transitive_composition_queue(self) -> None:
@@ -278,9 +475,18 @@ class AffectedOwnersTests(unittest.TestCase):
         composition = selected(
             "packages/composition/src/ordivon_composition/verification_obligation_r1.py"
         )
-        self.assertEqual(history["queueVerifyTasks"], composition["queueVerifyTasks"])
-        self.assertEqual(history["verificationOwners"], composition["verificationOwners"])
-        self.assertIn("composition:verify", history["queueVerifyTasks"])
+        # Authority installs the physical package. It does not consume the
+        # external source-history producer that Composition itself invokes.
+        authority = "//catalogs/authorities"
+        self.assertEqual(history["scopeIds"], composition["scopeIds"])
+        self.assertEqual(history["taskLocalTestConsumers"], [])
+        self.assertEqual(composition["taskLocalTestConsumers"], [authority])
+        self.assertNotIn(authority, history["verificationOwners"])
+        self.assertEqual(composition["verificationOwners"],
+                         sorted([authority, *history["verificationOwners"]]))
+        self.assertEqual(composition["queueVerifyTasks"],
+                         sorted([authority + ":verify", *history["queueVerifyTasks"]]))
+        self.assertIn("//packages/composition:verify", history["queueVerifyTasks"])
         self.assertNotIn("formal:verify", history["queueVerifyTasks"])
 
     def test_repo_inventory_producer_is_covered_by_unconditional_root_ci(self) -> None:
@@ -316,8 +522,8 @@ class AffectedOwnersTests(unittest.TestCase):
         current = "extensions/chatgpt-skills-mcp/src/ordivon_skills/catalog.py"
         assert not (MODULE.MANIFEST_PATH.resolve().parents[2] / previous).exists()
         MODULE.require_registered_execution_paths([previous, current])
-        self.assertEqual(self.names(previous), ["skills"])
-        self.assertEqual(self.names(previous, current), ["skills"])
+        self.assertEqual(self.names(previous), ["//extensions/chatgpt-skills-mcp"])
+        self.assertEqual(self.names(previous, current), ["//extensions/chatgpt-skills-mcp"])
 
         for unknown in (
             "platform/skills-other/injected.py",
@@ -327,6 +533,80 @@ class AffectedOwnersTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unregistered owner path"):
                     MODULE.require_registered_execution_paths([unknown])
 
+    def test_retired_path_needs_matching_unique_git_wrapper_and_move_task(self) -> None:
+        from unittest.mock import patch
+
+        former = ["services/retired/lib.rs"]
+        row = {
+            "owner": "before", "mode": "move", "standing": "DEPLOYED",
+            "sourcePaths": ["services/retired/"], "targetPaths": ["services/runtime/"],
+            "verifyTasks": ["before:verify"],
+        }
+        wrapper = '[tasks."before:verify"]\ndepends = ["//services/runtime:verify"]\n'
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            MODULE, "MANIFEST_PATH", Path(folder) / "tools/repo/owners.toml"
+        ):
+            repo = Path(folder)
+            _seed_runtime_project(repo)
+            mapping = repo / "docs/architecture/structure-r2-transition-r1.json"
+            mapping.parent.mkdir(parents=True)
+            mapping.write_text(json.dumps({"mappings": [row]}), encoding="utf-8")
+            config = repo / "mise.toml"
+            header = config.read_text(encoding="utf-8")
+
+            def git(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", "-C", folder, "-c", "user.name=Test", "-c",
+                     "user.email=test@example.invalid", *args], text=True,
+                ).strip()
+
+            def commit(body: str) -> str:
+                config.write_text(header + body, encoding="utf-8")
+                git("add", ".")
+                git("commit", "-qm", "wrapper")
+                return git("rev-parse", "HEAD")
+
+            def check(cut: str, *, valid: bool) -> None:
+                projects = MODULE.verification_projects(repo, cut, owners=())
+                self.assertEqual([p.name for p in projects], ["//services/runtime"])
+                selected = MODULE.owners_for_paths(former, owners=projects)
+                self.assertEqual(selected, projects if valid else ())
+                if valid:
+                    MODULE.require_registered_execution_paths(former, owners=projects)
+                else:
+                    with self.assertRaisesRegex(ValueError, "unregistered owner path"):
+                        MODULE.require_registered_execution_paths(former, owners=projects)
+
+            git("init", "-q")
+            good = commit(wrapper)
+            for body in (
+                "", wrapper.replace("before", "other"), wrapper.replace("runtime", "other"),
+                wrapper + 'run = "false"\n', wrapper + wrapper.replace("before", "duplicate"),
+                wrapper.replace('runtime:verify"', 'runtime:verify","//services/other:verify"'),
+            ):
+                with self.subTest(body=body):
+                    bad = commit(body)
+                    check(good, valid=True)
+                    config.write_text(header + wrapper, encoding="utf-8")
+                    check(bad, valid=False)
+            for override in ({"verifyTasks": []}, {"verifyTasks": "before:verify"},
+                             {"owner": "other"}, {"standing": "PLANNED"}):
+                with self.subTest(override=override):
+                    mapping.write_text(json.dumps({"mappings": [{**row, **override}]}))
+                    check(good, valid=False)
+
+    def test_external_consumer_identity_does_not_follow_reused_short_name(self) -> None:
+        for old, actual, path in (
+            ("runtime", "services/runtime/", ".github/workflows/runtime-release.yml"),
+            ("composition", "packages/composition/", "tools/repo/source_history_legos.py"),
+            ("data", "packages/data/", "studies/data-lifecycle/tests/test_probe.py"),
+            ("skills", "extensions/chatgpt-skills-mcp/", ".agents/skills/probe/SKILL.md"),
+        ):
+            with self.subTest(old=old):
+                other = MODULE.Owner(old, "apps/other/", old + ":verify", old + ":verify")
+                target = MODULE.Owner("replacement", actual, "verify", "verify")
+                selected = MODULE.owners_for_paths([path], owners=(other, target))
+                self.assertEqual(selected, (target,))
 
     def test_noncanonical_paths_cannot_bypass_owner_verification(self) -> None:
         malformed = (
@@ -343,7 +623,7 @@ class AffectedOwnersTests(unittest.TestCase):
                     MODULE.owners_for_paths([path])
 
     def test_safe_relative_prefix_keeps_the_same_owner(self) -> None:
-        self.assertEqual(self.names("./services/runtime/src/lib.rs"), ["runtime"])
+        self.assertEqual(self.names("./services/runtime/src/lib.rs"), ["//services/runtime"])
 
     def test_git_cross_owner_move_selects_both_endpoints(self) -> None:
         import os
@@ -438,10 +718,12 @@ class AffectedOwnersTests(unittest.TestCase):
         self.assertEqual(self.names("README.md"), [])
 
     def test_all_owner_names_roots_and_tasks_are_unique(self) -> None:
-        names = [owner.name for owner in MODULE.OWNERS]
-        roots = [owner.root for owner in MODULE.OWNERS]
-        tasks = [owner.task for owner in MODULE.OWNERS]
-        queue_tasks = [owner.queue_task for owner in MODULE.OWNERS]
+        projects = MODULE.verification_projects()
+        self.assertTrue(projects)
+        names = [owner.name for owner in projects]
+        roots = [owner.root for owner in projects]
+        tasks = [owner.task for owner in projects]
+        queue_tasks = [owner.queue_task for owner in projects]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(len(roots), len(set(roots)))
         self.assertEqual(len(tasks), len(set(tasks)))
@@ -450,10 +732,18 @@ class AffectedOwnersTests(unittest.TestCase):
     def test_manifest_text_and_file_share_typed_contract(self) -> None:
         text = MODULE.MANIFEST_PATH.read_text(encoding="utf-8")
         self.assertEqual(MODULE.parse_owners(text), MODULE.load_owners())
-        invalid = text.replace('root = "catalogs/authorities/"',
-                               'root = "catalogs/capabilities/"', 1)
+        self.assertEqual(MODULE.parse_owners(_MANIFEST_HEADER + "owners = []"), ())
+        self.assertEqual(MODULE.parse_owners(_MANIFEST_HEADER), ())
+        for field in ("owners = false", "owners = {}"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "owners list"):
+                MODULE.parse_owners(_MANIFEST_HEADER + field)
+        invalid = _LEGACY_MANIFEST.replace('root = "apps/legacy/"', 'root = "services/other/"', 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "owners.toml"
+            path.write_text(_LEGACY_MANIFEST, encoding="utf-8")
+            legacy = MODULE.load_owners(path)
+            self.assertEqual(legacy, MODULE.parse_owners(_LEGACY_MANIFEST))
+            self.assertEqual([o.queue_task for o in legacy], ["legacy:queue", "other:verify"])
             path.write_text(invalid, encoding="utf-8")
             for read in (lambda: MODULE.parse_owners(invalid),
                          lambda: MODULE.load_owners(path)):
@@ -484,11 +774,11 @@ class AffectedOwnersTests(unittest.TestCase):
         )
         region_text = text + "\n[[source_regions]]" + row + 'paths = ["services/zero-prose-fixture/"]\n'
         region = MODULE.parse_owners(region_text)
-        self.assertEqual(region, MODULE.OWNERS)
+        self.assertEqual(region, MODULE.load_owners())
         self.assertEqual(MODULE.owners_for_paths([path], owners=region), ())
         with self.assertRaisesRegex(ValueError, "unregistered owner path"):
             MODULE.require_registered_execution_paths([path], owners=region)
-        registered = MODULE.parse_owners(text + "\n[[owners]]" + row)
+        registered = MODULE.parse_owners(_MANIFEST_HEADER + "[[owners]]" + row)
         MODULE.require_registered_execution_paths([path], owners=registered)
         self.assertEqual(
             [o.name for o in MODULE.owners_for_paths([path], owners=registered)],
@@ -515,9 +805,7 @@ verify_task = "y:verify"
                 MODULE.load_owners(path)
 
     def test_manifest_rejects_parent_traversal_root(self) -> None:
-        content = MODULE.MANIFEST_PATH.read_text(encoding="utf-8").replace(
-            'root = "catalogs/authorities/"', 'root = "catalogs/../authorities/"', 1
-        )
+        content = _LEGACY_MANIFEST.replace("apps/legacy/", "apps/../legacy/", 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "owners.toml"
             path.write_text(content, encoding="utf-8")
@@ -554,6 +842,7 @@ verify_task = "y:verify"
             subprocess.run(["git", "init", "-q", "-b", "main", folder], check=True)
             subprocess.run(["git", "-C", folder, "config", "user.name", "Sourcecut test"], check=True)
             subprocess.run(["git", "-C", folder, "config", "user.email", "sourcecut@example.invalid"], check=True)
+            _seed_runtime_project(root)
             target = root / "services/runtime/src/example.py"
             target.parent.mkdir(parents=True)
             target.write_text("VALUE = 0\n")
@@ -579,7 +868,7 @@ verify_task = "y:verify"
             self.assertEqual(value["selectionBasis"], "GIT_COMMIT_RANGE")
             self.assertEqual(value["sourceCut"], {"base": base, "head": head, "diffBase": base})
             self.assertIn("services/runtime/src/example.py", value["changedPaths"])
-            self.assertIn("runtime", [owner["name"] for owner in value["owners"]])
+            self.assertIn("//services/runtime", [owner["name"] for owner in value["owners"]])
 
     def test_invalid_git_ref_cannot_emit_a_sourcecut_witness(self) -> None:
         import contextlib
@@ -608,6 +897,7 @@ verify_task = "y:verify"
             git("init", "-q", "-b", "main")
             git("config", "user.name", "Sourcecut test")
             git("config", "user.email", "sourcecut@example.invalid")
+            _seed_runtime_project(root)
             (root / "README.md").write_text("base\n")
             git("add", ".")
             git("commit", "-qm", "common")
@@ -681,6 +971,8 @@ verify_task = "y:verify"
                 git("init", "-q", "-b", "main")
                 git("config", "user.name", "SourceCut boundary test")
                 git("config", "user.email", "sourcecut-test@example.invalid")
+                if repo == source:
+                    _seed_runtime_project(repo)
                 target = repo / name
                 target.parent.mkdir(parents=True)
                 target.write_text("VALUE = 0\n")
@@ -713,7 +1005,7 @@ verify_task = "y:verify"
             self.assertEqual(
                 observed["changedPaths"], ["services/runtime/src/right.py"]
             )
-            self.assertIn("runtime", [owner["name"] for owner in observed["owners"]])
+            self.assertIn("//services/runtime", [owner["name"] for owner in observed["owners"]])
             # A second legitimate consumer uses its own explicitly selected
             # source repository. Neither selector reads the foreign CWD.
             with patch.object(MODULE, "SOURCE_REPO_ROOT", foreign):

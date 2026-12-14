@@ -108,9 +108,9 @@ def main() -> int:
         ).strip()
         if os.environ.get("GITHUB_SHA", head) != head:
             raise ValueError("checkout differs from provider GITHUB_SHA")
-        from affected_owners import projects_for_tasks
+        from affected_owners import verification_projects
         tasks = _task_list(json.loads(os.environ["OWNER_TASKS_JSON"]))
-        projects = projects_for_tasks(tasks, repo, head)
+        projects = verification_projects(repo, head)
         by_task = {project.queue_task: project.root.rstrip("/") for project in projects}
         validate_tasks(tasks, by_task)
 

@@ -12,7 +12,7 @@ from functools import cache
 from pathlib import Path
 
 import pg_issuer_consumer
-from affected_owners import MANIFEST_PATH, Owner, load_owners, verification_projects
+from affected_owners import MANIFEST_PATH, Owner, verification_projects
 from exhaustive_coverage import source_partition
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -91,6 +91,8 @@ def is_active_path(path: str) -> bool:
     candidate = Path(path)
     if candidate.suffix not in ACTIVE_EXTENSIONS:
         return False
+    if path == "catalogs/authorities/pyproject.toml":
+        return True
     if any(path.startswith(prefix) for prefix in IGNORED_PREFIXES):
         return False
     if any(component in IGNORED_COMPONENTS for component in candidate.parts):
@@ -146,7 +148,7 @@ def _source_matches_registered_consumer(
     if seam.source_glob == pg_issuer_consumer.RUNTIME_PG_CORE_ROOT:
         if not (
             seam.kind == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
-            and (seam.from_owner, seam.to_owner) == ("runtime", "harness")
+            and (seam.from_owner, seam.to_owner) == ("//services/runtime", "//services/harness")
             and seam.contract_ref
             == "services/harness/tests/original_pg_issuer_native_fixture.py"
             and seam.allowed_fragment in {
@@ -491,7 +493,7 @@ def python_import_findings_for_text(
 
 
 def main() -> int:
-    owners = verification_projects(ROOT, owners=load_owners(MANIFEST_PATH))
+    owners = verification_projects(ROOT)
     owner_names = {owner.name for owner in owners}
     seams = load_policy()
 

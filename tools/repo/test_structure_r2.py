@@ -114,7 +114,9 @@ def test_renamed_owner_routes_deleted_paths_without_activating_future_placement(
     changed = [old + "README.md", current + "README.md"]
     affected_owners.require_registered_execution_paths(changed)
     for path in changed:
-        assert [o.task for o in affected_owners.owners_for_paths([path])] == ["finance:verify"]
+        project, = affected_owners.owners_for_paths([path])
+        assert project.root == current
+        assert project.task == project.queue_task == "//domains/finance:verify"
     with pytest.raises(ValueError, match="unregistered owner path"):
         affected_owners.require_registered_execution_paths([target + "README.md"])
 

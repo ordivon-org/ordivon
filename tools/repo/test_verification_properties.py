@@ -1,5 +1,6 @@
 """Behavioral laws at the actual repository verification selector and sharder."""
 from collections import Counter
+import json
 from pathlib import Path
 import sys
 import tomllib
@@ -16,31 +17,47 @@ import convergence_plan
 # Never derive a generator or expected consumer list from the very graph
 # construction whose omission we want to detect.
 HERE = Path(__file__).resolve().parent
-OWNERS = tomllib.loads((HERE / "owners.toml").read_text(encoding="utf-8"))["owners"]
 SEAMS = tomllib.loads((HERE / "dependency_contracts.toml").read_text(encoding="utf-8"))["seams"]
 SOURCE_CONTRACTS = tuple(
     seam for seam in SEAMS if seam["kind"] == "TEST_ONLY_SOURCE_CONTRACT"
 )
-ROOTS = {owner["name"]: owner["root"] for owner in OWNERS}
-TASKS_BY_OWNER = {
-    owner["name"]: owner.get("queue_verify_task", owner["verify_task"])
-    for owner in OWNERS
-}
+ROOTS: dict[str, str] = {}
+TASKS_BY_OWNER: dict[str, str] = {}
+# Root runners declare the project directory and canonical task together.
+# An alias is a convenience for people, never an extra queue obligation.
+ROOT_TASKS = tomllib.loads((HERE.parents[1] / "mise.toml").read_text())["tasks"]
+for key, row in ROOT_TASKS.items():
+    project, _, role = key.partition(":")
+    if role == "verify" and isinstance(row, dict) and "dir" in row and "run" in row:
+        assert project not in ROOTS, project
+        ROOTS[project] = row["dir"] + "/"
+        TASKS_BY_OWNER[project] = key
 # A path-qualified dependency supplies its own expected project identity.
 # Derive the oracle from both ends of the edge, independently of discovery.
 for project in sorted({seam[end] for seam in SEAMS for end in ("from_owner", "to_owner")
                        if seam[end].startswith("//")}):
     ROOTS[project] = project[2:] + "/"
-    TASKS_BY_OWNER[project] = project + ":verify"
+    # A bare local task name cannot opt a project into a special queue.
+    delegated = [project + suffix for suffix in (":queue", ":ci")
+                 for row in ROOT_TASKS.values() if row == {"depends": [project + suffix]}]
+    assert len(delegated) <= 1, project
+    TASKS_BY_OWNER[project] = delegated[0] if delegated else project + ":verify"
 TASKS = tuple(TASKS_BY_OWNER.values())
 EXACT_SEAMS = tuple(
     seam for seam in SOURCE_CONTRACTS if seam.get("selection_scope") == "PATH"
 )
+
+
+def provider_fragment(seam):
+    # Local package sources can name a directory without a trailing slash.
+    literal = seam["allowed_fragment"]
+    root = ROOTS[seam["to_owner"]]
+    return root if literal == root.rstrip("/") else literal
+
+
 PATH_CASES = tuple(sorted({
-    seam["allowed_fragment"] + (
-        "verification-probe.py" if seam["allowed_fragment"].endswith("/") else ""
-    )
-    for seam in EXACT_SEAMS
+    fragment + ("verification-probe.py" if fragment.endswith("/") else "")
+    for fragment in map(provider_fragment, EXACT_SEAMS)
 } | {root + "verification-probe.py" for root in ROOTS.values()}
   | {seam["contract_ref"] for seam in SEAMS
      if seam["kind"] == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"}))
@@ -61,7 +78,8 @@ SOURCE_CASES = tuple(
 
 @pytest.mark.parametrize(("project", "root"), sorted(ROOTS.items()))
 def test_declared_project_has_its_own_queue_route(project, root):
-    plan = convergence_plan.build_plan(changed_files=[root + "mise.toml"])
+    path = root + ("mise.toml" if project.startswith("//") else "verification-probe.py")
+    plan = convergence_plan.build_plan(changed_files=[path])
     assert plan["directOwners"] == [project]
     assert plan["queueVerifyTasks"].count(TASKS_BY_OWNER[project]) == 1
 
@@ -70,7 +88,7 @@ def expected_source_consumers(paths):
     """Independent finite set oracle for the declared source-contract scope."""
     expected = set()
     for seam in SOURCE_CONTRACTS:
-        fragment = seam["allowed_fragment"]
+        fragment = provider_fragment(seam)
         provider_root = ROOTS[seam["to_owner"]]
         if seam.get("selection_scope", "OWNER") == "OWNER":
             relevant = any(path.startswith(provider_root) for path in paths)
@@ -112,10 +130,29 @@ def selection(paths):
     )
 
 
+def test_network_formal_consumes_only_exact_management_units():
+    # Read the proof inputs independently of the declared dependency edges.
+    bindings = HERE.parents[1] / "platform/network/tests/control-plane-source-bindings.json"
+    units = json.loads(bindings.read_text(encoding="utf-8"))["managementUnits"]
+    paths = {unit["sourcePath"] for unit in units}
+    assert len(paths) == len(units) == 3
+    network, = (name for name, root in ROOTS.items() if root == "platform/network/")
+    for path in sorted(paths):
+        exact = convergence_plan.build_plan(changed_files=[path])
+        adjacent = convergence_plan.build_plan(changed_files=[path + ".old"])
+        # OrdivonR21.impact_relabel_test_delta adds a test, never a product edge.
+        for key in ("directOwners", "scopeIds", "declaredInteractionEdges"):
+            assert exact[key] == adjacent[key]
+        assert set(exact["taskLocalTestConsumers"]) == set(adjacent["taskLocalTestConsumers"]) | {network}
+        assert exact["queueVerifyTasks"].count(TASKS_BY_OWNER[network]) == 1
+        assert network not in adjacent["verificationOwners"]
+        assert set(exact["verificationOwners"]) == set(adjacent["verificationOwners"]) | {network}
+
+
 def test_exact_finance_consumer_survives_equivalent_path():
     path = "domains/finance/scripts/strategic_contribution_brief.py"
     original = selection([path])
-    assert "composition:verify" in original[3]
+    assert "//packages/composition:verify" in original[3]
     assert selection(["./" + path]) == original
 
 

@@ -74,7 +74,6 @@ uv run --with pyyaml==6.0.3 python -m unittest tools/repo/test_formal_source_con
 python3 -m unittest tools/repo/test_workspace_ready.py
 python3 -m unittest discover -s tools/repo -p 'test_pr_queue_observation.py'
 mise run repo:sql:verify
-mise run chaoxing:verify
 python3 tools/repo/test_affected_owners.py
 python3 tools/repo/test_ci_owner_shards.py
 python3 tools/repo/test_convergence_plan.py
@@ -115,8 +114,10 @@ tools/repo/migration/check-publication-main.sh "$usage_repo"
 depends = ["//catalogs/authorities:verify"]
 
 [tasks."capability-catalog:verify"]
+dir = "catalogs/capabilities"
 run = """
 set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
 uv run --project catalogs/capabilities --locked python -m pytest -q catalogs/capabilities/tests
 cd packages/composition
 uv run --locked --group reasoning python ../../catalogs/capabilities/scripts/verify_reasoning_providers.py
@@ -138,6 +139,7 @@ depends = ["//packages/data:verify"]
 depends = ["//packages/data:verify:formal"]
 
 [tasks."control-plugin:verify"]
+dir = "extensions/ordivon-control-plane"
 run = """
 set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
@@ -313,20 +315,23 @@ for check in 'GatewayAgentWorkspaceBindingR1.reachability.cfg:NeverAccepted' 'Ga
 done
 """
 
-[tasks."chaoxing:verify"]
+[tasks."chaoxing-autosign:verify"]
+alias = "chaoxing:verify"
+dir = "apps/chaoxing-autosign"
 run = """
 set -euo pipefail
-python3 -m unittest discover -s apps/chaoxing-autosign/tests -p "test_*.py"
+python3 -m unittest discover -s tests -p "test_*.py"
 """
 
 [tasks."web:verify"]
 depends = ["//apps/web:verify"]
 
 [tasks."preservation:verify"]
+dir = "capabilities/preservation"
 run = """
 set -euo pipefail
-uv run --with pyyaml==6.0.3 python capabilities/preservation/scripts/test_verify_source.py
-uv run --with pyyaml==6.0.3 python capabilities/preservation/scripts/verify_source.py
+uv run --with pyyaml==6.0.3 python scripts/test_verify_source.py
+uv run --with pyyaml==6.0.3 python scripts/verify_source.py
 """
 
 [tasks."formal:verify"]
