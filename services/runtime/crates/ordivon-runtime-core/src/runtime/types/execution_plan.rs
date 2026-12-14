@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExecutionBudget {
+pub struct ExecutionBudget<S = crate::resource_scheduling::ResourceScheduling> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scheduling: Option<crate::resource_scheduling::ResourceScheduling>,
+    pub scheduling: Option<S>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub memory_max_bytes: Option<u64>,
@@ -26,29 +26,24 @@ pub struct ExecutionBudget {
     pub cpu_quota_percent: Option<u32>,
 }
 
-impl ExecutionBudget {
-    /// For new admission only: when the caller supplies hard ceilings but
-    /// no separate estimate, reserve those ceilings instead of pretending a
-    /// potentially multi-GiB workload fits the legacy 128 MiB default.
-    /// Explicit estimates remain intentional; the existing admission checks
-    /// require them to fit their ceilings. Persisted plans are not rewritten.
-    pub(crate) fn effective_resource_scheduling(
-        &self,
-    ) -> crate::resource_scheduling::ResourceScheduling {
-        if let Some(spec) = &self.scheduling {
-            return spec.clone();
-        }
-        let mut spec = crate::resource_scheduling::ResourceScheduling::default();
+/// Caller-authored budgets preserve an omitted resource estimate. Frozen
+/// plans retain the original concrete resource contract and byte shape.
+pub type ExecutionBudgetProposal =
+    ExecutionBudget<crate::resource_scheduling::ResourceSchedulingProposal>;
+
+impl<S> ExecutionBudget<S> {
+    fn default_resource_request(&self) -> crate::resource_scheduling::ResourceRequest {
+        let mut resources = crate::resource_scheduling::ResourceRequest::default();
         if let Some(max) = self.memory_max_bytes {
-            spec.resources.memory_bytes = max;
+            resources.memory_bytes = max;
         }
         if let Some(max) = self.tasks_max {
-            spec.resources.pids = max;
+            resources.pids = max;
         }
         if let Some(max) = self.cpu_quota_percent {
-            spec.resources.cpu_millis = max.saturating_mul(10);
+            resources.cpu_millis = max.saturating_mul(10);
         }
-        spec
+        resources
     }
 
     pub fn is_empty(&self) -> bool {
@@ -56,6 +51,64 @@ impl ExecutionBudget {
             && self.memory_max_bytes.is_none()
             && self.tasks_max.is_none()
             && self.cpu_quota_percent.is_none()
+    }
+}
+
+impl ExecutionBudget {
+    pub(crate) fn effective_resource_scheduling(
+        &self,
+    ) -> crate::resource_scheduling::ResourceScheduling {
+        self.scheduling
+            .clone()
+            .unwrap_or_else(|| crate::resource_scheduling::ResourceScheduling {
+                resources: self.default_resource_request(),
+                ..Default::default()
+            })
+    }
+}
+
+impl ExecutionBudgetProposal {
+    pub(crate) fn resources_omitted(&self) -> bool {
+        self.scheduling
+            .as_ref()
+            .is_none_or(|spec| spec.resources.is_none())
+    }
+
+    pub(crate) fn resolved(&self) -> ExecutionBudget {
+        ExecutionBudget {
+            scheduling: self
+                .scheduling
+                .as_ref()
+                .map(|spec| spec.resolve(self.default_resource_request())),
+            memory_max_bytes: self.memory_max_bytes,
+            tasks_max: self.tasks_max,
+            cpu_quota_percent: self.cpu_quota_percent,
+        }
+    }
+
+    // Exact legacy concrete request identity is for existing effect recovery
+    // only; it must not select a new physical proposal.
+    pub(crate) fn legacy_resolved(&self) -> ExecutionBudget {
+        ExecutionBudget {
+            scheduling: self
+                .scheduling
+                .as_ref()
+                .map(|spec| spec.resolve(Default::default())),
+            memory_max_bytes: self.memory_max_bytes,
+            tasks_max: self.tasks_max,
+            cpu_quota_percent: self.cpu_quota_percent,
+        }
+    }
+}
+
+impl From<ExecutionBudget> for ExecutionBudgetProposal {
+    fn from(value: ExecutionBudget) -> Self {
+        Self {
+            scheduling: value.scheduling.map(Into::into),
+            memory_max_bytes: value.memory_max_bytes,
+            tasks_max: value.tasks_max,
+            cpu_quota_percent: value.cpu_quota_percent,
+        }
     }
 }
 
@@ -184,6 +237,43 @@ pub(crate) struct SubmitRequest {
 mod resource_admission_budget_tests {
     use super::*;
     use crate::resource_scheduling::ResourceScheduling;
+
+    #[test]
+    fn scoped_proposal_preserves_omission_and_native_ceiling() {
+        let omitted: ExecutionBudgetProposal = serde_json::from_value(serde_json::json!({
+            "memoryMaxBytes": 67108864,
+            "scheduling": {"workspaceAccess": {"readOnly": true, "readPaths": ["README.md"]}}
+        }))
+        .unwrap();
+        let explicit: ExecutionBudgetProposal = serde_json::from_value(serde_json::json!({
+            "memoryMaxBytes": 67108864,
+            "scheduling": {
+                "workspaceAccess": {"readOnly": true, "readPaths": ["README.md"]},
+                "resources": {"cpuMillis": 100, "memoryBytes": 134217728, "pids": 16}
+            }
+        }))
+        .unwrap();
+        assert!(omitted.resources_omitted());
+        assert!(!explicit.resources_omitted());
+        assert_ne!(
+            serde_json::to_vec(&omitted).unwrap(),
+            serde_json::to_vec(&explicit).unwrap()
+        );
+        let resolved = omitted.resolved().scheduling.unwrap();
+        assert_eq!(resolved.resources.memory_bytes, 67108864);
+        assert!(resolved.workspace_access.read_only);
+        assert_eq!(resolved.workspace_access.read_paths, ["README.md"]);
+        assert_eq!(
+            explicit
+                .resolved()
+                .scheduling
+                .unwrap()
+                .resources
+                .memory_bytes,
+            134217728
+        );
+        assert_eq!(omitted.legacy_resolved(), explicit.legacy_resolved());
+    }
 
     #[test]
     fn omitted_estimates_reserve_explicit_native_ceilings() {

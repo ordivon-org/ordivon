@@ -44,7 +44,7 @@ fn validate_run_proposal_mode(proposal: &JobRunProposal, legacy_count: bool) -> 
                     continue_on_error: step.continue_on_error,
                 })
                 .collect(),
-            budget: proposal.execution.budget.clone(),
+            budget: proposal.execution.budget.resolved(),
             execution_profile: proposal.execution.execution_profile,
             execution_target: proposal.execution.execution_target,
             windows_authority: proposal.execution.windows_authority,

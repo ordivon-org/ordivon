@@ -164,7 +164,8 @@
 
     #[test]
     fn typed_pg_scheduling_readback_rejects_malformed_provider_data() {
-        let request = serde_json::to_value(ResourceScheduling::default()).unwrap();
+        let resolved: ResourceScheduling = ResourceScheduling::default();
+        let request = serde_json::to_value(resolved).unwrap();
         for (state, reason) in [
             ("pending", Some("cause_unobserved")),
             ("allocated", None),

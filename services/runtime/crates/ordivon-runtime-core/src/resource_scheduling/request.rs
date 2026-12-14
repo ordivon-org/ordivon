@@ -53,9 +53,9 @@ impl Default for ResourceRequest {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ResourceScheduling {
+pub struct ResourceScheduling<R: Default = ResourceRequest> {
     #[serde(default)]
-    pub resources: ResourceRequest,
+    pub resources: R,
     #[serde(default)]
     pub workspace_access: WorkspaceAccess,
     /// Trusted operator accounting label, not an authentication identity.
@@ -68,6 +68,35 @@ pub struct ResourceScheduling {
     #[serde(default)]
     pub io_weight: Option<u16>,
 }
+/// A proposal preserves omission separately from an explicit resource estimate.
+pub type ResourceSchedulingProposal = ResourceScheduling<Option<ResourceRequest>>;
+
+impl ResourceSchedulingProposal {
+    pub(crate) fn resolve(&self, fallback: ResourceRequest) -> ResourceScheduling {
+        ResourceScheduling {
+            resources: self.resources.clone().unwrap_or(fallback),
+            workspace_access: self.workspace_access.clone(),
+            owner: self.owner.clone(),
+            priority: self.priority,
+            memory_high_bytes: self.memory_high_bytes,
+            io_weight: self.io_weight,
+        }
+    }
+}
+
+impl From<ResourceScheduling> for ResourceSchedulingProposal {
+    fn from(value: ResourceScheduling) -> Self {
+        Self {
+            resources: Some(value.resources),
+            workspace_access: value.workspace_access,
+            owner: value.owner,
+            priority: value.priority,
+            memory_high_bytes: value.memory_high_bytes,
+            io_weight: value.io_weight,
+        }
+    }
+}
+
 impl ResourceScheduling {
     pub fn validate(&self) -> Result<(), String> {
         if self.resources.memory_bytes == 0

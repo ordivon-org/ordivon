@@ -14,6 +14,10 @@ pub(crate) enum OperationIdentityBindings<'a> {
     Provider {
         provider_digest: &'a str,
     },
+    ProviderWithResourceCalibration {
+        provider_digest: &'a str,
+        calibration_digest: &'a str,
+    },
     ProviderWithHostDependencies {
         provider_digest: &'a str,
         host_dependencies_digest: &'a str,
@@ -115,6 +119,12 @@ impl JobIdentityContract {
                     "runtime-operation-v4\0{request_digest}\0{plan_digest}\0{provider_digest}"
                 )
                 .as_bytes(),
+            ),
+            OperationIdentityBindings::ProviderWithResourceCalibration {
+                provider_digest,
+                calibration_digest,
+            } => sha256_bytes(
+                format!("runtime-operation-v7\0{request_digest}\0{plan_digest}\0{provider_digest}\0{calibration_digest}").as_bytes(),
             ),
             OperationIdentityBindings::ProviderWithRuntimeRelease {
                 provider_digest,

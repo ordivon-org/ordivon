@@ -29,7 +29,28 @@ impl PgRuntime {
             ));
         }
         let mut db = self.store()?;
-        self.authorize(&mut db, job_id, principal)?;
+        self.read_registered_artifact_in_store(
+            &mut db,
+            principal,
+            job_id,
+            artifact_id,
+            expected_digest,
+            whole_resource_limit,
+        )
+    }
+
+    // Reuse an existing owner connection without changing authorization,
+    // registration lookup, identity verification, or physical read bounds.
+    fn read_registered_artifact_in_store(
+        &self,
+        db: &mut PgAdmissionStore,
+        principal: &str,
+        job_id: &str,
+        artifact_id: &str,
+        expected_digest: Option<&str>,
+        whole_resource_limit: Option<u64>,
+    ) -> RuntimeResult<ArtifactContentReadResult> {
+        self.authorize(db, job_id, principal)?;
         let row = db.client.query_opt(
             "SELECT a.bundle_path,r.relative_path,r.digest,r.byte_length,r.media_type,r.truncated,a.job_id
              FROM artifacts r JOIN attempts a ON a.attempt_id=r.attempt_id

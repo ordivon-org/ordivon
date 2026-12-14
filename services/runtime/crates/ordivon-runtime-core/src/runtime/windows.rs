@@ -2665,7 +2665,7 @@ mod privileged_profile_tests {
                 stdout_limit_bytes: Some(4_096),
                 stderr_limit_bytes: Some(4_096),
                 steps: Vec::new(),
-                budget: ExecutionBudget::default(),
+                budget: Default::default(),
                 execution_profile: ExecutionProfile::TrustedLocal,
                 execution_target: ExecutionTarget::WindowsNative,
                 windows_authority: WindowsAuthority::Elevated,

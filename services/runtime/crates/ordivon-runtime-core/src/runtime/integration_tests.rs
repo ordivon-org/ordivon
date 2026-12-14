@@ -53,7 +53,7 @@ fn proposal_from_concrete_request(request: &JobRunRequest) -> JobRunProposal {
                     continue_on_error: step.continue_on_error,
                 })
                 .collect(),
-            budget: request.execution.budget.clone(),
+            budget: request.execution.budget.clone().into(),
             execution_profile: request.execution.execution_profile,
             execution_target: request.execution.execution_target,
             windows_authority: request.execution.windows_authority,
