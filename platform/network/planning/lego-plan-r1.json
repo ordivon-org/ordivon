@@ -9,7 +9,16 @@
       "README.md",
       "docs/ARCHITECTURE.md",
       "docs/ACCEPTANCE_MATRIX.md",
-      "evidence/current-capabilities.json"
+      "evidence/current-capabilities.json",
+      "tests/test_shared_provider_carrier.py",
+      "Taskfile.yml",
+      "tests/test_browserless_serial_restoration_contract.py",
+      "providers/gluetun/native_profile.py",
+      "tests/test_egress_routing_behavior.py",
+      "consumers/developer-egress/profile.sh",
+      "tests/test_readiness_shared_budget.py",
+      "systemd/network-v2-dnsproxy.service",
+      "systemd/network-v2-singbox.service"
     ]
   },
   "nodes": [
@@ -20,8 +29,15 @@
       "responsibility": "Classify the network requirement and select a mature mechanism rather than inventing a local stack.",
       "authority": "Network",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "tests/test_shared_provider_carrier.py"
+      },
       "sharedRefs": [],
       "evidence": [
+        "tests/test_shared_provider_carrier.py",
         "README.md",
         "docs/ARCHITECTURE.md",
         "tests/test_shared_provider_carrier.py::test_retired_network_capability_router_stays_retired"
@@ -42,6 +58,12 @@
       "responsibility": "Compose independently governed Network DNS/proxy/tunnel transport, consumer egress policy, developer CLI environment and readiness obligations; keep OS/provider effects with existing mature mechanisms.",
       "authority": "Network realization",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "Taskfile.yml"
+      },
       "sharedRefs": [],
       "evidence": [
         "README.md",
@@ -81,6 +103,12 @@
       "responsibility": "Observe functional/lifecycle behavior with black-box metrics and exact acceptance evidence.",
       "authority": "Network",
       "state": "VERIFIED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "evidence/current-capabilities.json"
+      },
       "sharedRefs": [
         "L09"
       ],
@@ -108,8 +136,15 @@
       "responsibility": "Falsify relevant failure modes using deterministic fault injection and reference-Linux lanes.",
       "authority": "Network",
       "state": "VERIFIED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "tests/test_browserless_serial_restoration_contract.py"
+      },
       "sharedRefs": [],
       "evidence": [
+        "tests/test_browserless_serial_restoration_contract.py",
         "README.md",
         "docs/ACCEPTANCE_MATRIX.md"
       ],
@@ -129,6 +164,12 @@
       "responsibility": "Keep optional provider- and consumer-specific profiles outside generic graduation prerequisites.",
       "authority": "Network profile owners",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "providers/gluetun/native_profile.py"
+      },
       "sharedRefs": [],
       "evidence": [
         "README.md",
@@ -169,6 +210,12 @@
       "responsibility": "For one declared consumer, route only admitted destination/port pairs through the existing shared HTTP carrier; preserve terminal rejection of undeclared outbound effects, independent of HTTP CONNECT success text.",
       "authority": "Network consumer-specific sing-box policy (not provider or application authority)",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "tests/test_egress_routing_behavior.py"
+      },
       "inputs": [
         "Selected consumer identity; bounded destination/port; source-qualified consumer egress.json and shared provider-carrier endpoint."
       ],
@@ -223,6 +270,12 @@
       "responsibility": "Expose an independent, replaceable network environment for login and non-login developer tooling without inheriting unsafe direct-bypass aliases.",
       "authority": "Developer egress shell environment, not systemd network service or remote provider",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "consumers/developer-egress/profile.sh"
+      },
       "inputs": [
         "Shell invocation mode, HTTPS_PROXY/http_proxy aliases, NO_PROXY case aliases, ORDIVON_DEV_VPN and approved local carrier."
       ],
@@ -272,6 +325,12 @@
       "responsibility": "Compute a bounded, consumer-local READY/non-READY decision from current proxy endpoint/allowed-origin observations with one shared retry deadline.",
       "authority": "Network readiness observation for a named consumer; not the effect provider",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "tests/test_readiness_shared_budget.py"
+      },
       "inputs": [
         "Named consumer readiness script, current process/socket/proxy observation, upstream probe result, finite deadline."
       ],
@@ -331,6 +390,12 @@
       "responsibility": "Provide bounded DNS query resolution and upstream resilience using mature dnsproxy in explicit host or consumer network namespaces, without making provider health, reachability or DNS cache contents a general connectivity guarantee.",
       "authority": "Network DNS carrier configuration and observed query response only; external resolver truth remains provider-owned",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "systemd/network-v2-dnsproxy.service"
+      },
       "sharedRefs": [],
       "evidence": [
         "systemd/network-v2-dnsproxy.service",
@@ -375,6 +440,12 @@
       "responsibility": "Realize separately replaceable proxy/direct transport and optional namespace-isolated TUN/full-IP traffic using mature sing-box, with exact configuration and observed connectivity instead of interpreting process health as traffic success.",
       "authority": "Network transport configuration and bounded namespace-specific connectivity witness; does not own consumer business reachability claims",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "systemd/network-v2-singbox.service"
+      },
       "sharedRefs": [],
       "evidence": [
         "systemd/network-v2-singbox.service",
