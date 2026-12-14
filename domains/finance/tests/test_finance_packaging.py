@@ -1,9 +1,11 @@
 """Exercise the real archive commands without running any deployment steps."""
 
 import json
+import os
 import runpy
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -164,3 +166,70 @@ def test_archive_release_layout(source_tree, tmp_path, monkeypatch, installer, u
         assert not (release / EGRESS).exists()
     else:
         assert (release / EGRESS).read_bytes() == (DOMAIN.parents[1] / EGRESS).read_bytes()
+
+
+@pytest.mark.parametrize("carrier", ["locked", "explicit", "missing-dsn", "failure"])
+def test_paper_fault_task_consumes_one_native_carrier(tmp_path, carrier):
+    """Execute the existing task body; never start a service or access a real database."""
+    from ordivon_capital.research.perp_experiment import UNIVERSE
+
+    assert UNIVERSE
+    (tmp_path / "src").symlink_to(DOMAIN / "src", target_is_directory=True)
+    scripts = tmp_path / "tools/nautilus_rc9"
+    scripts.mkdir(parents=True)
+    record = tmp_path / "calls.jsonl"
+    uv_log = tmp_path / "uv.jsonl"
+    # The actual child protocol is exercised, replacing only the physical test
+    # fixture with a recorder; the real nonlive consumers are qualified separately.
+    (scripts / "equity_perp_paper_faults.py").write_text(
+        """import json, os, sys
+with open(os.environ["PAPER_CALL_LOG"], "a") as log:
+    log.write(json.dumps([sys.argv[1:], sys.executable, os.environ["PAPER_TEST_DSN"]]) + "\\n")
+if os.environ.get("PAPER_FAIL") == "1":
+    raise SystemExit(73)
+"""
+    )
+    uv = tmp_path / "uv"
+    uv.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        'with open(os.environ["PAPER_UV_LOG"], "a") as log:\n'
+        '    log.write(json.dumps(sys.argv[1:]) + "\\n")\n'
+        'assert sys.argv[1:] == ["run", "--isolated", "--locked", "--no-default-groups", '
+        '"--group", "nonlive", "python", "-"]\n'
+        'os.execv(os.environ["PAPER_TEST_PYTHON"], [os.environ["PAPER_TEST_PYTHON"], "-"])\n'
+    )
+    uv.chmod(0o755)
+    env = dict(
+        PATH=f"{tmp_path}:{os.environ['PATH']}",
+        PAPER_CALL_LOG=str(record),
+        PAPER_UV_LOG=str(uv_log),
+        PAPER_TEST_PYTHON=sys.executable,
+    )
+    if carrier != "missing-dsn":
+        env["PAPER_TEST_DSN"] = "dbname=synthetic_fixture"
+    if carrier == "explicit":
+        env["ORDIVON_FINANCE_PAPER_PYTHON"] = sys.executable
+    if carrier == "failure":
+        env["PAPER_FAIL"] = "1"
+    task = tomllib.loads((DOMAIN / "mise.toml").read_text())["tasks"][
+        "finance:paper:perpetual:faults"
+    ]["run"]
+    result = subprocess.run(
+        ["bash", "-c", task], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30
+    )
+    if carrier == "missing-dsn":
+        assert result.returncode != 0 and "PAPER_TEST_DSN" in result.stderr
+        assert not uv_log.exists() and not record.exists()
+        return
+    assert result.returncode == (73 if carrier == "failure" else 0), result.stderr
+    assert uv_log.exists() == (carrier != "explicit")
+    if uv_log.exists():
+        assert len(uv_log.read_text().splitlines()) == 1
+    rows = [json.loads(line) for line in record.read_text().splitlines()]
+    expected = UNIVERSE[:1] if carrier == "failure" else UNIVERSE
+    assert [row[0] for row in rows] == [
+        ["--config", f"config/equity_perp_paper/{symbol}.json"] for symbol in expected
+    ]
+    assert all(Path(row[1]).resolve() == Path(sys.executable).resolve() for row in rows)
+    assert all(row[2] == "dbname=synthetic_fixture" for row in rows)

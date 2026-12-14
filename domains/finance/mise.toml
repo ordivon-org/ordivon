@@ -306,18 +306,36 @@ description = "Dispatch the catalog maintenance tick (normally scheduled by syst
 run = '"${ORDIVON_FINANCE_CATALOG_PYTHON:-/opt/ordivon/capital-catalog/current/.venv/bin/python}" tools/finance_catalog_refresh.py'
 
 [tasks."finance:paper:perpetual:faults"]
-description = "Qualify equity perpetual Paper against disposable PostgreSQL"
+description = "Qualify equity perpetual Paper in the locked nonlive group or an explicitly selected carrier against disposable PostgreSQL"
 run = '''
 set -euo pipefail
 : "${PAPER_TEST_DSN:?set a disposable PostgreSQL connection}"
-runtime="${ORDIVON_FINANCE_PAPER_PYTHON:-/opt/ordivon/capital-paper/current/domains/capital/.venv/bin/python}"
 export PYTHONPATH="$PWD/src"
 ulimit -c 0
-symbols="$("$runtime" -c 'from ordivon_capital.research.perp_experiment import UNIVERSE; print(" ".join(UNIVERSE))')"
-test -n "$symbols"
-for symbol in $symbols; do
-  "$runtime" tools/nautilus_rc9/equity_perp_paper_faults.py --config "config/equity_perp_paper/$symbol.json"
-done
+if [[ -n "${ORDIVON_FINANCE_PAPER_PYTHON:-}" ]]; then
+  runner=("$ORDIVON_FINANCE_PAPER_PYTHON")
+else
+  runner=(uv run --isolated --locked --no-default-groups --group nonlive python)
+fi
+"${runner[@]}" - <<'PYFAULT'
+import subprocess
+import sys
+
+from ordivon_capital.research.perp_experiment import UNIVERSE
+
+if not UNIVERSE:
+    raise SystemExit("Paper qualification requires a nonempty universe")
+for symbol in UNIVERSE:
+    status = subprocess.run(
+        [
+            sys.executable, "tools/nautilus_rc9/equity_perp_paper_faults.py",
+            "--config", f"config/equity_perp_paper/{symbol}.json",
+        ],
+        check=False,
+    ).returncode
+    if status:
+        raise SystemExit(status if status > 0 else 128 - status)
+PYFAULT
 '''
 
 [tasks."verify:finance:p0"]
