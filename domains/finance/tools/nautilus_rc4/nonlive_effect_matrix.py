@@ -106,11 +106,11 @@ def _frame(df):
 
 def _fee_model():
     # rc4 inherits declared instrument schedule, matching its old implicit default.
-    # rc9 requires an explicit venue fee model; use declared frictionless mechanics
+    # rc10 requires an explicit venue fee model; use declared frictionless mechanics
     # only for this lifecycle qualification, never as an economic cost assumption.
     if nautilus_trader.__version__ == "2.0.0rc4":
         return MakerTakerFeeModel()
-    if nautilus_trader.__version__ == "2.0.0rc9":
+    if nautilus_trader.__version__ == "2.0.0rc10":
         return MakerTakerFeeModel(Decimal("0"), Decimal("0"))
     raise RuntimeError("Nautilus fee model behavior is unqualified for this version")
 

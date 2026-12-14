@@ -7,6 +7,7 @@ import json
 import struct
 from compression import zstd
 from decimal import localcontext
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -37,9 +38,17 @@ def read(**overrides):
     )
 
 
+def test_unqualified_native_decoder_version_is_rejected(monkeypatch):
+    import native_dbn
+
+    monkeypatch.setattr(native_dbn, "nautilus_version", "2.0.0rc9")
+    with pytest.raises(ValueError, match="decoder version is not qualified"):
+        read()
+
+
 def test_real_official_dbn_is_decoded_natively_but_never_admitted_as_executable():
     tape = read()
-    assert tape.native_version == "2.0.0rc9"
+    assert tape.native_version == version("nautilus-trader")
     assert tape.dbn_sha256 == hashlib.sha256(DBN).hexdigest()
     assert tape.publishers_sha256 == hashlib.sha256(PUBLISHERS).hexdigest()
     assert tape.decoded_schema == "mbp-1"
