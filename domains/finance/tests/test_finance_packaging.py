@@ -167,7 +167,11 @@ def test_archive_release_layout(source_tree, tmp_path, monkeypatch, installer, u
 
 
 @pytest.mark.parametrize(
-    "fault", ["none", "inactive", "probe", "restart", "occupied", "sync", "unhealthy", "replay"]
+    "fault",
+    [
+        "none", "inactive", "probe", "restart", "occupied", "sync", "unhealthy", "replay",
+        "active-paper", "armed-opportunities", "state-error", "no-previous",
+    ],
 )
 def test_observation_upgrade_preserves_operator_choices(source_tree, tmp_path, fault):
     """Real Git, shell and link switch; isolate the filesystem, SDK, PG and manager."""
@@ -180,7 +184,8 @@ def test_observation_upgrade_preserves_operator_choices(source_tree, tmp_path, f
     old = prefix / "releases" / ("a" * 40)
     (old / "domains/capital").mkdir(parents=True)
     current = prefix / "current"
-    current.symlink_to(old)
+    if fault != "no-previous":
+        current.symlink_to(old)
     units.mkdir(parents=True)
     for path in (source / "infra/systemd").glob("ordivon-capital-*.service"):
         shutil.copy(path, units)
@@ -224,14 +229,36 @@ fi
     stub("systemd-analyze", "exit 0\n")
     stub("systemctl", """
 case "$1" in
-    is-active|show)
+    show)
+        case "$2" in
+            *opportunities*|*research-paper*)
+                [[ $FAULT != state-error ]] || exit 1
+                echo LoadState=loaded
+                state=inactive
+                enabled=disabled
+                if [[ $2 = *research-paper.service ]]; then
+                    enabled=static
+                    if [[ $FAULT = active-paper ]]; then state=active; fi
+                elif [[ $FAULT = armed-opportunities && $2 = *opportunities.timer ]]; then
+                    enabled=enabled
+                fi
+                echo ActiveState="$state"
+                echo UnitFileState="$enabled"
+                exit 0 ;;
+        esac
+        if [[ $FAULT = inactive && $2 = *usdm-observe* ]]; then
+            echo inactive
+        else
+            echo active
+        fi ;;
+    is-active)
         state=active
         if [[ $* = *opportunities* || $* = *research-paper* ||
                ($FAULT = inactive && $* = *usdm-observe*) ]]; then state=inactive; fi
         if [[ $FAULT = unhealthy && $1 = is-active && $* = *tape* && ! -e "$TRACE.once" ]]; then
             touch "$TRACE.once"; exit 3
         fi
-        if [[ $1 = show ]]; then echo "$state"; else [[ $state = active ]]; fi ;;
+        [[ $state = active ]] ;;
     try-restart)
         if [[ $FAULT = restart && $* = *usdm-observe* && ! -e "$TRACE.once" ]]; then
             touch "$TRACE.once"; exit 41
@@ -275,7 +302,14 @@ esac
         binding["require_owner_match"](binding["NETWORK"])
     else:
         assert result.returncode != 0
-        assert current.resolve() == old
+        if fault == "no-previous":
+            assert not current.is_symlink()
+            assert "previous" in result.stderr
+        else:
+            assert current.resolve() == old
+        if fault in {"active-paper", "armed-opportunities", "state-error"}:
+            assert "Paper" in result.stderr
+            assert not candidate.exists()
         if fault in {"sync", "probe"}:
             assert not candidate.exists()
             assert not any(c.startswith("systemctl ") for c in calls)

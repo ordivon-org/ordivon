@@ -125,9 +125,41 @@ fi
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -c 'import psycopg, sklearn, pyarrow, ordivon_capital.applications.usdm_session, ordivon_capital.applications.usdm_capture, ordivon_capital.markets.usdm_prints'
 # This path must terminate before any database or provider request.
 status=0
-reply=$(ORDIVON_CAPITAL_USDM_PG_DSN= UV_OFFLINE=1 bash scripts/run-usdm-account-session --status) || status=$?
+reply=$(ORDIVON_CAPITAL_USDM_PG_DSN="" UV_OFFLINE=1 bash scripts/run-usdm-account-session --status) || status=$?
 [[ $status == 2 ]]
 jq -e '. == {"phase":"UNCONFIGURED"}' <<< "$reply" >/dev/null
+# Both Paper services also execute through current; their timers may be
+# armed without running. An unrelated release must not advance their code.
+if [[ ! "$prefix/current" -ef "$release" ]]; then
+    for consumer in ordivon-capital-{research-paper,opportunities}.{service,timer}; do
+        if facts=$(systemctl show "$consumer" --property=LoadState,ActiveState,UnitFileState) &&
+            grep -qxE 'ActiveState=(inactive|failed)' <<< "$facts" &&
+            { grep -qx 'LoadState=not-found' <<< "$facts" ||
+              { grep -qxE 'LoadState=(loaded|masked)' <<< "$facts" &&
+                grep -qxE 'UnitFileState=(disabled|static|masked|masked-runtime)' <<< "$facts"; }; }; then
+            continue
+        fi
+        echo "Paper consumer active, armed or state unavailable: $consumer" >&2
+        exit 1
+    done
+fi
+for service in "$tape" "$unit"; do
+    case "$(systemctl show "$service" --property=ActiveState --value)" in
+        inactive|failed) continue ;;
+        active) active+=("$service") ;;
+        *) echo "Cannot establish stable state: $service" >&2; exit 1 ;;
+    esac
+    if [[ ! -d "$prefix/current/domains/capital" ]]; then
+        echo "Active observer has no previous release: $service" >&2
+        exit 1
+    fi
+    if [[ $service == "$unit" ]]; then
+        test -r /etc/ordivon-capital-usdm/observer.conf
+        test -r /etc/ordivon-capital-usdm/reader.conf
+    else
+        test -r /etc/ordivon-capital-paper/public-binding.json
+    fi
+done
 for service in "$tape" "$unit"; do
     path="/etc/systemd/system/$service"
     if [[ ! -e "$path" ]]; then
@@ -135,17 +167,6 @@ for service in "$tape" "$unit"; do
         systemctl daemon-reload
     fi
     cmp "infra/systemd/$service" "$path"
-    case "$(systemctl show "$service" --property=ActiveState --value)" in
-        inactive|failed) continue ;;
-        active) active+=("$service") ;;
-        *) echo "Cannot establish stable state: $service" >&2; exit 1 ;;
-    esac
-    if [[ $service == "$unit" ]]; then
-        test -r /etc/ordivon-capital-usdm/observer.conf
-        test -r /etc/ordivon-capital-usdm/reader.conf
-    else
-        test -r /etc/ordivon-capital-paper/public-binding.json
-    fi
 done
 systemd-analyze verify "$unit" "$tape"
 if [[ "$prefix/current" -ef "$release" ]]; then
