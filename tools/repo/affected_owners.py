@@ -279,23 +279,28 @@ def _task_sources(root: str, task: object) -> tuple[str, ...]:
     sources = task["sources"]
     if not isinstance(sources, list):
         raise ValueError(f"{root}: expected a list of verification sources")
-    result = []
-    for pattern in sources:
-        # Only leading parent segments are relative navigation. Never glob
-        # the filesystem: a deleted input still has a consumer.
-        if not isinstance(pattern, str) or not re.fullmatch(r"[A-Za-z0-9_./*-]+", pattern):
-            raise ValueError(f"{root}: unsupported verification sources")
-        base = root.rstrip("/").split("/")
-        parts = pattern.removeprefix("./").split("/")
-        while parts and parts[0] == ".." and base:
-            base.pop()
-            parts.pop(0)
-        if not parts or any(
-            p in {"", ".", ".."} or ("**" in p and p != "**") for p in parts
-        ):
-            raise ValueError(f"{root}: invalid verification sources: {pattern}")
-        result.append("/".join([*base, *parts]))
-    return tuple(result)
+    # Mise otherwise supplies automatic outputs and can silently skip an
+    # unchanged verifier. Every selected verification must actually run.
+    if sources and task.get("outputs") != []:
+        raise ValueError(f"{root}: verification sources require outputs = []")
+    return tuple(task_source_path(root, pattern) for pattern in sources)
+
+
+def task_source_path(root: str, pattern: object) -> str:
+    # Only leading parent segments are relative navigation. Never glob
+    # the filesystem: a deleted input still has a consumer.
+    if not isinstance(pattern, str) or not re.fullmatch(r"[A-Za-z0-9_./*-]+", pattern):
+        raise ValueError(f"{root}: unsupported verification sources")
+    base = root.rstrip("/").split("/")
+    parts = pattern.removeprefix("./").split("/")
+    while parts and parts[0] == ".." and base:
+        base.pop()
+        parts.pop(0)
+    if not parts or any(
+        p in {"", ".", ".."} or ("**" in p and p != "**") for p in parts
+    ):
+        raise ValueError(f"{root}: invalid verification sources: {pattern}")
+    return "/".join([*base, *parts])
 
 
 @lru_cache(maxsize=512)

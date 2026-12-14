@@ -14,7 +14,7 @@ from functools import cache
 from pathlib import Path
 
 import pg_issuer_consumer
-from affected_owners import MANIFEST_PATH, Owner, _task_sources, verification_projects
+from affected_owners import MANIFEST_PATH, Owner, task_source_path, verification_projects
 from selector_source_contract import registration_gaps
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -281,7 +281,7 @@ def _verification_input_lines(path: str, text: str, owner: Owner) -> set[int]:
                 continue
             if literal not in values or not isinstance(literal, str):
                 continue
-            rule, = _task_sources(owner.root, {"sources": [literal]})
+            rule = task_source_path(owner.root, literal)
             if rule not in owner.sources:
                 continue
             try:

@@ -77,6 +77,29 @@ class ProjectRoleTests(unittest.TestCase):
         self.assertEqual([p.name for p in selected], ["//services/probe"])
         self.assertFalse(MODULE.select_changes(("outside/lock.bak",), repo=self.repo, revision=revision)[1])
 
+    def test_removing_all_sources_never_resurrects_a_historical_input(self):
+        def version(n):
+            self.policy.write_text(_MANIFEST_HEADER.replace("= 1", f"= {n}"))
+            return self.snapshot()
+
+        old, current = version(2), version(3)
+        deployed = ".github/workflows/runtime-release.yml"
+        def consumers(cut):
+            return [p.name for p in MODULE.select_changes((deployed,), repo=self.repo, revision=cut)[1]]
+
+        self.assertEqual(consumers(old), ["//services/runtime"])
+        self.assertEqual(consumers(current), [])
+        project = self.repo / "services/runtime/mise.toml"
+        source = f'sources = ["../../{deployed}"]\noutputs = []\n'
+        project.write_text(project.read_text() + source)
+        self.assertEqual(consumers(self.snapshot()), ["//services/runtime"])
+
+    def test_mise_sources_cannot_make_verification_fresh_by_default(self):
+        project = self.repo / "services/runtime/mise.toml"
+        project.write_text(project.read_text() + 'sources = ["../../outside/lock"]\n')
+        with self.assertRaisesRegex(ValueError, "outputs"):
+            MODULE.verification_projects(self.repo, self.snapshot())
+
     def test_unsupported_verification_sources_are_not_silently_skipped(self):
         project = self.repo / "services/runtime/mise.toml"
         for value in ('"../../input"', '[42]', '["../../../escape"]', '["/absolute"]',
