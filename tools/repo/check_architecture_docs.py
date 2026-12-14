@@ -235,39 +235,52 @@ def validate_owner_plan_inventory(root: Path) -> tuple[str, ...]:
     variants fail closed. Every discovered R1 carrier is still fully checked.
     """
     import subprocess
+    from itertools import batched
     if __package__:
         from .source_content_facets import git, exact_git_commit
-        from .source_history_legos import current_tree
+        from .source_history_legos import current_tree, owners
     else:
         from source_content_facets import git, exact_git_commit
-        from source_history_legos import current_tree
+        from source_history_legos import current_tree, owners
 
     try:
         if Path(git("rev-parse", "--show-toplevel", repo=root).decode().strip()).resolve() != root.resolve():
             raise ValueError("expected explicit repository root")
         cut = exact_git_commit(root, git("rev-parse", "--verify", "HEAD", repo=root).decode().strip())
         tree = current_tree(root, cut)
+        roots = {prefix.rstrip("/") for prefix, _ in owners(root, cut)}
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         raise ArchitectureDocsError("cannot read committed plan inventory") from exc
-    tracked = {p for p in tree if re.fullmatch(r"[^/]+/[^/]+/planning/lego-plan-[^/]+[.]json", p)}
-    observed = {p.relative_to(root).as_posix() for p in root.glob("*/*/planning/lego-plan-*.json")}
-    if tracked != observed:
-        raise ArchitectureDocsError(
-            f"Owner LEGO plan inventory drift: unregistered={sorted(observed - tracked)}, "
-            f"missing={sorted(tracked - observed)}"
-        )
-    roots = _verification_roots(root, cut) | {"tools/repo"}
-    ordinary = {p for p in tracked if p.endswith("/lego-plan-r1.json") and p.split("/planning/", 1)[0] in roots}
+    tracked = {p for p in tree if re.search(r"/planning/lego-plan-[^/]+[.]json\Z", p)}
+    ordinary = tracked & {f"{owner}/planning/lego-plan-r1.json" for owner in roots}
     exceptional = set(OWNER_LEGO_PLAN_PROJECTIONS)
     invalid = tracked - ordinary - exceptional
     missing = exceptional - tracked
-    if invalid or missing:
+
+    # Keep the two-level check for stray untracked carriers. At any other
+    # depth inspect only the committed projects' own planning directories.
+    observed = {p.relative_to(root).as_posix() for p in root.glob("*/*/planning/lego-plan-*.json")}
+    for owner in roots:
+        directory = root / owner / "planning"
+        if directory.is_dir():
+            if directory.resolve() != root.resolve() / owner / "planning":
+                raise ArchitectureDocsError(f"Owner LEGO plan directory escapes SourceCut: {owner}")
+            observed.update(p.relative_to(root).as_posix() for p in directory.glob("lego-plan-*.json"))
+    if invalid or missing or tracked != observed:
         raise ArchitectureDocsError(
-            f"Owner LEGO plan inventory drift: unregistered={sorted(invalid)}, missing={sorted(missing)}"
+            f"Owner LEGO plan inventory drift: unregistered={sorted(invalid | (observed - tracked))}, "
+            f"missing={sorted(missing | (tracked - observed))}"
         )
-    for path in sorted(tracked):
-        if not tree[path].startswith(("100644:blob:", "100755:blob:")):
-            raise ArchitectureDocsError(f"registered Owner LEGO plan escapes SourceCut: {path}")
+    for batch in batched(sorted(tracked | {"tools/repo/owners.toml"}), 64):
+        for path in batch:
+            label = "registered Owner LEGO plan" if path in tracked else "owner manifest"
+            if not tree[path].startswith(("100644:blob:", "100755:blob:")):
+                raise ArchitectureDocsError(f"{label} escapes SourceCut: {path}")
+            _source_bound_file(root, path, label)
+        actual = git("hash-object", "--no-filters", "--", *batch, repo=root).decode().splitlines()
+        for path, oid in zip(batch, actual, strict=True):
+            if tree[path].rsplit(":", 1)[1] != oid:
+                raise ArchitectureDocsError(f"Owner plan input differs from SourceCut: {path}")
     return tuple(sorted(ordinary))
 
 
@@ -1190,7 +1203,7 @@ def validate_owner_lego_source_evidence(
     Node.evidence also contains historical textual observations; treating all
     of those as paths would create a false authority and false failures.
     """
-    owner, delimiter, _ = relative.partition("/planning/")
+    owner, delimiter, _ = relative.rpartition("/planning/")
     if not delimiter:
         raise ArchitectureDocsError("invalid Owner LEGO plan location")
     project = plan.get("project")
@@ -1562,7 +1575,7 @@ def validate_formal_issue_census(
             if pair not in seen:
                 raise ArchitectureDocsError(f"issue {issue_id} links unknown owner-local LEGO")
             plan_path = pair[0]
-            if plan_path.split("/planning/")[0] != issue["naturalOwner"]:
+            if plan_path.rpartition("/planning/")[0] != issue["naturalOwner"]:
                 raise ArchitectureDocsError(f"issue {issue_id} linked outside natural owner")
             linked_pairs.add(pair)
         else:
@@ -1863,7 +1876,7 @@ def validate_repository(root: Path = ROOT) -> None:
 
     # A new owner-local plan must not silently bypass the existing formal
     # checks simply because no historical issue census or hand-picked test
-    # references it. This only covers the declared two-level source layout.
+    # references it.
     ordinary_plans = validate_owner_plan_inventory(root)
     validate_owner_plan_projection_carriers(root)
 
@@ -1873,7 +1886,7 @@ def validate_repository(root: Path = ROOT) -> None:
     for relative in ordinary_plans:
         plan = _load_json(_source_bound_file(root, relative, "registered Owner LEGO plan"))
         validate_owner_lego_graph(plan)
-        validate_owner_lego_dependencies(plan, relative.split("/planning/", 1)[0])
+        validate_owner_lego_dependencies(plan, relative.rpartition("/planning/")[0])
         validate_owner_lego_source_evidence(root, relative, plan)
 
     issue_evidence_dir = root / "docs" / "architecture" / "evidence"

@@ -212,7 +212,7 @@ def _next_read(entries: dict[str, str], path: str, plan: dict, node: dict) -> Bl
     action = node.get("nextAction")
     if action is None or isinstance(action, str):
         return None
-    owner, _, name = path.partition("/planning/")
+    owner, _, name = path.rpartition("/planning/")
     version = plan.get("schemaVersion")
     if (not owner or name != "lego-plan-r1.json" or type(version) is not int or version != 1
             or not isinstance(action, dict) or set(action) != {"effects", "path"} or action["effects"] != ["read"]):

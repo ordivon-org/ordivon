@@ -549,6 +549,56 @@ def test_native_verification_root_is_visible_to_plans_and_issue_census(tmp_path:
         module.validate_owner_lego_graph(json.loads(plan.read_text()))
 
 
+@pytest.mark.parametrize("project", ["single", "libs/sample", "libs/planning/sample"])
+def test_plan_inventory_follows_the_exact_project_root(tmp_path: Path, project: str) -> None:
+    ordinary = _plan_inventory_fixture(tmp_path)
+    config = tmp_path / "mise.toml"
+    config.write_text(config.read_text().replace(
+        "config_roots = [", f'config_roots = ["{project}",', 1,
+    ))
+    directory = tmp_path / project
+    directory.mkdir(parents=True)
+    (directory / "mise.toml").write_text('[tasks.verify]\nrun = "exit 97"\n')
+    _record_plan_fixture(tmp_path)
+    assert module.validate_owner_plan_inventory(tmp_path) == ordinary
+
+    relative = project + "/planning/lego-plan-r1.json"
+    plan = tmp_path / relative
+    plan.parent.mkdir()
+    value = {"project": {"sourceEvidence": ["mise.toml"]}}
+    plan.write_text(json.dumps(value))
+    with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
+        module.validate_owner_plan_inventory(tmp_path)
+    _record_plan_fixture(tmp_path)
+    assert set(module.validate_owner_plan_inventory(tmp_path)) == {*ordinary, relative}
+    assert module.validate_owner_lego_source_evidence(tmp_path, relative, value) == {project + "/mise.toml"}
+
+    plan.write_text("{}")
+    with pytest.raises(module.ArchitectureDocsError, match="SourceCut"):
+        module.validate_owner_plan_inventory(tmp_path)
+    plan.unlink()
+    with pytest.raises(module.ArchitectureDocsError, match="missing="):
+        module.validate_owner_plan_inventory(tmp_path)
+
+
+def test_plan_inventory_rejects_live_owner_manifest_drift(tmp_path: Path) -> None:
+    _plan_inventory_fixture(tmp_path)
+    manifest = tmp_path / "tools/repo/owners.toml"
+    manifest.write_text(manifest.read_text() + "\n# uncommitted metadata\n")
+    with pytest.raises(module.ArchitectureDocsError, match="SourceCut"):
+        module.validate_owner_plan_inventory(tmp_path)
+
+
+def test_plan_inventory_rejects_committed_unknown_nested_root(tmp_path: Path) -> None:
+    _plan_inventory_fixture(tmp_path)
+    plan = tmp_path / "libs/planning/absent/planning/lego-plan-r1.json"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("{}")
+    _record_plan_fixture(tmp_path)
+    with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
+        module.validate_owner_plan_inventory(tmp_path)
+
+
 def test_current_owner_plan_inventory_is_closed_without_another_registry(tmp_path: Path) -> None:
     ordinary = _plan_inventory_fixture(tmp_path)
     assert module.validate_owner_plan_inventory(tmp_path) == ordinary
