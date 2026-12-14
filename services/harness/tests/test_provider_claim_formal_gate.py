@@ -32,8 +32,9 @@ def test_public_pinned_formal_toolchain_is_explicit():
     seams = tomllib.loads((repo / "tools/repo/dependency_contracts.toml").read_text())["seams"]
     formal = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]["formal:verify"]["run"]
     project = ROOT.relative_to(repo).as_posix()
-    edge, = (
-        row for row in seams
+    (edge,) = (
+        row
+        for row in seams
         if row["source_glob"] == project + "/mise.toml"
         and row["kind"] == "PUBLIC_PINNED_FORMAL_TOOLCHAIN"
     )

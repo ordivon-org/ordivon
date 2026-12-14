@@ -93,8 +93,9 @@ def test_formal_toolchain_uses_runtime_verified_public_admission():
     repo = ROOT.parents[1]
     policy = tomllib.loads((repo / "tools/repo/dependency_contracts.toml").read_text())
     project = ROOT.relative_to(repo).as_posix()
-    edge, = (
-        row for row in policy["seams"]
+    (edge,) = (
+        row
+        for row in policy["seams"]
         if row["source_glob"] == project + "/mise.toml"
         and row["kind"] == "PUBLIC_PINNED_FORMAL_TOOLCHAIN"
     )
