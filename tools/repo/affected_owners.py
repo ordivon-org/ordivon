@@ -638,7 +638,10 @@ def select_changes(
         relocated = _deployed_relocation_origins(projects, repo)
     _require_execution_paths(paths, projects, relocated)
     source.check_coverage(paths)
-    return projects, _owners_for_paths(paths, projects, relocated, declarations=source.projects)
+    # A source archive has no independent Git lookup. Its caller supplies
+    # the projects already read from the subject commit.
+    declarations = projects if revision is None and not (repo / ".git").exists() else source.projects
+    return projects, _owners_for_paths(paths, projects, relocated, declarations=declarations)
 
 
 def _relocated_path(path: str, source: str) -> bool:
@@ -740,6 +743,8 @@ def owners_for_paths(
     declarations = verification_projects()
     if owners is None:
         owners = declarations
+    elif not (SOURCE_REPO_ROOT / ".git").exists():
+        declarations = owners
     return _owners_for_paths(paths, owners, _deployed_relocation_origins(owners), declarations=declarations)
 
 

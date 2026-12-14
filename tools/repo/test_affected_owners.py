@@ -65,6 +65,14 @@ class ProjectRoleTests(unittest.TestCase):
         self.assertEqual(selected(first, "prior/input", "shared/test_c.py", "services/runtime/a"),
                          ["//services/runtime"])
 
+    def test_archived_reader_keeps_explicit_git_project_sources(self):
+        project = self.repo / "services/runtime/mise.toml"
+        project.write_text(project.read_text() + 'sources = ["../../outside/lock"]\noutputs = []\n')
+        projects = MODULE.verification_projects(self.repo, self.snapshot())
+        with tempfile.TemporaryDirectory() as archive:
+            _, selected = MODULE.select_changes(("outside/lock",), repo=Path(archive), owners=projects)
+            self.assertEqual([p.name for p in selected], ["//services/runtime"])
+
     def test_mise_root_sources_and_unselected_role(self):
         self.config.write_text(self.config.read_text() +
             '[tasks."probe:verify"]\ndir = "services/probe"\nrun = "exit 97"\n'
