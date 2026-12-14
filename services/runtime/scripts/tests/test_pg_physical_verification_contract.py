@@ -192,6 +192,46 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
             )
             self.assertEqual(env["RUST_TEST_NOCAPTURE"], "1")
 
+    def test_quint_physical_uses_a_private_verified_rust_evaluator_or_stops(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            import pg_disposable_physical as pg
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            cli, evaluator = (root / name for name in ("quint", "quint_evaluator"))
+            for path in (cli, evaluator):
+                path.write_bytes(path.name.encode())
+                path.chmod(0o755)
+            original = {"PATH": raw, "QUINT_HOME": "/unused-inherited-home"}
+            with patch.object(pg, "QUINT_CLI_SHA256", pg.native.sha256(cli)), \
+                    patch.object(pg, "QUINT_EVALUATOR_SHA256", pg.native.sha256(evaluator)):
+                with patch("builtins.print"), pg.quint_environment(original) as env:
+                    isolated = Path(env["QUINT_HOME"])
+                    staged = isolated / "rust-evaluator-v0.8.0/quint_evaluator"
+                    self.assertEqual(staged.read_bytes(), evaluator.read_bytes())
+                    self.assertTrue(os.access(staged, os.X_OK))
+                    self.assertFalse(staged.is_symlink())
+                self.assertFalse(isolated.exists())
+                self.assertEqual(original["QUINT_HOME"], "/unused-inherited-home")
+                for path in (cli, evaluator):
+                    data = path.read_bytes()
+                    for mode in ("different", "missing"):
+                        if mode == "different":
+                            path.write_bytes(data + b"!")
+                        else:
+                            path.unlink()
+                        with self.subTest(tool=path.name, mode=mode), self.assertRaises(RuntimeError):
+                            with pg.quint_environment(original):
+                                self.fail("unverified Quint must not run")
+                        path.write_bytes(data)
+                        path.chmod(0o755)
+        for output, expected in (("Quint returned non-zero code. private", "EVALUATOR"),
+                                 ("QUINT_NATIVE_PG_STEP\nsecret", "REFINEMENT"),
+                                 ("unclassified secret", "UNCLASSIFIED")):
+            self.assertEqual(pg.quint_failure_class(output), expected)
+
     def test_cache_systemd_witness_has_private_pids_and_no_root_identity(self):
         import sys
         from unittest.mock import patch

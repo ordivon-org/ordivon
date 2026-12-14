@@ -51,6 +51,39 @@ CACHE_CASE = "runtime_owned_pin_prevents_close_and_rejects_postclose_birth"
 SEPARATE_LANES = frozenset({STAGE_CASE, WINDOWS_PG_WITNESS_CASE, SYSTEMD_ONLY_CASE})
 
 
+# The CLI's Rust backend otherwise does a second, anonymous download at
+# execution time. Only the two Quint lanes provision this verified asset.
+QUINT_CLI_SHA256 = "97168714b661bda7383383f1104e1482d2fc5bda245ac8f49d292c17464c0b39"
+QUINT_EVALUATOR_SHA256 = "e9ddf0b63e9275b8684fb5b3a12f1f3e960851610260853ece9ffdea6c0857c0"
+
+
+@contextmanager
+def quint_environment(env: dict[str, str]):
+    cli = shutil.which("quint", path=env.get("PATH"))
+    evaluator = shutil.which("quint_evaluator", path=env.get("PATH"))
+    if not cli or native.sha256(Path(cli)) != QUINT_CLI_SHA256:
+        raise RuntimeError("QUINT_CLI_UNQUALIFIED")
+    if not evaluator:
+        raise RuntimeError("QUINT_EVALUATOR_UNAVAILABLE")
+    with tempfile.TemporaryDirectory(prefix="ordivon-quint-") as home:
+        binary = Path(home) / "rust-evaluator-v0.8.0/quint_evaluator"
+        binary.parent.mkdir()
+        shutil.copyfile(evaluator, binary)
+        if native.sha256(binary) != QUINT_EVALUATOR_SHA256:
+            raise RuntimeError("QUINT_EVALUATOR_UNQUALIFIED")
+        binary.chmod(0o555)
+        print(f"QUINT_RUST_EVALUATOR=v0.8.0 sha256:{QUINT_EVALUATOR_SHA256}", flush=True)
+        yield {**env, "QUINT_HOME": home}
+
+
+def quint_failure_class(output: str) -> str:
+    if "QUINT_NATIVE_PG_STEP" in output:
+        return "REFINEMENT"
+    if "Quint returned non-zero code." in output or "Failed to execute Quint command" in output:
+        return "EVALUATOR"
+    return "UNCLASSIFIED"
+
+
 def failure_diagnostics(stdout: str) -> list[str]:
     """Bounded failure observation, never a successful execution receipt."""
     result = []
@@ -234,11 +267,13 @@ def verify_native_selection(
 
     def run(*libtest_args: str) -> subprocess.CompletedProcess[str]:
         unchanged()
-        result = subprocess.run(
-            [str(binary), *libtest_args],
-            cwd=ROOT / "crates/ordivon-runtime-core", env=test_env,
-            capture_output=True, text=True, timeout=400,
-        )
+        quint = identity == QUINT_CASE and "--list" not in libtest_args
+        with (quint_environment(test_env) if quint else nullcontext(test_env)) as runtime_env:
+            result = subprocess.run(
+                [str(binary), *libtest_args],
+                cwd=ROOT / "crates/ordivon-runtime-core", env=runtime_env,
+                capture_output=True, text=True, timeout=400,
+            )
         unchanged()
         return result
 
@@ -258,6 +293,9 @@ def verify_native_selection(
             if line.startswith("test ") or line.startswith("test result:"):
                 print(line[:230])
         if result.returncode:
+            if identity == QUINT_CASE:
+                category = quint_failure_class(result.stdout + "\n" + result.stderr)
+                print(f"QUINT_NATIVE_PG_FAILURE={category}", file=sys.stderr)
             for line in failure_diagnostics(result.stdout):
                 print(line, file=sys.stderr)
             raise RuntimeError(f"native PostgreSQL test failed (exit={result.returncode})")
