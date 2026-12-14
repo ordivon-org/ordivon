@@ -1,4 +1,3 @@
-import os
 import time
 from contextlib import closing
 from decimal import Decimal as D
@@ -75,14 +74,13 @@ def test_route_and_cadence():
             normalize({"probeRoutes": routes})
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
 @pytest.mark.parametrize(
     "agg,outcome", [("ALL", "FILLED"), ("NONE", "NO_FILL"), ("MISSING", "UNAVAILABLE")]
 )
-def test_queue_restart_separate_ledger(tmp_path, monkeypatch, agg, outcome):
+def test_queue_restart_separate_ledger(disposable_pg_dsn, tmp_path, monkeypatch, agg, outcome):
     import flow_market as market
 
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+    dsn = disposable_pg_dsn
     now = [1790000000000]
     monkeypatch.setattr(p0, "owner_running", lambda _: True)
     monkeypatch.setattr(tape, "capacity", lambda _: True)

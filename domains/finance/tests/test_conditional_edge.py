@@ -50,7 +50,8 @@ def test_conditional_bins_exclude_other_regimes():
         dict(pressureBps="5000"),
     ):
         assert run(GOOD + [source | x]) == run(GOOD)
-    assert run(GOOD + [source | dict(symbol="XYZUSDT")])["count"] == 7
+    assert run(GOOD + [source | dict(symbol="XYZUSDT")]) == run(GOOD)
+    assert run(GOOD + [source])["count"] == 7
     assert run(GOOD, c=C | dict(pressureBps="2500"))["count"] == 6
     assert run(GOOD, c=C | dict(pressureBps="2499.999999999999999"))["count"] == 0
     assert run(GOOD[::-1]) == run()
@@ -140,3 +141,10 @@ def test_invalid_evidence(change):
 def test_invalid_candidate(change):
     with pytest.raises(ValueError):
         run(c=C | change)
+
+
+def test_foreign_symbol_never_supplies_local_edge():
+    other = [item | dict(symbol="XYZUSDT") for item in GOOD]
+    assert run(other) == run([])
+    assert run(other)["state"] == "INSUFFICIENT"
+    assert run(other + GOOD) == run(GOOD)

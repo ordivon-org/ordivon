@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from decimal import localcontext
 
 from psycopg import Connection
@@ -413,8 +413,16 @@ def _execution_projection(db, experiment):
     )
 
 
-def pending(db: Connection, now_ms: int, limit: int = 32) -> list[str]:
-    require(type(now_ms) is int and type(limit) is int and 0 < limit <= 256, "INVALID_DUE_QUERY")
+DUE_PAGE_SIZE = 32
+
+
+def pending(
+    db: Connection, now_ms: int, limit: int = DUE_PAGE_SIZE, *, after: str = ""
+) -> list[str]:
+    require(
+        type(now_ms) is int and type(limit) is int and 0 < limit <= 256 and type(after) is str,
+        "INVALID_DUE_QUERY",
+    )
     rows = db.execute(
         """
         SELECT e.opportunity FROM public.research_ioc_events e
@@ -430,9 +438,11 @@ def pending(db: Connection, now_ms: int, limit: int = 32) -> list[str]:
         AND NOT EXISTS (SELECT 1 FROM public.research_ioc_events next
              WHERE next.opportunity=e.opportunity AND next.seq>e.seq)
         AND due.ready_ms <= %(now)s
-        ORDER BY e.seq,(e.body->'spec'->>'exit_ms')::bigint,e.opportunity LIMIT %(limit)s
+        AND e.opportunity > %(after)s
+        ORDER BY e.opportunity LIMIT %(limit)s
     """,
         dict(
+            after=after,
             flush=TAPE_FLUSH_MS,
             reasons=list(RETRY_REASONS),
             delay=RETRY_DELAY_MS,
@@ -442,3 +452,14 @@ def pending(db: Connection, now_ms: int, limit: int = 32) -> list[str]:
         ),
     )
     return [r[0] for r in rows]
+
+
+def due_work(db: Connection, cutoff_ms: int) -> Iterator[str]:
+    # Immutable IDs advance even if settlement appends no event. A fixed cutoff
+    # leaves newly maturing work for the scheduler's next deadline check.
+    page = pending(db, cutoff_ms)
+    while page:
+        yield from page
+        if len(page) < DUE_PAGE_SIZE:
+            break
+        page = pending(db, cutoff_ms, after=page[-1])

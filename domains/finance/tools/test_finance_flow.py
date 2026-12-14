@@ -5,11 +5,24 @@ from pathlib import Path
 from unittest import TestCase
 
 import finance_agent_mcp
-from finance_flow_mcp import Commit, Query
+from finance_flow_mcp import Commit, HoldoutQuery, Query
 from pydantic import ValidationError
 
 
 class FlowTests(TestCase):
+    def test_holdout_is_typed_and_has_no_effect_declaration(self):
+        valid = dict(experiment="a" * 64, trainBeforeMs=100, endExclusiveMs=300)
+        assert HoldoutQuery(**valid).folds == 3
+        for bad in (
+            dict(trainBeforeMs=True),
+            dict(folds=False),
+            dict(endExclusiveMs=99),
+            dict(allowedEffects=["RESEARCH_PG"]),
+            dict(folds=0),
+        ):
+            with self.assertRaises(ValidationError):
+                HoldoutQuery(**(valid | bad))
+
     def test_control_is_not_an_order(self):
         for c in (
             {"cycles": True},
@@ -51,6 +64,10 @@ class FlowTests(TestCase):
         )
         residual = run(dict(tool=d["residualEntry"]))
         assert "finance_flow" not in json.dumps(residual) and "opportunity" in json.dumps(residual)
+        holdout = run(dict(tool=d["holdoutEntry"]))
+        assert "finance_flow" not in json.dumps(holdout)
+        for key in ("trainBeforeMs", "endExclusiveMs", "foldNetUSDT", "completeNetUSDT"):
+            assert key in json.dumps(holdout)
         schema = run(dict(tool=d["flowEntry"]))
         assert "finance_flow" not in json.dumps(schema)
         for name in (

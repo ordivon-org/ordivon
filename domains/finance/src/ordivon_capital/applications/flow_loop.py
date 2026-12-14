@@ -34,7 +34,14 @@ def next_slot(anchor, at, interval):
     return anchor + ((at - anchor) // ms + 1) * ms
 
 
-def progress(run, heads, now, revision, market=None, allowed=(), draining=False):
+def backlog(run, labels, residuals) -> life.Backlog:
+    return life.Backlog(
+        shadow=bool(learning.pending(run, labels)),
+        residual=any(r["state"] != "COMPENSATED" for r in residuals),
+    )
+
+
+def progress(run, heads, now, revision, work: life.Backlog, market=None, allowed=()) -> life.Step:
     actions = {h["opportunity"]: decision(h, now)["nextAction"] for h in heads}
     pending = any(
         a not in {"COMPLETE", "EXCLUDE_INTERVAL", "REVIEW_REMAINDER", "REVIEW_RULES"}
@@ -47,7 +54,7 @@ def progress(run, heads, now, revision, market=None, allowed=(), draining=False)
         run.seq >= 0,
         run.enabled,
         run.revision == revision,
-        pending or (spent and draining),
+        work.recover(pending, spent, due),
         spent,
         due,
         market is None or not market["reasons"],
@@ -66,14 +73,12 @@ def cycle(db, root, run, revision):
     heads = run.heads(db)
     labels = learning.read(db, run)
     if run.enabled and run.revision == revision:
-        learning.mature(db, root, run, labels)
+        learning.mature(db, root, run, labels, ledger._clock(db))
     now = ledger._clock(db)
     residuals = learning.residuals(db, root, run, heads, now, revision, advance=True)
     now = ledger._clock(db)
-    draining = bool(
-        learning.pending(run, labels) or any(r["state"] != "COMPENSATED" for r in residuals)
-    )
-    step = progress(run, heads, now, revision, draining=draining)
+    work = backlog(run, labels, residuals)
+    step = progress(run, heads, now, revision, work)
     if step != life.Step.SAMPLE:
         return step.name
     m = inspect_market(run, residuals, root, now)
@@ -82,7 +87,7 @@ def cycle(db, root, run, revision):
     if m["ranked"] and (at >= m["expiresMs"] or at - now > cfg["maxGapMs"]):
         m.update(ranked=[], reasons=["SCAN_EXPIRED"], rotation=None)
     panel, chosen, spec = learning.propose(run, m, labels, at, families=max(1, len(store.runs(db))))
-    step = progress(run, heads, at, revision, m | dict(ranked=bool(chosen)))
+    step = progress(run, heads, at, revision, work, m | dict(ranked=bool(chosen)))
     boundary = next_slot(run.last["nextMs"] if run.last else now, at, cfg["intervalSec"])
     if panel["trials"]:
         boundary = max(boundary, max(learning.ready_ms(t["plan"]) for t in panel["trials"]))
@@ -243,6 +248,25 @@ def link(tool, **args):
     return dict(tool=tool, args=args, effects=["READ"])
 
 
+def _holdout_link(run, labels):
+    times = [
+        run.panels[n][1]["trials"][0]["plan"]["entry_ms"] - run.config["leadMs"]
+        for n, row in labels.items()
+        if "study" in row
+    ]
+    if len(times) < 2:
+        return None
+    return link(
+        "finance_flow_holdout",
+        query=dict(
+            experiment=run.eid,
+            trainBeforeMs=times[len(times) // 2],
+            endExclusiveMs=times[-1] + 1,
+            folds=3,
+        ),
+    )
+
+
 def query(db, root, q, revision):
     with db.transaction():
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -271,12 +295,11 @@ def project(db, root, q, revision):
     residuals = learning.residuals(db, root, run, heads, now, revision)
     market = inspect_market(run, residuals, root, now) if goal == "DISCOVER" else None
     labels = learning.read(db, run)
-    draining = bool(
-        learning.pending(run, labels) or any(r["state"] != "COMPENSATED" for r in residuals)
-    )
-    step = progress(run, heads, now, revision, allowed=allowed, draining=draining)
+    work = backlog(run, labels, residuals)
+    step = progress(run, heads, now, revision, work, allowed=allowed)
+    draining = work.shadow or work.residual
     preview = None
-    if market is not None and "adaptive" in run.config:
+    if market is not None and not work.shadow and "adaptive" in run.config:
         preview = learning.propose(
             run,
             market,
@@ -343,6 +366,9 @@ def project(db, root, q, revision):
     reasons.extend(run.errors)
     if run.revision != revision:
         reasons.append("VERSION_CHANGED")
+    spent = run.rounds >= run.config["cycles"]
+    if spent and not run.measured:
+        reasons.append("NO_MARKET_OBSERVATIONS")
     if last:
         reasons.extend(last["reasons"])
     if (
@@ -417,6 +443,7 @@ def project(db, root, q, revision):
             ),
         ),
         historyEntry=history_link(run.rounds),
+        holdoutEntry=_holdout_link(run, labels),
         history=run.record,
         registered=list(ids),
         last=last,
@@ -430,7 +457,7 @@ def project(db, root, q, revision):
         queueLedger=queue,
         stoppingLedger=stopping,
         schedule=flow_scheduler.schedule(run, heads, labels, residuals, now, revision),
-        researchComplete=not pending and complete,
+        researchComplete=life.finished(bool(run.measured), spent, bool(pending), complete),
         strategyCredibility=selected,
         eligibilityBasis="STOP_ENTER_ONLY" if "stopping" in run.config else "SELECT_ONLY_OR_LEGACY",
         strategyCostBasis="INTENDED_SIZE_MISSES_CHARGED_IN_STRESS"

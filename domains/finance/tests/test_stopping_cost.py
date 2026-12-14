@@ -245,3 +245,130 @@ def test_hour_witness_is_causal_per_actual_fill(delta, valid, monkeypatch):
         assert v["fundingUSDT"] == "0" and v["exitReceivedMs"] == T0 + 400
         assert v["netUSDT"] == cost.point(spec, e, proof(), 1)["netUSDT"]
     assert cost.point(spec, e, p | dict(state="UNKNOWN"), 1) is None
+
+
+@pytest.mark.parametrize("side,limit", [("LONG", "100"), ("SHORT", "101")])
+def test_zero_fill_trace_and_cost_ignore_later_funding_failure(side, limit, monkeypatch):
+    from test_optimal_stopping import GRID, trained
+
+    from ordivon_capital.research import stopping_study as study
+    from ordivon_capital.research.flow_contract import normalize
+
+    spec, _ = sample(side, limit)
+    plans = [spec | dict(exit_ms=T0 + h) for h in GRID]
+    evidence = [
+        sim(leg=side, entry_limit=limit, exit_ns=(T0 + h) * MS) | dict(tapeDigest="a" * 64)
+        for h in GRID
+    ]
+    assert all(e["state"] == "NO_ENTRY" and D(e["entry"]["filled"]) == 0 for e in evidence)
+    decision = dict(model=trained(), digest="b" * 64, action="OBSERVE")
+    end = plans[-1]["exit_ms"] + spec["max_gap_ms"] + spec["latency_ms"]
+    monkeypatch.setattr(cost, "mark_at", lambda _, p, e: cost.visible(p, e))
+    labels = []
+    for state, reasons in (
+        ("OBSERVED", []),
+        ("UNKNOWN", ["FUNDING_TIMEOUT"]),
+        ("PREFIX", ["FUNDING_UNCONFIRMED"]),
+    ):
+        funding = proof(startMs=T0, endMs=end, asOfMs=end + 3000, state=state, reasons=reasons)
+        label = study.label(
+            decision, plans, evidence, funding, end + 3000, normalize({}), root=None
+        )
+        assert label["path"]["marks"] == ["0"] * 3
+        labels.append(label)
+    reference = labels[0]["receipt"]
+    assert reference["state"] == "NO_ENTRY" and len(reference["trace"]) == 1
+    assert reference["trace"][0]["reason"] == "NO_ENTRY"
+    assert all(label["receipt"] == reference for label in labels)
+    for label in labels:
+        assert label["receipt"] == reference
+        assert label["path"]["entryState"] == "NO_ENTRY"
+        assert study.reconcile(label, decision)
+        with monkeypatch.context() as m:
+            m.setitem(label["path"]["points"][0], "fundingUSDT", "1")
+            assert not study.reconcile(label, decision)
+
+
+def test_miss_penalty_never_depends_on_funding_and_malformed_entry_cannot_be_a_miss():
+    spec, e = sample(limit="100")
+    expected = cost.point(spec, e, proof(), 7)
+    assert expected is not None
+    for late in (None, proof(state="UNKNOWN"), proof(state="PREFIX")):
+        assert cost.point(spec, e, late, 7) == expected
+    damaged = e | dict(entry=e["entry"] | dict(filled="0.1"))
+    assert cost.point(spec, damaged, proof(), 7) is None
+    assert cost.point(*sample(), proof(state="UNKNOWN"), 7) is None
+
+
+@pytest.mark.parametrize("fault", ["MISSING", "PRICE_RULE", "FEE"])
+def test_replay_requires_exit_contract_only_after_entry(tmp_path, monkeypatch, fault):
+    from test_passive_queue import sample as market_sample
+
+    from ordivon_capital.applications import finance_p0 as p0
+    from ordivon_capital.markets import usdm_tape as tape
+    from ordivon_capital.research.opportunity_execution import evidence_trip
+    from ordivon_capital.research.registration_protocol import identity
+
+    entered, closed = market_sample(tmp_path)
+    miss = entered | dict(entry_limit="100")
+    before = p0.replay(miss, tmp_path)
+    assert before["state"] == "NO_ENTRY"
+    initial = tape.contract_at
+    calls = []
+
+    def contract(root, symbol, at_ns):
+        calls.append(at_ns)
+        c = initial(root, symbol, at_ns)
+        if at_ns == entered["exit_ms"] * MS:
+            if fault == "MISSING":
+                raise ValueError("NO_POINT_IN_TIME_CONTRACT")
+            if fault == "FEE":
+                return c | dict(takerFee="0.001")
+            return c | dict(instrument=c["instrument"] | dict(status="HALT"))
+        return c
+
+    monkeypatch.setattr(tape, "contract_at", contract)
+    assert p0.replay(miss, tmp_path) == before
+    assert cost.mark_at(tmp_path, miss, before) == "0"
+    assert calls == [miss["entry_ms"] * MS] * 2
+    after = p0.replay(entered, tmp_path)
+    assert after["state"] == "INCOMPLETE"
+    expected = (
+        "NO_POINT_IN_TIME_CONTRACT" if fault == "MISSING" else "CONTRACT_CHANGED_DURING_REPLAY"
+    )
+    assert after["reasons"] == [expected]
+    assert after["entry"] == closed["entry"] and after["remaining"] == closed["entry"]["filled"]
+    assert after["exit"] is None and after["netUSDT"] is None
+    assert evidence_trip(identity(entered), entered, after) is None
+    assert cost.mark_at(tmp_path, entered, after) is None
+    assert cost.point(entered, after, proof(), 1) is None
+
+
+def test_unfilled_needs_entry_contract_and_entry_book(tmp_path, monkeypatch):
+    from test_passive_queue import sample as market_sample
+
+    from ordivon_capital.applications import finance_p0 as p0
+    from ordivon_capital.markets import usdm_tape as tape
+
+    spec, _ = market_sample(tmp_path)
+    miss = spec | dict(entry_limit="100")
+    before = p0.replay(miss, tmp_path)
+    assert before["state"] == "NO_ENTRY"
+
+    def missing(root, symbol, at_ns):
+        assert at_ns == spec["entry_ms"] * MS
+        raise ValueError("NO_POINT_IN_TIME_CONTRACT")
+
+    with monkeypatch.context() as m:
+        m.setattr(tape, "contract_at", missing)
+        absent = p0.replay(miss, tmp_path)
+        assert absent["state"] == "INCOMPLETE"
+        assert absent["entry"] is None and absent["reasons"] == ["NO_POINT_IN_TIME_CONTRACT"]
+        assert cost.mark_at(tmp_path, miss, before) is None
+
+    def empty(*args):
+        yield from ()
+
+    monkeypatch.setattr(tape, "scan", empty)
+    assert p0.replay(miss, tmp_path)["state"] == "INCOMPLETE"
+    assert cost.mark_at(tmp_path, miss, before) is None

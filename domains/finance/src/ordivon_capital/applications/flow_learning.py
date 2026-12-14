@@ -103,7 +103,7 @@ def read(db, run):
                 and path["endMs"] + funding.LAG_MS <= path["atMs"]
                 and label["baseline"] == study.grid(run.config).index(run.config["holdMs"])
                 and path["riskUSDT"] == specs[0]["plan"]["planned_risk_usdt"]
-                and study.reconcile(label, proposal)
+                and study.reconcile(label, proposal, row["outcomes"])
                 and stop.settle(proposal["model"], path) == label["receipt"],
                 "STOP_RECEIPT_MISMATCH",
             )
@@ -112,6 +112,9 @@ def read(db, run):
     head = digest([])
     for n, (_, panel) in run.panels.items():
         require(panel["historyRoot"] == head, "FLOW_LABEL_REWRITE")
+        # A later round commits to the entire prefix. Never backfill a gap
+        # behind it even if the stored digest still matches the shorter prefix.
+        require(n == run.rounds or not panel["trials"] or n in keys, "FLOW_LABEL_REWRITE")
         if n in keys:
             head = digest([head, keys[n]])
     return result
@@ -121,9 +124,9 @@ def pending(run, labels):
     return {n: _due(p) for n, (_, p) in run.panels.items() if p["trials"] and n not in labels}
 
 
-def mature(db, root, run, labels):
+def mature(db, root, run, labels, cutoff_ms: int) -> None:
     for n, at in pending(run, labels).items():
-        if at > ledger._clock(db):
+        if at > cutoff_ms:
             continue
         key, p = run.panels[n]
         plans = [t["plan"] for t in p["trials"]]
@@ -148,6 +151,7 @@ def mature(db, root, run, labels):
             atMs=ledger._clock(db),
             outcomes=results,
         )
+        require(body["atMs"] >= cutoff_ms, "RESEARCH_CLOCK_REGRESSION")
         if "study" in p:
             body["study"] = study.label(
                 p["study"], plans, evidence, proof, body["atMs"], run.config, root=root

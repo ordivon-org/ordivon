@@ -11,7 +11,7 @@ from pydantic import Field, model_validator
 from ordivon_capital.markets import coverage_rotation, usdm_universe
 from ordivon_capital.research import adaptive_paper as ap
 from ordivon_capital.research import execution_routing as routing
-from ordivon_capital.research import flow_wake, stopping_study
+from ordivon_capital.research import flow_holdout, flow_wake, stopping_study
 from ordivon_capital.research.flow_contract import Config, Ranked, Scan, normalize
 from ordivon_capital.research.flow_credibility import Report
 from ordivon_capital.research.flow_lifecycle import BOUNDS
@@ -208,7 +208,31 @@ class History(Model):
     latestReceipt: Key | None
 
 
+class HoldoutQuery(Model):
+    experiment: Key
+    trainBeforeMs: int = Field(gt=0, lt=2**63, strict=True)
+    endExclusiveMs: int = Field(gt=0, lt=2**63, strict=True)
+    folds: int = Field(default=3, ge=1, le=64, strict=True)
+
+    @model_validator(mode="after")
+    def validate_dates(self):
+        if self.trainBeforeMs >= self.endExclusiveMs:
+            raise ValueError("OOS_CUT")
+        return self
+
+
+class HoldoutArgs(Model):
+    query: HoldoutQuery
+
+
+class HoldoutRead(Model):
+    tool: Literal["finance_flow_holdout"]
+    args: HoldoutArgs
+    effects: tuple[Literal["READ"]]
+
+
 class FlowStatus(Model):
+    holdoutEntry: HoldoutRead | None = None
     historyEntry: Resume | None
     history: History | None
     experiment: Key
@@ -266,6 +290,8 @@ class FlowStatus(Model):
 
     @model_validator(mode="after")
     def bound(self):
+        if self.holdoutEntry and self.holdoutEntry.args.query.experiment != self.experiment:
+            raise ValueError("OOS_BINDING")
         if self.experiment != self.resume.args.query.experiment or (self.call is not None) != (
             self.state == "OFFERED"
         ):
@@ -287,7 +313,34 @@ class Result(Model):
     result: FlowStatus | Failure
 
 
+class HoldoutResult(Model):
+    version: Literal["finance.flow.holdout.v1"] = "finance.flow.holdout.v1"
+    result: flow_holdout.Readback | Failure
+
+
 def register_flow(server, request):
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+    def finance_flow_holdout(query: HoldoutQuery) -> HoldoutResult:
+        try:
+            data = request("flow_holdout", **query.model_dump())
+            result = HoldoutResult(result=data)
+            report = data["result"]
+            if data["designDigest"] != flow_holdout.design_digest(
+                query.experiment, query.trainBeforeMs, query.endExclusiveMs, query.folds
+            ):
+                raise ValueError("OOS_BINDING")
+            if data["experiment"] != query.experiment or any(
+                report[key] != getattr(query, key)
+                for key in ("trainBeforeMs", "endExclusiveMs", "folds")
+            ):
+                raise ValueError("OOS_BINDING")
+            return result
+        except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            code = str(error)
+            return HoldoutResult(
+                result=Failure(reason=code if code.isidentifier() else "OOS_READBACK_REQUIRED")
+            )
+
     def execute(operation, q):
         try:
             data = q.model_dump(exclude_none=True)

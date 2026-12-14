@@ -1,7 +1,6 @@
 """State-space and cashflow checks. All passing investment examples here are synthetic."""
 
 import copy
-import os
 from decimal import Decimal as D
 
 import psycopg
@@ -114,10 +113,11 @@ def test_costs_and_funding_use_carried_position_only():
     assert D(m["stressedNetUSDT"]) == D("-.0204")
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PostgreSQL")
 @pytest.mark.parametrize("win", [False, True])
-def test_pg_restart_idempotent_receipts_and_forward_only_promotion(monkeypatch, win):
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+def test_pg_restart_idempotent_receipts_and_forward_only_promotion(
+    monkeypatch, win, disposable_pg_dsn
+):
+    dsn = disposable_pg_dsn
     at = CUT + 1000
     monkeypatch.setattr(lab, "now_ms", lambda: at)
     # Model the trusted public adapter only in this positive-control fixture.

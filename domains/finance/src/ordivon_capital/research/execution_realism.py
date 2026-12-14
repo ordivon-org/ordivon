@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal as D
 from decimal import DecimalException, localcontext
@@ -345,6 +345,7 @@ def replay_ioc(
     latency_ms: int = 0,
     depth_fraction: str = "1",
     max_gap_ms: int = 2000,
+    confirm_exit: Callable[[], None] | None = None,
 ) -> Replay:
     """First observed book at or after local decision plus delay. All costs exclude funding."""
     result = Replay(
@@ -411,6 +412,9 @@ def replay_ioc(
                 result.update(state="NO_ENTRY", reasons=["ENTRY_UNFILLED"])
                 return result
 
+            if confirm_exit is not None:
+                stage = "EXIT_CONTRACT"
+                confirm_exit()
             stage = "EXIT"
             exit_order = PaperOrder(symbol, leg, entry["filled"], exit_limit, opening=False)
             result["state"] = "OPEN"
@@ -444,8 +448,7 @@ def replay_ioc(
         except ValueError as exc:
             code = str(exc)
             result["reasons"] = [
-                stage
-                + "_"
+                ("" if stage == "EXIT_CONTRACT" else stage + "_")
                 + (
                     code.upper().replace(" ", "_")
                     if re.fullmatch(r"[a-zA-Z_ ]{1,64}", code)

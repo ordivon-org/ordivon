@@ -13,12 +13,13 @@ for bits in product([False, True], repeat=6):
     cases.append(f"(distinct (verdict {args}) {states.index(state)})")
 
 policy = DEFAULT | dict(minSamples=3, dropBest=1)
-for p, q, s, t, e in product(
+for p, q, s, t, e, same in product(
     (2499, 2500, -2500),
     (-4999, -2500, -1, 1, 2499, 2500, 4999, 5000),
     (3, 4),
     (3, 4),
     (1999, 2000, 2001, 4001),
+    (False, True),
 ):
     side = lambda x: "LONG" if x > 0 else "SHORT"
     candidate = dict(symbol="ABCUSDT", side=side(p), pressureBps=str(p), spreadBps=str(s))
@@ -29,7 +30,7 @@ for p, q, s, t, e in product(
     ]
     rows.append(
         dict(
-            symbol="XYZUSDT",
+            symbol="ABCUSDT" if same else "XYZUSDT",
             side=side(q),
             pressureBps=str(q),
             spreadBps=str(t),
@@ -41,7 +42,7 @@ for p, q, s, t, e in product(
     )
     report = assess(candidate, window, rows, 4000, policy)
     sign = lambda n: str(n) if n >= 0 else f"(- {-n})"
-    ok = f"(and (visible 1000 {e} 1000 3000 4000 4000) (aligned {sign(p)} {sign(q)} {s} {t}))"
+    ok = f"(and {str(same).lower()} (visible 1000 {e} 1000 3000 4000 4000) (aligned {sign(p)} {sign(q)} {s} {t}))"
     cases.append(f"(distinct (ite {ok} 2 0) {states.index(report['state'])})")
 result = subprocess.run(
     ["z3", "-in", "-smt2"],

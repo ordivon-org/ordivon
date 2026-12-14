@@ -17,6 +17,7 @@ from mcp.types import CallToolResult
 
 NAMES = (
     "finance_flow",
+    "finance_flow_holdout",
     "finance_print_continuity",
     "finance_flow_apply",
     "finance_flow_exit",
@@ -105,6 +106,7 @@ async def dispatch(server, request):
             continuityEntry=OPAQUE[index.structured_content["continuityEntry"]],
             residualEntry=OPAQUE[index.structured_content["residualEntry"]],
             flowEntry=OPAQUE[index.structured_content["flowEntry"]],
+            holdoutEntry=OPAQUE[index.structured_content["holdoutEntry"]],
             universe=OPAQUE[index.structured_content["paperIocDiscovery"]],
         )
     op = request["tool"]

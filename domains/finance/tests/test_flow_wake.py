@@ -1,4 +1,3 @@
-import os
 from uuid import uuid4
 
 import psycopg
@@ -74,9 +73,8 @@ def test_projection():
     assert project([head])["reasons"] == ["IOC_SETTLEMENT"]
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
-def test_listen_commit_rollback_and_recovery(tmp_path):
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+def test_listen_commit_rollback_and_recovery(disposable_pg_dsn, tmp_path):
+    dsn = disposable_pg_dsn
     rev = uuid4().hex + "0" * 8
     cfg = dict(cycles=1)
     eid = flow_store.key(rev, cfg)
@@ -106,14 +104,13 @@ def test_listen_commit_rollback_and_recovery(tmp_path):
         run.append(db, "PAUSE")
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
-def test_ioc_notification_exact_ready_and_one_settlement(tmp_path):
+def test_ioc_notification_exact_ready_and_one_settlement(disposable_pg_dsn, tmp_path):
     from flow_market import deliver, prepare
 
     from ordivon_capital.applications import finance_p0
     from ordivon_capital.research.opportunity_execution import plan
 
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+    dsn = disposable_pg_dsn
     with psycopg.connect(dsn, autocommit=True) as db, psycopg.connect(dsn, autocommit=True) as peer:
         db.execute(ledger.DDL)
         db.execute(flow_exit.DDL)
@@ -178,3 +175,69 @@ def test_unchanged_incomplete_does_not_mask_earlier_work():
     assert worker.schedule(r, [head], {}, [], due, "v", due, attempted)["readyMs"] == due + 30000
     r.panels[1] = ("panel", {"trials": [dict(plan=spec | dict(exit_ms=32000))]})
     assert worker.schedule(r, [head], {}, [], due, "v", due, attempted)["readyMs"] == due + 1000
+
+
+def test_sweep_covers_due_receipts_once_even_when_first_page_has_unchanged_evidence(
+    disposable_pg_dsn, tmp_path, monkeypatch
+):
+    import time
+
+    from flow_market import prepare
+
+    from ordivon_capital.applications import finance_p0 as p0
+    from ordivon_capital.applications import flow_loop as loop
+    from ordivon_capital.applications import research_lab
+    from ordivon_capital.markets import usdm_tape as tape
+    from ordivon_capital.research.opportunity_execution import plan
+    from ordivon_capital.research.opportunity_resume import RETRY_DELAY_MS, RETRY_WINDOW_MS
+
+    now = 1780000000000
+    prepare(tmp_path, now)
+    monkeypatch.setattr(ledger, "_clock", lambda _: now)
+    monkeypatch.setattr(time, "time_ns", lambda: now * 1000000)
+    monkeypatch.setattr(tape, "ROOT", tmp_path)
+    replay = p0.replay
+    monkeypatch.setattr(p0, "replay", lambda spec: replay(spec, tmp_path))
+    monkeypatch.setattr(loop, "scheduled", lambda *_: ())
+    dsn = disposable_pg_dsn
+    with psycopg.connect(dsn) as db, db.transaction(force_rollback=True):
+        db.execute(ledger.DDL)
+        db.execute(research_lab.DDL)
+        spec = plan(
+            uuid4().hex * 2,
+            "SOLUSDT",
+            "LONG",
+            "1",
+            now + 4500,
+            now + 14500,
+            "100.05",
+            "99.95",
+            "1",
+            100,
+            "1",
+            1000,
+        )
+        oids = {
+            ledger.register(db, **(spec | dict(experiment=uuid4().hex * 2)))["opportunity"]
+            for _ in range(33)
+        }
+        due = now = ready_ms(spec)
+        receipts = {}
+        for oid in oids:
+            h = ledger.settle(db, oid, p0.replay)
+            assert h["state"] == "INCOMPLETE"
+            assert h["evidence"]["reasons"] == ["ENTRY_MISSING_ARRIVAL_BOOK"]
+            receipts[oid] = h["receipt"]
+
+        def retried():
+            return [x for x in p0.sweep(db)["results"] if x.get("opportunity") in oids]
+
+        now = due + RETRY_DELAY_MS - 1
+        assert not retried()
+        for elapsed in (RETRY_DELAY_MS, RETRY_WINDOW_MS):
+            now = due + elapsed
+            rows = retried()
+            assert len(rows) == len(oids)
+            assert {r["opportunity"]: r["receipt"] for r in rows} == receipts
+        now += 1
+        assert not retried()

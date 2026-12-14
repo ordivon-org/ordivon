@@ -1,8 +1,20 @@
 from decimal import Decimal
 from enum import IntEnum
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 from ordivon_capital.trading.usdm_protocol import require
+
+
+class Backlog(NamedTuple):
+    shadow: bool
+    residual: bool
+
+    def recover(self, ioc: bool, spent: bool, due: bool) -> bool:
+        return ioc or (self.shadow and (spent or due)) or (self.residual and spent)
+
+
+def finished(measured: bool, spent: bool, work: bool, settled: bool) -> bool:
+    return measured and spent and not work and settled
 
 
 class Step(IntEnum):

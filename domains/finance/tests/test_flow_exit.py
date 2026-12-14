@@ -1,4 +1,3 @@
-import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from copy import deepcopy
@@ -189,10 +188,8 @@ def test_wrong_source_receipt_replayed_events_and_early_settlement_rejected():
 
 
 @pytest.mark.parametrize("sym", [SYMBOL, SYM])
-def test_pg_round_trip_after_restart(tmp_path, monkeypatch, sym):
-    dsn = os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable PostgreSQL required")
+def test_pg_round_trip_after_restart(disposable_pg_dsn, tmp_path, monkeypatch, sym):
+    dsn = disposable_pg_dsn
     if sym == SYM:
         monkeypatch.setattr(flow_market, "SYMBOL", sym)
         book_fn = flow_market.book
