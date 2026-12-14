@@ -45,8 +45,19 @@ fi
 old_site=$(awk -F= '$1=="PROVIDER_SITE"{print $2}' "$ENV_FILE" 2>/dev/null || true)
 old_endpoint=$(awk -F= '$1=="ENDPOINT"{print $2}' "$ENV_FILE")
 if [ "$old_site" = "$SITE" ] && [ "$old_endpoint" = "$endpoint" ]; then
-  systemctl start "$WG" "$DNS" "$CARRIER" "$TARGET"
-  if "$PRODUCTION_PATH" && "$READY"; then
+  # Never recycle a known site because its carrier cannot be attributed.
+  # A cold, unambiguous stack may still be started, as before.
+  for unit in "$WG" "$DNS" "$CARRIER" "$TARGET"; do
+    if ! systemctl is-active --quiet "$unit"; then
+      "$READY" >/dev/null || { rc=$?; if (( rc == 45 )); then exit "$rc"; fi; }
+      systemctl start "$WG" "$DNS" "$CARRIER" "$TARGET"
+      break
+    fi
+  done
+  ready_rc=0
+  "$READY" || ready_rc=$?
+  if (( ready_rc == 45 )); then exit "$ready_rc"; fi
+  if (( ready_rc == 0 )) && "$PRODUCTION_PATH"; then
     printf '{"schemaVersion":1,"kind":"ordivon.network-v2.provider-switch","standing":"ALREADY_SELECTED","providerSite":"%s","endpoint":"%s"}\n' "$SITE" "$endpoint"
     exit 0
   fi

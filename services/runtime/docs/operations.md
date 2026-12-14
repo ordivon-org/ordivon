@@ -279,7 +279,7 @@ scripts/ordivon-runtime-deploy plan \
   --database /var/lib/ordivon/registry/registry.sqlite3 \
   --env-file /etc/ordivon/ordivon-runtime.env \
   --receipt-root /var/lib/ordivon/deployments \
-  --expected-tool-count 26 \
+  --expected-tool-count 25 \
   --pretty
 
 scripts/ordivon-runtime-deploy apply \
@@ -292,7 +292,7 @@ scripts/ordivon-runtime-deploy apply \
   --database /var/lib/ordivon/registry/registry.sqlite3 \
   --env-file /etc/ordivon/ordivon-runtime.env \
   --receipt-root /var/lib/ordivon/deployments \
-  --expected-tool-count 26 \
+  --expected-tool-count 25 \
   --drain-seconds 30
 ```
 
@@ -317,7 +317,7 @@ Eligibility requires:
 
 Runtime startup does not run an unbounded reconciliation scan before binding MCP ingress. Core construction performs the recovery that must precede serving (including recoverable orphan/input ownership convergence); after the listener is established, the existing maintenance loop fires immediately and processes recovery-required, held-orphaned, and other nonterminal Attempts in operator-bounded batches (`ORDIVON_RECONCILE_BATCH_SIZE`, default 32). Registry history size therefore does not gate socket readiness.
 
-The tool first stages receipt-local previous artifacts without replacing the running release. It then takes an exclusive Registry `admission.lock`. Runtime new admission takes a shared lock only after exact replay has been checked, so a deployed Runtime returns retryable `DEPLOYMENT_IN_PROGRESS` for new work while already committed requests remain replayable. Under the exclusive fence, `apply` waits for active/held reservations to drain naturally and then stops MCP ingress immediately. It rechecks the Registry with ingress closed, reruns the complete deployment plan, and writes that final plan to the receipt before any release replacement. Only then are `.next` / `.previous` install artifacts staged. For a full release, the deployer verifies every candidate-owned Runtime-policy key against the pre-drain observation, atomically updates only those owned keys in the installation-owned environment file, and then commits the staged Runtime artifact set below `--install-dir`; unrelated environment lines are preserved. The two timeout keys are always owned. `ORDIVON_GLOBAL_MAX_CONCURRENCY` is owned only when the exact candidate Runtime policy contains `globalMaxConcurrency`; legacy manifests that omit it neither compare-and-swap nor mutate that key. New receipts mirror the candidate's optional-field ownership on their previous side, recording a numeric preimage or explicit absence only when the candidate owns that optional field. If the post-commit probe fails, the deployer re-observes the Registry migration version before choosing any binary rollback. Automatic restoration of the receipt-local previous Runtime artifact set and previous candidate-owned Runtime-policy values is permitted only when the Registry migration version is provably unchanged from the pre-commit cut. If the schema advanced, otherwise changed, or cannot be re-observed reliably, previous-binary restoration is suppressed and the release is receipted as reconciliation_required; this prevents a schema-new Registry from being restarted under a schema-old Runtime. The new service must become `active`, complete modern discovery, expose the expected 26-Tool catalog including `release.apply`, `release.get`, `runtime.describe`, `workspace.file`, `workspace.content`, and `artifact.content`, and match the bound candidate identities.
+The tool first stages receipt-local previous artifacts without replacing the running release. It then takes an exclusive Registry `admission.lock`. Runtime new admission takes a shared lock only after exact replay has been checked, so a deployed Runtime returns retryable `DEPLOYMENT_IN_PROGRESS` for new work while already committed requests remain replayable. Under the exclusive fence, `apply` waits for active/held reservations to drain naturally and then stops MCP ingress immediately. It rechecks the Registry with ingress closed, reruns the complete deployment plan, and writes that final plan to the receipt before any release replacement. Only then are `.next` / `.previous` install artifacts staged. For a full release, the deployer verifies every candidate-owned Runtime-policy key against the pre-drain observation, atomically updates only those owned keys in the installation-owned environment file, and then commits the staged Runtime artifact set below `--install-dir`; unrelated environment lines are preserved. The two timeout keys are always owned. `ORDIVON_GLOBAL_MAX_CONCURRENCY` is owned only when the exact candidate Runtime policy contains `globalMaxConcurrency`; legacy manifests that omit it neither compare-and-swap nor mutate that key. New receipts mirror the candidate's optional-field ownership on their previous side, recording a numeric preimage or explicit absence only when the candidate owns that optional field. If the post-commit probe fails, the deployer re-observes the Registry migration version before choosing any binary rollback. Automatic restoration of the receipt-local previous Runtime artifact set and previous candidate-owned Runtime-policy values is permitted only when the Registry migration version is provably unchanged from the pre-commit cut. If the schema advanced, otherwise changed, or cannot be re-observed reliably, previous-binary restoration is suppressed and the release is receipted as reconciliation_required; this prevents a schema-new Registry from being restarted under a schema-old Runtime. The new service must become `active`, complete modern discovery, expose the expected 25-Tool catalog including `release.apply`, `release.get`, `runtime.describe`, `workspace.file`, `workspace.content`, and `artifact.content`, and match the bound candidate identities.
 
 Structured self-release is opt-in operator authority. Set `ORDIVON_RELEASE_SOURCE_REPO` to the canonical Runtime owner directory (the repository root in a standalone checkout, or `services/runtime` in the modular monorepo) and keep `ORDIVON_RELEASE_REQUIRED_REF` as the repository publication authority. Runtime derives the enclosing Git root and owner prefix, and `release.apply.commit` is the Runtime-owner Commit resolved from the bound Workspace HEAD. The deploy transaction owns any transition of those two settings, records previous/candidate authority in its receipt, and rolls the authority back with the artifact set on a safe rollback; optional `ORDIVON_RELEASE_INSTALL_DIR`, `ORDIVON_RELEASE_ENV_FILE`, `ORDIVON_RELEASE_RECEIPT_ROOT`, `ORDIVON_RELEASE_REQUIRED_REF`, and `ORDIVON_RELEASE_TIMEOUT_MS` refine the installation-owned boundary. `ORDIVON_RELEASE_DRAIN_TIMEOUT_MS` is an installation-owned deployer policy for structured releases: when present, the candidate deployer uses that positive millisecond window while holding the exclusive admission fence, rather than the compatibility CLI drain value supplied by an older Runtime. Agents cannot set or override this value through `release.apply`, and the applied plan records both the effective drain duration and its policy source. The Registry database is derived from `ORDIVON_REGISTRY_ROOT`. Callers do not provide these host paths. `runtime.describe.structuredReleaseConfigured` reports whether the authority exists. `release.apply` accepts only a Workspace identity, exact Commit, exact candidate-manifest digest, expected Tool count, and durable `clientRequestId`. If the initiating connection disappears while Runtime replaces itself, do **not** send a new release request: reconnect and call `release.get` with the same `clientRequestId`. A deterministic `effect-<effectId>` receipt is the release-effect evidence; generic process exit or transport loss is not. Explicit rollback remains `ordivon-runtime-deploy rollback --receipt <receipt>` and is never selected automatically by Runtime.
 
@@ -592,7 +592,15 @@ The scheduler requires the adjacent native PG binary for observation and
 effects, not an independently installed sidecar. The existing payload
 operator also holds the original pressure cycle lock and requires the
 existing service to use that same payload carrier and its timer to be
-persistently disabled/inactive. Missing installed preimages still block.
+persistently disabled/inactive. The mandatory native PG/Runner preimages must exist. For the fixed cache
+pressure profile, the existing PG installer can record explicit absent
+support artifacts alongside present bytes/modes, with directory fsync before
+cutover. Recheck both existence and absence under the admission/cycle locks;
+rollback accepts only the known old/candidate generation, reuses the existing
+backend-neutral restore to remove originally absent support files, and
+re-observes the complete restored preimage. A conflicting or unsafe path
+requires reconciliation, not replacement. This does not authorize initial
+Unit migration or change the quiescence requirement.
 The independent outer release owner must perform the initial qualified
 migration of the existing service path and its preimage/restore transaction;
 this profile neither changes a Unit nor enables/disables a timer, and does
@@ -1049,7 +1057,7 @@ For a release/cutover acceptance, preserve evidence for all of the following:
 
 `ORDIVON_WINDOWS_WSL_DISTRIBUTION`, `WSL_INTEROP`, `\\wsl.localhost` path projection, the WSL systemd Windows carrier, and the old WSL restart watchdog/supervisor are retired. Historical destructive-WSL evidence remains useful as migration evidence, but it is not part of the current operational procedure.
 
-See `RUNTIME_WINDOWS_R6C_ACCEPTANCE_R1.md` for the historical R6 migration ledger and `NATIVE_RUNTIME_NODES_R1.md` for the node-ownership design history.
+See `NATIVE_RUNTIME_NODES_R1.md` for the node-ownership design history.
 
 ## Contained-local acceptance
 
@@ -1104,6 +1112,45 @@ Use the owner-native `cargo test -p ordivon-runtime-mcp --features postgres-runt
 for disposable PostgreSQL lifecycle verification. A transport repair does not
 import historical state or authorize a schema epoch transition.
 
+### PostgreSQL Workspace activity generation (additive R1)
+
+Before enabling the native age24 lifecycle consumer on an existing qualified
+Runtime schema, the existing authorized PostgreSQL operator must install
+`crates/ordivon-runtime-core/sql/pg_workspace_activity_generation_r1.sql` from
+the exact protected release source. Use the existing native psql maintenance
+procedure with `-X -w -v ON_ERROR_STOP=1`, the approved schema-owner connection,
+the exact private Runtime schema as search_path, the existing qualified writer
+role bound as the session setting ordivon.activity_writer_role, bounded lock/statement
+timeouts, and the existing admission fence. Verify the qualified writer
+source/epoch and backup/restore compatibility before changing schema; never
+use a historical staging schema or the Runtime job's ordinary writer role as
+DDL authority. The SQL owns its transaction, table lock, backfill, triggers and minimal
+projection grants to the existing writer.
+
+The existing Workstation `ansible/postgresql-backup.yml` also exposes the
+explicit `runtime_activity_generation` maintenance tag (excluded from routine
+convergence). Supply the approved `runtime_activity_database`,
+`runtime_activity_schema`, and `runtime_activity_writer` using the existing
+inventory endpoint. Run with `--check` to observe the target and existing
+projection without DDL; only request apply after the operator qualification
+above. The native psql invocation consumes this same SQL file; an already
+present projection is verified rather than replayed. This entry point does
+not itself qualify the writer epoch, control admission, or reopen the fence.
+
+Before reopening admission, verify the existing qualified writer has only
+SELECT/INSERT/UPDATE on the activity projection (no DELETE or TRUNCATE),
+expected table/index and enabled
+trigger identities, backfilled generation/count and latest-created timestamp
+against the fenced retained history. Verify a normal writer admission and
+exact replay through the existing Runtime consumer. The migration is one-shot:
+a duplicate invocation fails atomically, so after uncertain completion
+inspect the actual catalog and writer privileges rather than blindly rerun or
+drop the witness. Keep admission fenced if any step is incomplete. Do not
+downgrade by discarding the persistent witness: establish old-binary writer
+compatibility before rollback. Only after this readback and qualified helper/
+unit installation should the existing native-age24 plans be evaluated without
+`--apply`; physical retirement remains governed by the native close contract.
+
 ### PostgreSQL Artifact Job lookup index (additive R1)
 
 The fresh-epoch schema includes `idx_artifacts_job`, a non-unique B-tree
@@ -1137,3 +1184,23 @@ epoch and actual consumer plans after the operation. Measure write overhead,
 index space and both read directions before claiming a performance win.
 Reverting this derived access path is a separate operator-approved
 `DROP INDEX CONCURRENTLY` of the exact qualified index, not data retirement.
+
+
+### Independent native Runtime site unit
+
+The site unit is independently versioned from the PG payload and reclaimer.
+Stage the exact canonical `packaging/systemd/ordivon-runtime.service` beside
+`packaging/arch/site-unit/PKGBUILD` in a private build directory; use native
+`makepkg` to verify the declared source digest and produce the archive.
+For a reviewed site-specific declaration, stage that approved file instead,
+advance the site package version/release, and regenerate the source checksum
+with native `updpkgsums`. Retain the old archive and the approved source;
+do not include environment-file contents in the package.
+
+The unit is a pacman backup file. Review any resulting `.pacnew` against the
+actual site's effective systemd configuration before activating it. A package
+transaction is not evidence that a changed unit has been loaded. Preserve
+the site-specific environment, authentication, networking and resource
+directives, verify with the native systemd parser and compare effective
+properties across daemon-reload. Use the existing release transaction for
+binary upgrades and rollback; neither archive should own this site unit.

@@ -63,9 +63,9 @@ Promote only architecture-relevant obligations that must remain true across impl
 ## Formal proof and test substitution
 
 An architecture contract is not by itself a machine-checked theorem.
-When a caller proposes to remove duplicated tests or replace an Owner
+When a caller proposes to remove duplicated tests or replace a
 module, bind the exact original consumer, SourceCut and scope of the
-property. Route through the Owner's existing formal native toolchain,
+property. Route through the module's existing formal native toolchain,
 not a new checker. Require distinct evidence links:
 
 - Specification and assumptions -> faithful model and explicit bounds.
@@ -75,7 +75,7 @@ not a new checker. Require distinct evidence links:
 - Code -> native installed/runtime consumer behavior for effects not
   captured by the proof.
 
-A new LEGO is substitutable only if it does **not strengthen** the
+An implementation is substitutable only if it does **not strengthen** the
 consuming assumptions or **weaken** required guarantees, preserves
 relevant state, effect and evidence obligations.
 A test is dominated only when its exact property and fault model are
@@ -91,7 +91,7 @@ whether remaining physical verification is worth its cost.
 Agents: resolve current SourceCut, obligations and real consumers,
 run the selected native proof and verification, and record the
 substitution/deletion evidence in the existing Host Work; never
-register another verifier, LEGO registry or lifecycle authority.
+register another verifier, module registry or lifecycle authority.
 
 ## Non-claims
 
@@ -108,6 +108,3 @@ Canonical external foundations:
 - NASA CoCoSim / assume-guarantee compositional verification.
 - CMU compositional model checking and assume-guarantee reasoning.
 - Fong & Spivak, Seven Sketches in Compositionality / MIT Applied Category Theory.
-
-Canonical local reference:
-- docs/LEGO_THEORY_WAVE2_R1.md

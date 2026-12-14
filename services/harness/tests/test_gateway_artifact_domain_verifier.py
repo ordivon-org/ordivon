@@ -22,8 +22,8 @@ from ordivon_harness.ordivon.model import AgentToolCall, ScriptedTurnAdapter
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from ordivon_harness.plugin_gateway_effect import PluginGatewayExecutionBridgeFactory
 from ordivon_harness.postgres_store import PostgresHarnessStore
-from tests.test_plugin_gateway_effect import GatewayTextArtifacts
-from tests.test_plugin_gateway_effect import FixedClock, _adapter, _contract, _factory
+from tests.plugin_gateway_fixtures import GatewayTextArtifacts
+from tests.plugin_gateway_fixtures import FixedClock, _adapter, _contract, _factory
 
 HARNESS = Path(__file__).resolve().parents[1]
 TASK = HARNESS / "evals/harness-edit-addressing-002"

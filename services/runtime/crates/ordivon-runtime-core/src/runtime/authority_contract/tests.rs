@@ -5,8 +5,7 @@ use crate::runtime::{
     WindowsExecutionIdentity, WindowsPayloadPrivilege,
 };
 use crate::runtime::{
-    ExecutionBudget, ExecutionProposal, ExecutionStepProposal, HostDependencyBinding,
-    WindowsAuthority,
+    ExecutionProposal, ExecutionStepProposal, HostDependencyBinding, WindowsAuthority,
 };
 use std::collections::BTreeMap;
 
@@ -26,7 +25,7 @@ fn proposal(target: ExecutionTarget, profile: ExecutionProfile) -> JobRunProposa
             stdout_limit_bytes: Some(4_096),
             stderr_limit_bytes: Some(4_096),
             steps: Vec::new(),
-            budget: ExecutionBudget::default(),
+            budget: Default::default(),
             execution_profile: profile,
             execution_target: target,
             windows_authority: WindowsAuthority::Limited,

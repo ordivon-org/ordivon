@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from enum import StrEnum
 from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
@@ -32,8 +33,16 @@ LEGO_RELATION_KINDS = frozenset({
     "VERIFICATION",
 })
 
+ARTIFACT_R2_RELATION_KINDS = frozenset({
+    "INPUT", "ORCHESTRATES", "POLICY", "EVIDENCE", "ADAPTS",
+    "ROUTE", "PRODUCES", "OPTIONAL_TRUST", "DURABILITY",
+    "INTENT_PROJECTION", "SUPPLIES_OR_EXPORTS_BYTES",
+})
+
+
 def _validated_owner_lego_edges(
-    edges: Any, vertices: set[str],
+    edges: Any, vertices: set[str], *,
+    relation_kinds: frozenset[str] = LEGO_RELATION_KINDS,
 ) -> list[tuple[str, str, str]]:
     """One total typed relation check; scheduling semantics remain separate."""
     if not isinstance(edges, list):
@@ -45,7 +54,7 @@ def _validated_owner_lego_edges(
         kind = edge.get("type")
         if not isinstance(kind, str) or not kind.strip() or kind != kind.strip():
             raise ArchitectureDocsError("LEGO edge requires a type")
-        if kind not in LEGO_RELATION_KINDS:
+        if kind not in relation_kinds:
             raise ArchitectureDocsError("unknown LEGO edge type")
         source, target = edge.get("from"), edge.get("to")
         if (
@@ -92,18 +101,20 @@ def _reject_source_only_authority_claim(row: dict[str, Any], identity: str) -> N
             )
 
 
-def validate_owner_lego_graph(plan: dict[str, Any]) -> None:
-    """Check all Owner slices reference typed vertices, including unregistered ones.
+class SliceState(StrEnum):
+    PROPOSED = "PROPOSED"
+    IN_PROGRESS = "IN_PROGRESS"
+    IMPLEMENTED = "IMPLEMENTED"
+    VERIFIED = "VERIFIED"
+    COMPLETE = "COMPLETE"
+    RETIRED = "RETIRED"
+    BLOCKED = "BLOCKED"
 
-    Registered dependency DAGs and typed edges have separate existing laws.
-    This does not assert behavioral currentness or execution authority.
-    """
-    _require_exact_schema_one(plan, "owner LEGO graph")
-    if plan.get("kind") != "ordivon.project-lego-plan":
-        raise ArchitectureDocsError("owner LEGO graph has unexpected kind")
-    if plan.get("truthRole") != "planning-projection-not-project-truth":
-        raise ArchitectureDocsError("owner LEGO graph must remain non-authoritative")
 
+def _validate_lego_vertices_and_slices(
+    plan: dict[str, Any],
+) -> tuple[set[str], list[dict[str, Any]]]:
+    """Shared reference structure, independent of a carrier's lifecycle."""
     nodes = plan.get("nodes")
     if not isinstance(nodes, list) or not nodes:
         raise ArchitectureDocsError("owner LEGO graph needs nodes")
@@ -147,42 +158,64 @@ def validate_owner_lego_graph(plan: dict[str, Any]) -> None:
         if len(refs) != len(set(refs)):
             raise ArchitectureDocsError(f"duplicate LEGO slice node in {identity}")
 
+    return identities, slices
+
+
+def validate_lego_graph_structure(
+    plan: dict[str, Any], *, relation_kinds: frozenset[str],
+) -> None:
+    """Validate reference structure after the caller admits the carrier envelope."""
+    identities, _ = _validate_lego_vertices_and_slices(plan)
+    _validated_owner_lego_edges(
+        plan.get("edges", []), identities, relation_kinds=relation_kinds,
+    )
+
+
+def validate_owner_lego_graph(plan: dict[str, Any]) -> None:
+    """Check all Owner slices reference typed vertices, including unregistered ones.
+
+    Registered dependency DAGs and typed edges have separate existing laws.
+    This does not assert behavioral currentness or execution authority.
+    """
+    _require_exact_schema_one(plan, "owner LEGO graph")
+    if plan.get("kind") != "ordivon.project-lego-plan":
+        raise ArchitectureDocsError("owner LEGO graph has unexpected kind")
+    if plan.get("truthRole") != "planning-projection-not-project-truth":
+        raise ArchitectureDocsError("owner LEGO graph must remain non-authoritative")
+
+    identities, slices = _validate_lego_vertices_and_slices(plan)
+
     # A blocked slice is a derived claim over the *current* declared
     # prerequisite graph, not a historical reason to keep work blocked.
     # Do not infer completion from released blockers; the slice stays
     # PROPOSED until its own acceptance evidence exists.
-    slice_states = {row["id"]: row.get("status") for row in slices}
-    # Reuse the stdlib DAG checker; these are planning prerequisites, not
-    # executable workflows, and no new scheduler or registry is admitted.
-    slice_prerequisites: dict[str, set[str]] = {name: set() for name in slice_states}
-    # Finite planning states are types, not descriptive free text. Unknown
-    # states must not silently bypass blocker/progress admission.
-    lifecycle_states = {
-        "PROPOSED", "IN_PROGRESS", "IMPLEMENTED", "VERIFIED",
-        "COMPLETE", "RETIRED",
-    }
+    slice_states: dict[str, SliceState] = {}
     for row in slices:
-        state = row.get("status")
-        if (
-            not isinstance(state, str)
-            or (state not in lifecycle_states and not state.startswith("BLOCKED_ON_"))
-        ):
-            raise ArchitectureDocsError(f"invalid LEGO slice status: {row['id']}")
-        if not state.startswith("BLOCKED_ON_"):
+        try:
+            slice_states[row["id"]] = SliceState(row.get("status"))
+        except (ValueError, TypeError) as error:
+            raise ArchitectureDocsError(f"invalid LEGO slice status: {row['id']}") from error
+
+    slice_prerequisites: dict[str, set[str]] = {name: set() for name in slice_states}
+    for row in slices:
+        identity = row["id"]
+        state = slice_states[identity]
+        if state != SliceState.BLOCKED:
+            if "prerequisites" in row:
+                raise ArchitectureDocsError(f"unexpected LEGO blocking prerequisites: {identity}")
             continue
-        blockers = row.get("blockers")
+        prerequisites = row.get("prerequisites")
         if (
-            not isinstance(blockers, list)
-            or not blockers
-            or any(not isinstance(ref, str) or ref not in slice_states for ref in blockers)
-            or len(blockers) != len(set(blockers))
-            or state != "BLOCKED_ON_" + "_".join(blockers)
-            or any(slice_states[ref] in {"COMPLETE", "RETIRED"} for ref in blockers)
+            "blockers" in row
+            or not isinstance(prerequisites, list)
+            or not prerequisites
+            or any(not isinstance(ref, str) or ref not in slice_states for ref in prerequisites)
+            or len(prerequisites) != len(set(prerequisites))
+            or any(slice_states[ref] in {SliceState.COMPLETE, SliceState.RETIRED}
+                   for ref in prerequisites)
         ):
-            raise ArchitectureDocsError(
-                f"invalid LEGO blocking prerequisites: {row['id']}"
-            )
-        slice_prerequisites[row["id"]].update(blockers)
+            raise ArchitectureDocsError(f"invalid LEGO blocking prerequisites: {identity}")
+        slice_prerequisites[identity].update(prerequisites)
     try:
         TopologicalSorter(slice_prerequisites).prepare()
     except CycleError as error:

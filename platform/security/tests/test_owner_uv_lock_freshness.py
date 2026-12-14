@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -13,13 +14,14 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+PYTHON = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
 
 
 class OwnerUvLockFreshness(unittest.TestCase):
     def test_verify_uses_one_freshness_aware_sync(self) -> None:
         data = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))
         script = data["tasks"]["verify"]["run"]
-        sync = "uv sync --locked --python 3.15.1"
+        sync = f"uv sync --locked --python {PYTHON}"
         self.assertIn(sync, script)
         self.assertNotIn("uv lock --check", script)
         self.assertNotIn("uv sync --frozen", script)
@@ -34,20 +36,32 @@ class OwnerUvLockFreshness(unittest.TestCase):
             "tasks"
         ]["verify"]["run"]
         bindings = s03["consumerBindings"]
-        assert any(
-            b["path"] == "mise.toml"
-            and b["symbol"] == "tasks.verify.run"
-            and b["operation"].split(" before ")[0] in task
-            and b["standing"] == "SOURCE_DECLARED_NATIVE_TASK_NOT_INSTALLED"
-            for b in bindings
-        )
+        (binding,) = [
+            row for row in bindings
+            if row["path"] == "mise.toml" and row["symbol"] == "tasks.verify.run"
+        ]
+        self.assertEqual(binding["standing"], "SOURCE_DECLARED_NATIVE_TASK_NOT_INSTALLED")
+        operation = binding["operation"]
+        sync = ["uv", "sync", "--locked", "--python", PYTHON]
+        lint = ["uv", "run", "--frozen", "--python", PYTHON, "ruff", "check", "."]
+        self.assertEqual(operation, {"argv": sync, "precedesArgv": lint})
+        # This native task declares both commands as stand-alone simple commands.
+        commands = [shlex.split(line, comments=True) for line in task.splitlines()]
+        self.assertEqual(commands.count(sync), 1)
+        self.assertEqual(commands.count(lint), 1)
+        self.assertLess(commands.index(sync), commands.index(lint))
         assert any(
             b["path"] == "tests/test_owner_uv_lock_freshness.py"
             and b["symbol"] == "OwnerUvLockFreshness"
             and b["standing"] == "SOURCE_EXECUTABLE_TEST_CONSUMER"
             for b in bindings
         )
-        self.assertIn("uv sync --locked --python 3.15.1", s03["behavioralContract"])
+        self.assertEqual(s03["behavioralContract"], {
+            "scope": "SOURCE_MANIFEST_LOCK",
+            "manifestLockMismatch": "REJECT_BEFORE_FROZEN_CONSUMERS",
+            "frozenSyncProvesFreshness": False,
+        })
+        self.assertIs(s03["behavioralContract"]["frozenSyncProvesFreshness"], False)
         self.assertIn("uv.lock", s03["inputs"][0])
         self.assertTrue(s03["formalObligations"])
         self.assertTrue(all(x.startswith("OPEN:") for x in s03["formalObligations"]))
@@ -78,10 +92,10 @@ class OwnerUvLockFreshness(unittest.TestCase):
                     capture_output=True, timeout=40, check=False,
                 )
 
-            base = uv("lock", "--offline", "--python", "3.15.1")
+            base = uv("lock", "--offline", "--python", PYTHON)
             self.assertEqual(base.returncode, 0, base.stderr)
             fresh = uv(
-                "sync", "--locked", "--offline", "--python", "3.15.1",
+                "sync", "--locked", "--offline", "--python", PYTHON,
                 "--no-dev", "--no-install-project",
             )
             self.assertEqual(fresh.returncode, 0, fresh.stderr)
@@ -91,12 +105,12 @@ class OwnerUvLockFreshness(unittest.TestCase):
             self.assertNotEqual(stale, without_dev)
             (temp / "pyproject.toml").write_text(stale, encoding="utf-8")
             frozen = uv(
-                "sync", "--frozen", "--offline", "--python", "3.15.1",
+                "sync", "--frozen", "--offline", "--python", PYTHON,
                 "--no-dev", "--no-install-project",
             )
             self.assertEqual(frozen.returncode, 0, frozen.stderr)
             strict = uv(
-                "sync", "--locked", "--offline", "--python", "3.15.1",
+                "sync", "--locked", "--offline", "--python", PYTHON,
                 "--no-dev", "--no-install-project",
             )
             self.assertNotEqual(strict.returncode, 0, strict.stderr)

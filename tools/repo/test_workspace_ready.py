@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from itertools import combinations, product
 from pathlib import Path
 
 SOURCE = Path(__file__).with_name("workspace-ready")
@@ -39,8 +40,13 @@ class WorkspaceReadyTests(unittest.TestCase):
             "printf 'mise:%s\\n' \"$*\" >> \"$RECORDER\"\n"
             "if [ \"$1\" = install ] && [ \"$2\" = --dry-run-code ] && [ \"$3\" = --include-task-tools ]; then\n"
             "  [ \"$MISE_PREFLIGHT_BROKEN\" = true ] && exit 7\n"
+            "  [ \"$MISE_PREFLIGHT_CONFLICT\" = true ] && exit 1\n"
             "  [ \"$MISE_INSTALLED\" = true ] && exit 0\n"
             "  exit 1\n"
+            "fi\n"
+            "if [ \"$1\" = install ] && [ \"$2\" = --dry-run ]; then\n"
+            "  [ \"$MISE_PREFLIGHT_CONFLICT\" = true ] && exit 1\n"
+            "  exit 0\n"
             "fi\n"
             "if [ \"$1\" = which ] && [ \"$2\" = python ]; then\n"
             "  [ -n \"$MISE_SELECTED_PYTHON\" ] && printf '%s\\n' \"$MISE_SELECTED_PYTHON\"\n"
@@ -80,6 +86,14 @@ class WorkspaceReadyTests(unittest.TestCase):
             check=False,
         )
 
+    def test_root_python_reaches_uv_without_a_root_package(self):
+        (self.root / "mise.toml").write_text("[tools]\npython = '3.15.1'\n")
+        self.env.update(MISE_INSTALLED="true", MISE_SELECTED_PYTHON="/usr/bin/python3",
+                        UV_PYTHON="/stale/interpreter")
+        result = self.run_ready(".", "--", "/usr/bin/printenv", "UV_PYTHON")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "/usr/bin/python3")
+
     def test_cold_owner_prepares_then_executes_command_in_scoped_mise(self):
         scripts = self.scope / "scripts"
         scripts.mkdir()
@@ -98,15 +112,28 @@ class WorkspaceReadyTests(unittest.TestCase):
             self.events(),
             [
                 "mise:install --dry-run-code --include-task-tools",
+                "mise:install --dry-run --include-task-tools",
                 "mise:install --include-task-tools",
                 "mise:env --paths",
-                "mise:exec -- /usr/bin/bash scripts/owner-environment bootstrap",
-                "owner:bootstrap",
+                "mise:exec -- /usr/bin/bash scripts/owner-environment bootstrap-offline",
+                "owner:bootstrap-offline",
                 "mise:exec -- /usr/bin/bash scripts/owner-environment doctor",
                 "owner:doctor",
                 "mise:exec -- /usr/bin/printf cold consumer ready",
             ],
         )
+
+    def test_default_egress_mode_reaches_provider(self):
+        self.env.pop("ORDIVON_DEV_VPN", None)
+        self.provider.write_text(
+            '#!/bin/bash\n'
+            '[[ "$ORDIVON_DEV_VPN" == auto ]] || exit 72\n'
+            '[[ "$1" == -- ]] || exit 2\n'
+            'shift\nexec "$@"\n'
+        )
+        result = self.run_ready("services/harness", "--", "/usr/bin/true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("mise:install --include-task-tools", self.events())
 
     def test_cold_workspace_installs_task_owned_tools_not_just_global_tools(self):
         # A task may declare tools that are absent from [tools]; mise already
@@ -168,19 +195,74 @@ class WorkspaceReadyTests(unittest.TestCase):
         self.assertNotIn("mise:install --include-task-tools\n", self.log.read_text())
         self.assertEqual(self.events(), ["mise:install --dry-run-code --include-task-tools"])
 
-    def test_installed_tools_still_use_vpn_for_owner_bootstrap(self):
+    def test_cached_harness_owner_bootstraps_without_vpn(self):
         scripts = self.scope / "scripts"
         scripts.mkdir()
         owner = scripts / "owner-environment"
         owner.write_text("#!/bin/sh\nprintf 'owner:%s\\n' \"$1\" >> \"$RECORDER\"\n")
         owner.chmod(0o755)
         self.env["MISE_INSTALLED"] = "true"
+        self.env["ORDIVON_DEV_VPN"] = "off"
+        self.provider.unlink()
         result = self.run_ready("services/harness", "--", "/usr/bin/true")
         self.assertEqual(result.returncode, 0, result.stderr)
         entries = self.events()
         self.assertEqual(entries[0], "mise:install --dry-run-code --include-task-tools")
         self.assertNotIn("mise:install --include-task-tools", entries)
-        self.assertIn("mise:exec -- /usr/bin/bash scripts/owner-environment bootstrap", entries)
+        self.assertIn("mise:exec -- /usr/bin/bash scripts/owner-environment bootstrap-offline", entries)
+        self.assertNotIn("owner:bootstrap", entries)
+        self.assertIn("owner:doctor", entries)
+
+    def test_mise_conflict_exit_one_is_not_a_download_request(self):
+        self.env["MISE_PREFLIGHT_CONFLICT"] = "true"
+        result = self.run_ready("services/harness", "--", "/usr/bin/true")
+        self.assertEqual(result.returncode, 69)
+        self.assertIn("configuration preflight failed", result.stderr)
+        self.assertEqual(self.events(), [
+            "mise:install --dry-run-code --include-task-tools",
+            "mise:install --dry-run --include-task-tools",
+        ])
+
+    def test_harness_cache_miss_preserves_existing_egress_boundary(self):
+        scripts = self.scope / "scripts"
+        scripts.mkdir()
+        owner = scripts / "owner-environment"
+        owner.write_text(
+            '#!/bin/sh\nprintf "owner:%s\\n" "$1" >> "$RECORDER"\n'
+            '[ "$1" != bootstrap-offline ] || exit 73\n'
+        )
+        self.env["MISE_INSTALLED"] = "true"
+        self.provider.write_text(
+            '#!/bin/bash\nprintf "network:%s\\n" "$*" >> "$RECORDER"\n'
+            '[[ "$1" == -- ]] || exit 2\nshift\nexec "$@"\n'
+        )
+        result = self.run_ready("services/harness", "--", "/usr/bin/true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        events = self.events()
+        self.assertLess(events.index("owner:bootstrap-offline"), events.index("owner:bootstrap"))
+        self.assertEqual(sum(event.startswith("network:") for event in events), 1)
+        self.assertIn("owner:doctor", events)
+        self.log.unlink()
+        self.env["ORDIVON_DEV_VPN"] = "off"
+        result = self.run_ready("services/harness", "--", "/usr/bin/true")
+        self.assertEqual(result.returncode, 69)
+        self.assertIn("owner:bootstrap-offline", self.events())
+        self.assertNotIn("owner:bootstrap", self.events())
+        self.assertNotIn("owner:doctor", self.events())
+
+    def test_unqualified_custom_owner_still_requires_egress_provider(self):
+        scope = self.root / "services" / "runtime"
+        (scope / "scripts").mkdir(parents=True)
+        (scope / "mise.toml").write_text("[tools]\n")
+        (scope / "scripts" / "owner-environment").write_text(
+            '#!/bin/sh\nprintf "owner:%s\\n" "$1" >> "$RECORDER"\n'
+        )
+        self.env["MISE_INSTALLED"] = "true"
+        self.env["ORDIVON_DEV_VPN"] = "off"
+        result = self.run_ready("services/runtime", "--", "/usr/bin/true")
+        self.assertEqual(result.returncode, 69)
+        self.assertIn("VPN disabled", result.stderr)
+        self.assertFalse(any(event.startswith("owner:") for event in self.events()))
 
     def test_cold_owner_auto_resolves_from_cwd_without_repeating_owner_path(self):
         bindir = self.scope / ".venv" / "bin"
@@ -365,7 +447,7 @@ class WorkspaceReadyTests(unittest.TestCase):
     def test_no_arguments_bootstraps_current_owner_without_exec(self):
         result = self.run_ready(cwd=self.scope)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.events(), ["mise:install --dry-run-code --include-task-tools", "mise:install --include-task-tools", "mise:env --paths"])
+        self.assertEqual(self.events(), ["mise:install --dry-run-code --include-task-tools", "mise:install --dry-run --include-task-tools", "mise:install --include-task-tools", "mise:env --paths"])
 
     def test_implicit_owner_outside_repo_is_rejected_before_effect(self):
         with tempfile.TemporaryDirectory(prefix="external-workspace-") as outside:
@@ -434,8 +516,9 @@ class WorkspaceReadyTests(unittest.TestCase):
         self.assertEqual(result.stdout, "ready")
         entries = self.events()
         self.assertEqual(entries[0], "mise:install --dry-run-code --include-task-tools")
-        self.assertEqual(entries[1], f"vpn:-- {self.mise} install --include-task-tools")
-        self.assertEqual(entries[2], "mise:install --include-task-tools")
+        self.assertEqual(entries[1], "mise:install --dry-run --include-task-tools")
+        self.assertEqual(entries[2], f"vpn:-- {self.mise} install --include-task-tools")
+        self.assertEqual(entries[3], "mise:install --include-task-tools")
         self.assertEqual(entries[-1], "mise:exec -- /usr/bin/printf ready")
         self.assertEqual(sum(entry.startswith("vpn:") for entry in entries), 1)
 
@@ -444,7 +527,7 @@ class WorkspaceReadyTests(unittest.TestCase):
         result = self.run_ready("services/harness", "--", "/usr/bin/true")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("provider", result.stderr.lower())
-        self.assertEqual(self.events(), ["mise:install --dry-run-code --include-task-tools"])
+        self.assertEqual(self.events(), ["mise:install --dry-run-code --include-task-tools", "mise:install --dry-run --include-task-tools"])
 
     def test_existing_scope_without_project_dependencies_runs_with_mise(self):
         result = self.run_ready("services/harness", "--", "/usr/bin/printf", "ok")
@@ -452,6 +535,7 @@ class WorkspaceReadyTests(unittest.TestCase):
         self.assertEqual(result.stdout, "ok")
         self.assertEqual(self.events(), [
             "mise:install --dry-run-code --include-task-tools",
+            "mise:install --dry-run --include-task-tools",
             "mise:install --include-task-tools",
             "mise:env --paths",
             "mise:exec -- /usr/bin/printf ok",
@@ -463,45 +547,76 @@ class WorkspaceReadyTests(unittest.TestCase):
         result = self.run_ready("services/harness", "--", "/usr/bin/true")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("VPN", result.stderr)
-        self.assertEqual(self.events(), ["mise:install --dry-run-code --include-task-tools"])
+        self.assertEqual(self.events(), ["mise:install --dry-run-code --include-task-tools", "mise:install --dry-run --include-task-tools"])
 
-    def test_absent_python_lock_fails_before_mise_preflight_or_install(self):
-        (self.scope / "pyproject.toml").write_text(
-            "[project]\nname='missing-lock'\nversion='0.1.0'\n"
-        )
-        result = self.run_ready("services/harness", "--", "/usr/bin/true")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("uv.lock", result.stderr)
-        self.assertFalse(self.log.exists())
-
-    def test_absent_pnpm_lock_fails_before_mise_preflight_or_install(self):
-        (self.scope / "package.json").write_text('{"name":"missing-lock"}\n')
-        result = self.run_ready("services/harness", "--", "/usr/bin/true")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("pnpm-lock.yaml", result.stderr)
-        self.assertFalse(self.log.exists())
-
-    def test_mixed_npm_and_pnpm_locks_fail_before_any_tool_or_network_effect(self):
-        # A partially migrated consumer must fail closed, not arbitrarily
-        # select the pnpm branch and ignore its stale npm lock.
-        (self.scope / "package.json").write_text('{"name":"conflicted-locks"}\n')
-        (self.scope / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
-        (self.scope / "package-lock.json").write_text('{"lockfileVersion":3}\n')
-        result = self.run_ready("services/harness", "--", "/usr/bin/true")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("mixed npm and pnpm locks", result.stderr)
-        self.assertFalse(self.log.exists())
-
-    def test_mixed_technology_owner_requires_every_lock_before_side_effects(self):
-        (self.scope / "pyproject.toml").write_text(
-            "[project]\nname='mixed-owner'\nversion='0.1.0'\n"
-        )
-        (self.scope / "uv.lock").write_text("version = 1\n")
-        (self.scope / "package.json").write_text('{"name":"mixed-owner"}\n')
-        result = self.run_ready("services/harness", "--", "/usr/bin/true")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("pnpm-lock.yaml", result.stderr)
-        self.assertFalse(self.log.exists())
+    def test_package_locks_reach_the_right_bootstrap_boundary(self):
+        # Core CI needs no generator or download: exercise this entire small domain.
+        fields = {
+            "Kind": ("py", "js", "both"),
+            "UV": ("na", "missing", "locked"),
+            "JS": ("na", "missing", "pnpm", "npm", "mixed", "shrink", "mixedshrink"),
+            "Owner": ("generic", "script"),
+            "Call": ("explicit", "implicit"),
+        }
+        universe = {row for row in product(*fields.values())
+                    if (row[0] in ("py", "both")) == (row[1] != "na")
+                    and (row[0] in ("js", "both")) == (row[2] != "na")}
+        cases = sorted(universe)
+        # Optional Microsoft PICT differential on the same consumer and oracle.
+        if pict := os.environ.get("ORDIVON_TEST_PICT"):
+            model = self.root / "locks.pict"
+            model.write_text("".join(k + ": " + ", ".join(v) + "\n" for k, v in fields.items()) +
+                'IF [Kind] = "py" THEN [UV] <> "na" AND [JS] = "na";\n'
+                'IF [Kind] = "js" THEN [UV] = "na" AND [JS] <> "na";\n'
+                'IF [Kind] = "both" THEN [UV] <> "na" AND [JS] <> "na";\n')
+            tsv = subprocess.check_output([pict, str(model), "/o:3", "/r:17"], text=True, timeout=10)
+            header, *rows = (line.split("\t") for line in tsv.splitlines())
+            self.assertEqual(header, list(fields))
+            cases = [tuple(row) for row in rows]
+            self.assertTrue(set(cases) <= universe)
+            for i, j, k in combinations(range(len(fields)), 3):
+                self.assertEqual({(r[i], r[j], r[k]) for r in cases},
+                                 {(r[i], r[j], r[k]) for r in universe})
+        self.env["MISE_PREFLIGHT_BROKEN"] = "true"  # stop at first read-only probe
+        for _, uv, js, owner, entry in cases:
+            delegated = owner == "script"
+            with self.subTest(uv=uv, js=js, owner=owner, entry=entry):
+                with tempfile.TemporaryDirectory(dir=self.root) as path:
+                    scope = Path(path)
+                    (scope / "mise.toml").touch()
+                    for name, present in (
+                        ("pyproject.toml", uv != "na"),
+                        ("uv.lock", uv == "locked"),
+                        ("package.json", js != "na"),
+                        ("pnpm-lock.yaml", js in ("pnpm", "mixed", "mixedshrink")),
+                        ("package-lock.json", js in ("npm", "mixed")),
+                        ("npm-shrinkwrap.json", js in ("shrink", "mixedshrink")),
+                    ):
+                        if present:
+                            (scope / name).touch()
+                    if delegated:
+                        (scope / "scripts").mkdir()
+                        (scope / "scripts/owner-environment").touch()
+                    self.log.unlink(missing_ok=True)
+                    args = [scope.name] if entry == "explicit" else []
+                    result = self.run_ready(*args, "--", "/usr/bin/true", cwd=scope)
+                    if js in ("mixed", "mixedshrink"):
+                        missing = "mixed npm and pnpm locks"
+                    elif js in ("npm", "shrink"):
+                        missing = "npm lock unsupported"
+                    elif not delegated and uv == "missing":
+                        missing = "uv.lock"
+                    elif not delegated and js == "missing":
+                        missing = "pnpm-lock.yaml"
+                    else:
+                        missing = None
+                    if missing:
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertIn(missing, result.stderr)
+                        self.assertFalse(self.log.exists())
+                    else:
+                        self.assertEqual(result.returncode, 69, result.stderr)
+                        self.assertEqual(self.events(), ["mise:install --dry-run-code --include-task-tools"])
 
     def test_invalid_cli_does_not_trigger_mise_preflight_or_installs(self):
         for args in (("--",), ("services/harness", "--"), ("services/harness", "wrong")):

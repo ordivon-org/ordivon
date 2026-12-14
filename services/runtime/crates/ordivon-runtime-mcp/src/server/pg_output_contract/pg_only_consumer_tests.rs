@@ -48,3 +48,47 @@
         );
         assert!(required.contains(&json!("scheduling")));
     }
+
+#[test]
+fn pg_exact_workspace_get_exposes_close_evidence_without_help_text() {
+    let tools = super::PgRuntimeServer::catalog();
+    let schemas = |tool: &str| {
+        let entry = tools.iter().find(|t| t.name.as_ref() == tool).unwrap();
+        serde_json::to_value(entry.output_schema.as_ref().unwrap()).unwrap()
+    };
+    let exact = schemas("workspace.get");
+    let page = schemas("workspace.list");
+    let definitions = exact["$defs"].as_object().unwrap();
+    let success = definitions
+        .values()
+        .find(|v| v["properties"]["closeObservation"].is_object())
+        .expect("typed close evidence on exact get");
+    for field in [
+        "sourceStateDigest",
+        "activeJobIds",
+        "closeBlockedPaths",
+        "closeObservation",
+        "deferredCloseChecks",
+    ] {
+        assert!(
+            success["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k == field),
+            "{field}"
+        );
+    }
+    assert_eq!(
+        success["if"]["properties"]["closeObservation"]["properties"]["kind"]["const"],
+        "recheck_at_close"
+    );
+    for field in ["activeJobIds", "closeBlockedPaths"] {
+        assert_eq!(success["then"]["properties"][field]["maxItems"], 0);
+    }
+    assert!(page["$defs"]
+        .as_object()
+        .unwrap()
+        .values()
+        .all(|v| v["properties"].get("closeObservation").is_none()));
+}

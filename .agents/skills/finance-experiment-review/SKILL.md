@@ -1,7 +1,7 @@
 ---
 name: finance-experiment-review
 description: Use when an Ordivon Agent freezes a point-in-time Finance hypothesis, evaluates prospective holdout readiness, or compares it with an existing investment candidate and passive benchmark. Reuse Capital's mature source owners rather than creating another Agent or investment engine.
-compatibility: Ordivon domains/capital; existing Runtime/Harness, pinned mise/uv Python toolchain.
+compatibility: Ordivon domains/finance; existing Runtime/Harness, pinned mise/uv Python toolchain.
 metadata:
   source-authority: Ordivon Finance Research and Portfolio native contracts
 ---
@@ -9,9 +9,9 @@ metadata:
 # Finance Experiment Review
 
 For Human first use and finance capability discovery, see the
-[Finance human guide](../../../domains/capital/docs/FINANCE_HUMAN_GUIDE_R1.md).
+[Finance human guide](../../../domains/finance/docs/FINANCE_HUMAN_GUIDE_R1.md).
 This Skill is the scoped Agent research procedure. The natural Owner
-source identity is documented in `domains/capital/docs/ARCHITECTURE.md`;
+source identity is documented in `domains/finance/docs/ARCHITECTURE.md`;
 other task Skills should only be loaded when needed.
 
 
@@ -22,7 +22,7 @@ Agent platform, brokerage adapter or source/package identity.
 
 - **Research** `research/experiment_protocol.py` freezes a prospective
   precommitment before any holdout is examined. CLI:
-  `domains/capital/scripts/run-finance-lego freeze-experiment < plan.json`.
+  `domains/finance/scripts/run-finance-lego freeze-experiment < plan.json`.
   It binds declared historical sources, availability at freeze, source
   snapshot/code/config/environment identities, disjoint train/validation/
   prospective holdout, and planned trial family. A returned digest is not an
@@ -57,14 +57,14 @@ Harness/Runtime/Skill surfaces. One Agent may perform several non-conflicting
 roles in separate tasks. Do not create a Finance Agent manager, Finance OAuth
 service, second experiment registry or Finance-wide role hierarchy.
 
-| Task role | Existing owner LEGO | Result | Independent boundary |
-| --- | --- | --- | --- |
-| Research Director | Harness task/Job and Research experiment protocol | research plan and bounded work | no self-issued identity/delegation grant |
-| Discovery / Data | Markets source admission, Research PIT | hypothesis and source-qualified history | cannot self-attest market publication |
-| Quant Researcher | run-finance-lego freeze-experiment, existing candidate/forecast, Portfolio passive benchmark | frozen plan, model and post-cost counterfactual | cannot rewrite frozen holdout |
-| Independent Reviewer | run-finance-lego assess-holdout / review-candidate, tests | REJECTED / UNKNOWN / REVIEW_REQUIRED with reasons | independent inputs and evaluation, not reviewer label |
-| Portfolio / Risk Challenger | existing counterfactual and Risk measurement | no-action or bounded candidate | evidence not a capital grant |
-| Execution / Accounting | existing Trading state machine and Accounting PG | provider-qualified effects and accounting facts only | research CLI cannot write to providers |
+Compose only the roles needed for the current task: Markets owns source
+admission and observed availability; Research owns frozen plan, candidate
+and prospective evaluation; Portfolio/Risk owns counterfactual economics and
+risk evidence; Trading/Accounting owns independently authorized effects
+and committed state. Independent review depends on independent inputs and
+evaluation, not a role label; no role may rewrite a frozen holdout, self-attest
+market publication or mint a grant. The existing role-composition tests below
+exercise these source and authorization boundaries.
 
 **Security is the authority owner, not this Skill.** The existing public
 Security contract, platform/security/contracts/agent-admission-v1/evaluate.py,
@@ -83,7 +83,7 @@ mismatched Agent ID, expired/depleted Grant, unrelated resource, or an R4
 action without effect-bound step-up must not be admitted. Finance JSON stdin
 is never a proof-of-identity gateway.
 
-**Executable consumer test from domains/capital:**
+**Executable consumer test from domains/finance:**
 
 - Native pure role/research CLI: uv run --locked --group test python -m pytest -q tests/test_finance_agent_role_composition.py -m "not provider_qualification"
 - With genuine native OPA installed, Security contract qualification: uv run --locked --group test python -m pytest -q tests/test_finance_agent_role_composition.py -m provider_qualification
@@ -108,18 +108,18 @@ structural break in 2024. Any asterisk value is non-published
 and must remain null with PUBLISHED_VALUE_WITHHELD status,
 not zero, extrapolated, or smoothed. The real source audit,
 five as-of replay examples, IDs and optional command arguments
-are documented in domains/capital/docs/FINANCE_LIQUIDITY_ASOF_R2.md.
+are documented in domains/finance/docs/FINANCE_LIQUIDITY_ASOF_R2.md.
 No trade/portfolio effect or independent first-vintage certification
 is implied by this data reception.
 
 ## Official monetary-liquidity as-of consumer (R2)
 
 Before using historical liquidity features, run
-domains/capital/scripts/research/finance_liquidity_asof.py against
+domains/finance/scripts/research/finance_liquidity_asof.py against
 privately captured official H.4.1 dated HTML, FiscalData DTS JSON
 and NY Fed SOFR CSV. Supply --h41 / --dts / --sofr and an explicit
 timezone-qualified --at as described in
-domains/capital/docs/FINANCE_LIQUIDITY_ASOF_R2.md.
+domains/finance/docs/FINANCE_LIQUIDITY_ASOF_R2.md.
 
 The H.4.1 Wednesday stocks are not weekly averages; after 2022,
 the DTS TGA Closing Balance amount is on the open_today_bal field. Treasury DTS
@@ -140,7 +140,7 @@ never creates capital or trading authority.
 
 When ALFRED is unavailable, the existing Finance multi-frequency as-of
 consumer can optionally accept the real Philadelphia Fed ROUTPUT workbook.
-See `domains/capital/docs/FINANCE_RTDSM_ROUTPUT_R1.md` for exact source,
+See `domains/finance/docs/FINANCE_RTDSM_ROUTPUT_R1.md` for exact source,
 digest, source-clock, reproduction and optional CLI flags. Use the native
 Calamine dependency in the research group. Do not use the current GDP
 series to fill an earlier missing vintage; do not compute a level ratio
@@ -210,7 +210,7 @@ holdout; do not include future `sourceSha256` or `holdoutSha256`.
 
 From the repo root, use the existing Capital runner:
 
-    domains/capital/scripts/run-finance-lego fingerprint-policy < policy.json
+    domains/finance/scripts/run-finance-lego fingerprint-policy < policy.json
 
 Copy the resulting `configDigest` into the research plan, then
 `freeze-experiment` and persist the receipt through the Runtime natural
@@ -221,9 +221,9 @@ manifest with the same precommitted policy and postfreeze source/holdout
 digests in **raw lowercase 64-hex**, as required by
 `investment_candidate.py`:
 
-    domains/capital/scripts/run-finance-lego review-candidate --manifest /path/to/candidate.json --source /path/to/source.json --holdout /path/to/holdout.json < review-request.json
+    domains/finance/scripts/run-finance-lego review-candidate --manifest /path/to/candidate.json --source /path/to/source.json --holdout /path/to/holdout.json < review-request.json
 
-CLI option paths are relative to `domains/capital` or absolute. Shell redirection
+CLI option paths are relative to `domains/finance` or absolute. Shell redirection
 remains relative to the invoking shell. The request is JSON with `frozen` (frozen receipt) and `evaluatedAt`
 (UTC-offset time). This thin adapter does not duplicate return arithmetic.
 It rejects retroactively changed weights, trials and false source-derived
@@ -268,7 +268,7 @@ stores a durable model, invokes a broker or requests financial permissions.
 ## Evidence and qualification
 
 Native owner verification:
-`mise run //domains/capital:verify`. Source responsibility CA10 is in
+`mise run //domains/finance:verify`. Source responsibility CA10 is in
 `planning/lego-plan-r1.json`; external owner and physical module inventory
 remain authoritative in `config/external_owner_census.json` and
 `config/capital_domain_taxonomy.json`. Formal model proof, external data
@@ -278,7 +278,7 @@ observed consumer supplies qualifying evidence.
 
 ## Monthly 1r historical-leverage Research: fee-aware rebalance contract
 
-Use `research/unit_r_dca.py` and `domains/capital/docs/UNIT_R_DCA_LONG_HISTORY_R1.md`,
+Use `research/unit_r_dca.py` and `domains/finance/docs/UNIT_R_DCA_LONG_HISTORY_R1.md`,
 not a new brokerage, pricing engine, or research scheduler. The pure
 `solve_turnover_adjusted_exposure` is the sole Research local rebalance
 solver and evaluates `gross=target*(equity-fee*abs(gross-prior_gross))`.
@@ -286,7 +286,7 @@ It rejects previous-position liquidation costs that would exhaust equity.
 The replay continues to own intraday margin checking, 1r monthly flow,
 strictly earlier data for risk signals, and descriptive XIRR/drawdown.
 
-Run existing owner verification: `mise run //domains/capital:verify`. Its
+Run existing owner verification: `mise run //domains/finance:verify`. Its
 formal prerequisites include `verify:formal:unit-r-margin` (two UNSAT, one
 SAT) and `verify:formal:unit-r-rebalance` (seven UNSAT, two SAT) using the
 repo's pinned Z3, no custom solver. These prove **exact-real static algebra**
@@ -325,5 +325,5 @@ Do not equate ex-date with payable date, unobserved events with zero, or
 a hypothetical candidate window with a selected model holding.
 Use the existing native Qlib economics consumer's `native_study_identity`
 to bind forecasts, label data, ETF sources and CLOSE/NEXT_OPEN horizon.
-See `domains/capital/docs/FINANCE_GOLDEN_ROAD_R1.md` and its R5 source
+See `domains/finance/docs/FINANCE_GOLDEN_ROAD_R1.md` and its R5 source
 observation; no historical PIT or financial authority is conferred.

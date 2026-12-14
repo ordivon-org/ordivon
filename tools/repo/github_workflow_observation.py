@@ -47,6 +47,7 @@ def summary(values: Iterable[float | None]) -> dict[str, float | int | None]:
 
 # Bounded native observation; this is not a claim of atomic provider snapshot.
 MAX_ATTEMPT_JOBS = 10_000
+GITHUB_REQUEST_TIMEOUT_SECONDS = 30
 
 
 def run_identity(run: dict[str, Any]) -> tuple[int, int]:
@@ -78,10 +79,16 @@ class GitHubWorkflowReader:
     def __init__(self, repo: str):
         self.repo = repo
 
-    def api(self, endpoint: str) -> Any:
-        cmd = ["gh", "api", "-H", "Accept: application/vnd.github+json", endpoint]
-        out = subprocess.run(cmd, check=True, text=True, capture_output=True).stdout
+    def _api_json(self, *args: str) -> Any:
+        cmd = ["gh", "api", "-H", "Accept: application/vnd.github+json", *args]
+        out = subprocess.run(
+            cmd, check=True, text=True, capture_output=True,
+            timeout=GITHUB_REQUEST_TIMEOUT_SECONDS,
+        ).stdout
         return json.loads(out)
+
+    def api(self, endpoint: str) -> Any:
+        return self._api_json(endpoint)
 
     def collect_attempt_jobs(self, run_id: int, attempt: int) -> list[dict[str, Any]]:
         """Consume the provider's exact-attempt endpoint and page geometry."""

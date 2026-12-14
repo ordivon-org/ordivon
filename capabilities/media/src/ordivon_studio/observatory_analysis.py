@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import statistics
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 
@@ -103,14 +104,13 @@ def cluster_observations(observations: list[dict[str, Any]], *, k: int = 8) -> d
         if not members:
             continue
         exemplars = sorted(members, key=lambda index: _distance(rows[index], centroid))[:5]
-        basis_counts: dict[str, int] = {}
-        provider_counts: dict[str, int] = {}
-        for index in members:
-            item = usable[index]
-            basis = str(item.get("selection", {}).get("basis") or "unknown")
-            provider = str(item.get("provider") or "unknown")
-            basis_counts[basis] = basis_counts.get(basis, 0) + 1
-            provider_counts[provider] = provider_counts.get(provider, 0) + 1
+        basis_counts = dict(Counter(
+            str(usable[index].get("selection", {}).get("basis") or "unknown")
+            for index in members
+        ))
+        provider_counts = dict(Counter(
+            str(usable[index].get("provider") or "unknown") for index in members
+        ))
         mean_features = {
             name: statistics.fmean(feature_maps[index][name] for index in members) for name in CLUSTER_FEATURES
         }
@@ -214,18 +214,34 @@ def paired_feature_contrasts(pairs: list[dict[str, Any]]) -> list[dict[str, Any]
                 equal += 1
         mean_difference = statistics.fmean(differences)
         stdev = statistics.pstdev(differences)
-        standardized = mean_difference / stdev if stdev else 0.0
+        if len(differences) < 2:
+            standardized = None
+            standing = "insufficient-pairs"
+        elif stdev == 0.0:
+            standardized = None
+            standing = "zero-variance"
+        else:
+            standardized = mean_difference / stdev
+            standing = "defined"
         contrasts.append(
             {
                 "feature": feature,
                 "pairCount": len(differences),
                 "meanCandidateMinusControl": mean_difference,
                 "pairedStandardizedDifference": standardized,
+                "standardizedDifferenceStanding": standing,
+                "differencePopulationStdDev": stdev,
                 "candidateGreaterRate": greater / len(differences),
                 "equalRate": equal / len(differences),
             }
         )
-    contrasts.sort(key=lambda item: abs(item["pairedStandardizedDifference"]), reverse=True)
+    # Undefined effects are not numeric zero and do not participate in
+    # the magnitude ranking. Preserve feature order among undefined rows.
+    def rank(item: dict[str, Any]) -> tuple[bool, float]:
+        value = item["pairedStandardizedDifference"]
+        return value is not None, abs(value) if value is not None else 0.0
+
+    contrasts.sort(key=rank, reverse=True)
     return contrasts
 
 
@@ -268,12 +284,8 @@ def analyze_snapshot(snapshot: dict[str, Any], *, clusters: int = 8) -> dict[str
     if not isinstance(observations, list):
         raise ValueError("snapshot observations must be an array")
     pairs = build_matched_pairs(observations)
-    pair_provider_counts: dict[str, int] = {}
-    costs: list[float] = []
-    for pair in pairs:
-        provider = pair["provider"]
-        pair_provider_counts[provider] = pair_provider_counts.get(provider, 0) + 1
-        costs.append(float(pair["matchCost"]))
+    pair_provider_counts = dict(Counter(pair["provider"] for pair in pairs))
+    costs = [float(pair["matchCost"]) for pair in pairs]
     report = {
         "schemaVersion": 1,
         "kind": REPORT_KIND,

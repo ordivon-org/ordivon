@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
-import tempfile
 import unittest
 
 from ordivon_harness.completion import structured_completion_contract_digest
@@ -10,7 +8,8 @@ from ordivon_harness.ordivon.loop import RunBudget, RunStopCode
 from ordivon_harness.ordivon.model import ScriptedTurnAdapter
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from ordivon_harness.ordivon.runtime_bridge import HarnessRuntimeBridge
-from ordivon_harness.sqlite_store import SQLiteHarnessStore
+from ordivon_harness.postgres_store import PostgresHarnessStore
+from tests.pg_test_support import isolated_harness_schema
 from ordivon_harness.standalone import (
     HarnessCognitionProfile,
     HarnessCognitionSeed,
@@ -46,8 +45,7 @@ COMPLETION = {
 
 class StructuredNoProgressCompletionTests(unittest.TestCase):
     def test_harness_no_progress_does_not_synthesize_agent_conclusion(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
+        with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
             runtime = FakeRuntime("structured-no-progress")
             base = private_contract("structured-no-progress", max_model_calls=3, max_tool_calls=3)
             contract_budget = dict(base.budget)
@@ -57,7 +55,6 @@ class StructuredNoProgressCompletionTests(unittest.TestCase):
                 completion_contract=COMPLETION,
                 budget=contract_budget,
             )
-            store = SQLiteHarnessStore.initialize(root)
             store.create_run(run_contract)
             clock = FixedClock()
             continuity = EventSourcedRunContinuity(store, run_contract, clock_ms=clock)
@@ -172,7 +169,6 @@ class StructuredNoProgressCompletionTests(unittest.TestCase):
                 str(stopped[0].payload.get("detail")),
             )
             self.assertTrue(runner.doctor()["healthy"])
-            store.close()
 
 
 if __name__ == "__main__":

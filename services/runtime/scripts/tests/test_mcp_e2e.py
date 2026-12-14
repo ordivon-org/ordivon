@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -18,6 +20,61 @@ assert SPEC is not None and SPEC.loader is not None
 MCP_E2E = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = MCP_E2E
 SPEC.loader.exec_module(MCP_E2E)
+
+
+class AcceptanceRunnerBuildTests(unittest.TestCase):
+    @unittest.skipUnless(
+        hasattr(os, "geteuid") and os.geteuid() == 0 and shutil.which("systemctl")
+        and shutil.which("systemd-run") and Path("/sys/fs/cgroup/cgroup.controllers").exists(),
+        "local-acceptance requires the root Linux systemd/cgroup substrate",
+    )
+    def test_test_profile_cannot_replace_the_selected_runner(self):
+        with tempfile.TemporaryDirectory() as work:
+            cargo = Path(work) / "cargo"
+            cargo.write_text("""#!/bin/sh
+set -eu
+case " $* " in *" --locked "*) ;; *) exit 64;; esac
+runner="$CARGO_TARGET_DIR/debug/ordivon-runtime-runner"
+case "$1" in
+  build) mkdir -p "$CARGO_TARGET_DIR/debug"; echo selected > "$runner"; chmod +x "$runner";;
+  metadata) printf '{"target_directory":"%s"}\\n' "$CARGO_TARGET_DIR";;
+  test) echo replaced > "$runner"; cat "$ORDIVON_RUNNER_PATH"; exit 75;;
+esac
+""")
+            cargo.chmod(0o755)
+            env = dict(os.environ, PATH=work + os.pathsep + os.environ["PATH"],
+                       TMPDIR=work, PYTHON_BIN=sys.executable)
+            result = subprocess.run(["scripts/local-acceptance", "run"], cwd=REPO,
+                                    env=env, text=True, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 75, result.stderr)
+            self.assertEqual(result.stdout.splitlines()[-1], "selected")
+
+    def test_legacy_journey_builds_the_registry_independent_payload_runner(self):
+        class BuildCaptured(Exception):
+            pass
+
+        commands = []
+
+        def capture(*args, **_kwargs):
+            commands.append(args)
+            if args[1] == "metadata":
+                raise BuildCaptured
+            return ""
+
+        with patch.object(MCP_E2E.os, "geteuid", return_value=0, create=True), \
+                patch.object(Path, "read_text", return_value="systemd"), \
+                patch.object(MCP_E2E, "command", side_effect=capture), \
+                self.assertRaises(BuildCaptured):
+            MCP_E2E.run_journey(REPO, False, None)
+        self.assertEqual([cmd[1] for cmd in commands], ["build", "build", "metadata"])
+        self.assertTrue(all("--locked" in cmd for cmd in commands), commands)
+        runner, runtime, _ = commands
+        self.assertEqual(runner[-2:], ("--bin", "ordivon-runtime-runner"))
+        self.assertIn("--no-default-features", runner)
+        self.assertEqual(runner[runner.index("--features") + 1], "universal-executor")
+        self.assertEqual(runtime[-2:], ("--bin", "ordivon-runtime"))
+        self.assertIn("--no-default-features", runtime)
+        self.assertEqual(runtime[runtime.index("--features") + 1], "legacy-runtime")
 
 
 class LiveDockerSocketTests(unittest.TestCase):

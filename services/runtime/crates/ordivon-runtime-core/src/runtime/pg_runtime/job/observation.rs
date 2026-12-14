@@ -6,6 +6,20 @@ impl PgRuntime {
         principal: &str,
         request: &JobObserveRequest,
     ) -> RuntimeResult<JobObservation> {
+        self.observe_at_schedule_cuts(
+            principal,
+            request,
+            #[cfg(test)]
+            |_| {},
+        )
+    }
+
+    pub(crate) fn observe_at_schedule_cuts(
+        &self,
+        principal: &str,
+        request: &JobObserveRequest,
+        #[cfg(test)] mut at_schedule_cut: impl FnMut(ScheduleCut),
+    ) -> RuntimeResult<JobObservation> {
         if request.schema_version != 1
             || request.wait_ms > MAX_TASK_WAIT_MS
             || request.stdout_tail_bytes > MAX_TASK_TAIL_BYTES
@@ -17,6 +31,14 @@ impl PgRuntime {
             ));
         }
         let deadline = Instant::now() + Duration::from_millis(request.wait_ms);
+        // LISTEN becomes effective at commit. The first projection after it
+        // closes the snapshot/registration gap without replaying reconciliation.
+        enum ScheduleSubscription {
+            Inactive,
+            Recheck,
+            Listening,
+        }
+        let mut subscription = ScheduleSubscription::Inactive;
         let mut initial_signature = None;
         let mut db = self.store()?;
         let mut verified_committed_job = false;
@@ -37,7 +59,17 @@ impl PgRuntime {
             // durable DISPATCH_ISSUED or an OS handoff. Direct job.observe
             // must never repeat that physical effect on SQLSTATE 40001:
             // recover by projecting the exact already-authorized Job only.
-            let reconciliation = self.reconcile(&mut db, &request.job_id);
+            let reconciliation = match subscription {
+                ScheduleSubscription::Recheck => {
+                    subscription = ScheduleSubscription::Listening;
+                    Ok(())
+                }
+                _ => {
+                    #[cfg(test)]
+                    at_schedule_cut(ScheduleCut::Reconcile);
+                    self.reconcile(&mut db, &request.job_id)
+                }
+            };
             let value =
                 project_committed_job_after_reconcile(&request.job_id, reconciliation, || {
                     self.project(&mut db, request)
@@ -55,6 +87,8 @@ impl PgRuntime {
                 value.stdout_available_bytes,
                 value.stderr_available_bytes,
                 value.artifacts.len(),
+                value.attempt_id.clone(),
+                value.progress_revision,
             );
             let changed = initial_signature
                 .as_ref()
@@ -71,20 +105,32 @@ impl PgRuntime {
             }
             if value.attempt_state == Some(AttemptState::Accepted) {
                 use postgres::fallible_iterator::FallibleIterator;
-                db.client
-                    .batch_execute("LISTEN ordivon_runtime_schedule")
-                    .map_err(pg_read_error)
-                    .map_err(|e| e.with_operation_id(&request.job_id))?;
+                if matches!(subscription, ScheduleSubscription::Inactive) {
+                    #[cfg(test)]
+                    at_schedule_cut(ScheduleCut::BeforeListen);
+                    db.client
+                        .batch_execute("LISTEN ordivon_runtime_schedule")
+                        .map_err(pg_read_error)
+                        .map_err(|e| e.with_operation_id(&request.job_id))?;
+                    #[cfg(test)]
+                    at_schedule_cut(ScheduleCut::Subscribed);
+                    subscription = ScheduleSubscription::Recheck;
+                    continue;
+                }
+                #[cfg(test)]
+                at_schedule_cut(ScheduleCut::BeforeWait);
                 let wait = deadline
                     .saturating_duration_since(Instant::now())
                     .min(Duration::from_secs(1));
-                let _ = db
+                let _notice = db
                     .client
                     .notifications()
                     .timeout_iter(wait)
                     .next()
                     .map_err(pg_read_error)
                     .map_err(|e| e.with_operation_id(&request.job_id))?;
+                #[cfg(test)]
+                at_schedule_cut(ScheduleCut::Woke(_notice.is_some()));
             } else if let Some(attempt_id) = value.attempt_id.as_deref() {
                 let bundle = self
                     .config

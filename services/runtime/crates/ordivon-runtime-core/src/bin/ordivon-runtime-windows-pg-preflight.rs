@@ -2,8 +2,52 @@
 //!
 //! This is a physical, fail-closed probe, NOT a replacement for the Windows
 //! Runtime. It deliberately has no SQL write or process dispatch capability.
-#[cfg(windows)]
+
+use ordivon_runtime_core::release_dispatch::windows_pair::Evidence;
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Read;
+    let mut args = std::env::args_os().skip(1);
+    match args.next().as_deref().and_then(|s| s.to_str()) {
+        Some(flag @ ("--inspect-pair-evidence" | "--pair-evidence-schema")) => {
+            if args.next().is_some() {
+                return Err("pair observation accepts exactly one flag".into());
+            }
+            if flag == "--pair-evidence-schema" {
+                println!(
+                    "{}",
+                    serde_json::to_string(&schemars::schema_for!(Evidence))?
+                );
+                return Ok(());
+            }
+            let mut bytes = Vec::new();
+            std::io::stdin()
+                .lock()
+                .take(65537)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > 65536 {
+                return Err("pair evidence exceeds 64 KiB".into());
+            }
+            let evidence: Evidence = serde_json::from_slice(&bytes)?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "kind":"ordivon.windows-pg-pair-observation",
+                    "schemaVersion":1,
+                    "obligation":evidence.inspect(),
+                    "canApply":false, "executionReady":false,
+                    "uniqueWriterQualified":false, "cutoverAccepted":false,
+                    "archiveAttestationVerified":false
+                })
+            );
+            Ok(())
+        }
+        _ => native(),
+    }
+}
+
+#[cfg(windows)]
+fn native() -> Result<(), Box<dyn std::error::Error>> {
     use ordivon_runtime_core::pg_admission::{PgAdmissionError, PgAdmissionStore};
     use serde_json::json;
     use sha2::Digest;
@@ -120,7 +164,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 #[cfg(not(windows))]
-fn main() {
+fn native() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("Windows PostgreSQL preflight is Windows-native only");
     std::process::exit(64);
 }

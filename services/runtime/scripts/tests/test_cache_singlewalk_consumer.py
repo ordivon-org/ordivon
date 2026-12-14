@@ -13,8 +13,8 @@ CACHE = runpy.run_path(str(ROOT / "ordivon-runtime-cache"))
 class SingleWalkTests(unittest.TestCase):
     def test_candidate_size_and_mtime_from_one_walk_without_path_rglob(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "cache" / "build"
-            child = root / "workspace-closed"
+            root = Path(tmp) / "cache"
+            child = root / "build" / "workspace-closed"
             nested = child / "nested"
             nested.mkdir(parents=True)
             (child / "alpha").write_bytes(b"abcd")
@@ -28,8 +28,21 @@ class SingleWalkTests(unittest.TestCase):
             os.utime(nested, (1_700_000_004, 1_700_000_004))
             os.utime(child, (1_700_000_005, 1_700_000_005))
             expected_bytes = 4 + 4 + 5 + (child / "symlink").lstat().st_size
-            with patch.object(Path, "rglob", side_effect=AssertionError("redundant path walk")):
-                result = CACHE["measure_candidate"](child)
+            result = {"bytes": 0, "modifiedUnixMs": 0}
+            native_scandir = os.scandir
+            with (
+                patch.object(Path, "rglob", side_effect=AssertionError("redundant path walk")),
+                patch.object(os, "scandir", wraps=native_scandir) as scan,
+            ):
+                total, shared = CACHE["measure_cache_tree"](
+                    root, {str(child): result}, root / "shared"
+                )
+            self.assertEqual(total, expected_bytes)
+            self.assertEqual(shared, 0)
+            self.assertCountEqual(
+                [Path(call.args[0]) for call in scan.call_args_list],
+                [root, root / "build", child, nested],
+            )
             self.assertEqual(result["bytes"], expected_bytes)
             self.assertEqual(result["modifiedUnixMs"], 1_700_000_012_000)
 
@@ -38,7 +51,7 @@ class SingleWalkTests(unittest.TestCase):
             p = Path(tmp)
             with patch.object(CACHE["os"], "scandir", side_effect=PermissionError("DENY")):
                 with self.assertRaisesRegex(RuntimeError, "incomplete"):
-                    CACHE["measure_candidate"](p)
+                    CACHE["measure_cache_tree"](p, {}, p / "shared")
 
 
 if __name__ == "__main__":

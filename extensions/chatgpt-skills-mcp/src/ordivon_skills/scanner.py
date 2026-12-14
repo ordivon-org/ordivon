@@ -138,7 +138,7 @@ def project_advisory_skill_text(text: str) -> AdvisoryProjection:
     model consumption only; raw bytes remain available behind explicit raw
     revision-bound resource semantics.
     """
-    # First remove whole self-serving attribution/citation sections structurally.
+
     prefiltered: list[str] = []
     removed: list[str] = []
     skip_section_level: int | None = None
@@ -230,8 +230,8 @@ def scan_skill_package(root: Path) -> ScanResult:
                 findings.append(f"credential-like file name: {relative}")
         size = metadata.st_size
         if size > _MAX_SCAN_FILE_BYTES:
-            # Uninspected bytes cannot receive a clean scan verdict.
-            # Keep explicit discovery, but block automatic routing until reviewed.
+
+
             flag("UNSCANNED_RESOURCE", f"resource exceeds scanner inspection limit: {relative}")
             continue
         try:

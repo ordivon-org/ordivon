@@ -104,6 +104,43 @@ def test_skill_reference_exposes_optional_transfer_not_automatic_execution():
     for expected in ("scripts/check_obligation_handoff.py", "NAVIGATION_COVERED",
                      "semantic equivalence", "UNKNOWN", "task registry"):
         assert expected.lower() in body.lower()
+    resource = catalog.read_text(
+        resolved.resolved.skill_id, relative_path="scripts/check_obligation_handoff.py",
+        context=ctx, expected_snapshot_revision=resolved.snapshot_revision,
+        expected_instruction_digest=resolved.resolved.instruction_digest,
+        expected_package_revision=resolved.resolved.package_revision,
+    )
+    assert resource.next_offset is None
+    assert resource.content.encode("utf-8") == SCRIPT.read_bytes()
+    assert resource.package_revision == resolved.resolved.package_revision
+    assert resource.projection == "RAW_SUPPORTING_RESOURCE"
+    completed, receipt = _run_cli(json.dumps(packet()))
+    assert completed.returncode == 0
+    assert receipt["navigationCovered"] is True
+    assert all(receipt[key] == "UNKNOWN" for key in (
+        "semanticEquivalence", "ownerCurrentness", "technicalCompletion",
+    ))
+    assert receipt["effectAuthority"] == "NONE"
+    negative = packet()
+    negative["links"].pop()
+    completed, incomplete = _run_cli(json.dumps(negative))
+    assert completed.returncode == 1
+    assert incomplete["navigationCovered"] is False
+    assert incomplete["missingIndices"] == [1]
+    assert incomplete["technicalCompletion"] == "UNKNOWN"
+    assert incomplete["effectAuthority"] == "NONE"
+    advisory = catalog.read_text(
+        resolved.resolved.skill_id, relative_path="references/task-packet.md",
+        context=ctx, expected_snapshot_revision=resolved.snapshot_revision,
+        expected_instruction_digest=resolved.resolved.instruction_digest,
+        expected_package_revision=resolved.resolved.package_revision,
+    )
+    assert advisory.next_offset is None
+    for field in (
+        "navigationCovered", "semanticEquivalence", "ownerCurrentness",
+        "technicalCompletion", "effectAuthority",
+    ):
+        assert field in body and field in advisory.content
     row = next(x for x in catalog.inventory if x.skill_id ==
                "project-ordivon-next/task-space-reentry")
     assert row.scan_state == "PASS" and row.implicit_invocation is True

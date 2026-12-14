@@ -1,8 +1,8 @@
 //! Original job execution proposal domain wire contract and behavior.
 use super::{
     default_task_tail_bytes, default_task_wait_ms, EnvironmentVariableNameSchema, ExecutionBudget,
-    ExecutionProfile, ExecutionStepProposal, ExecutionTarget, ForeignReference,
-    HostDependencyBinding, UniversalExecutionStep, WindowsAuthority,
+    ExecutionBudgetProposal, ExecutionProfile, ExecutionStepProposal, ExecutionTarget,
+    ForeignReference, HostDependencyBinding, UniversalExecutionStep, WindowsAuthority,
     WindowsExecutionContextRequest, CLIENT_REQUEST_ID_MAX_LENGTH, CLIENT_REQUEST_ID_MIN_LENGTH,
     CLIENT_REQUEST_ID_PATTERN, MAX_TASK_TAIL_BYTES, MAX_TASK_WAIT_MS, WORKSPACE_ID_MAX_LENGTH,
     WORKSPACE_ID_MIN_LENGTH, WORKSPACE_ID_PATTERN,
@@ -45,7 +45,7 @@ pub struct ExecutionProposal {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<ExecutionStepProposal>,
     #[serde(default, skip_serializing_if = "ExecutionBudget::is_empty")]
-    pub budget: ExecutionBudget,
+    pub budget: ExecutionBudgetProposal,
     #[serde(default)]
     pub execution_profile: ExecutionProfile,
     #[serde(default)]

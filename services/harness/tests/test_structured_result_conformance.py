@@ -1,27 +1,25 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
-import tempfile
 import unittest
 
 from anc_canonical import canonical_digest
 
 from ordivon_harness.completion import (
     decode_structured_completion_result,
-    encode_structured_completion_result,
     structured_completion_contract_digest,
 )
 from ordivon_harness.core_contracts import HarnessRunContract
 from ordivon_harness.ordivon.loop import RunBudget, RunStopCode
 from ordivon_harness.ordivon.model import (
     AgentRunConclusion,
+    AgentStructuredResult,
     AgentTurnResult,
     ScriptedTurnAdapter,
 )
 from ordivon_harness.ordivon.agent_bridge import HarnessAgentBridge
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
-from ordivon_harness.sqlite_store import SQLiteHarnessStore
+from ordivon_harness.postgres_store import PostgresHarnessStore
 from ordivon_harness.standalone import StandaloneHarnessRunner
 from ordivon_harness.structured_result_conformance import (
     JSON_SCHEMA_DRAFT_2020_12_URI,
@@ -29,7 +27,8 @@ from ordivon_harness.structured_result_conformance import (
     validate_structured_result_instance,
 )
 
-from tests.test_p0_sqlite_agent_loop import FixedClock, contract as base_contract
+from tests.pg_test_support import isolated_harness_schema
+from tests.run_fixtures import FixedClock, contract as base_contract
 from tests.test_p1_procedural_capital import PROCEDURE_RESULT_SCHEMA
 
 
@@ -82,7 +81,8 @@ def contract(suffix: str, completion_contract) -> HarnessRunContract:
     return replace(base, completion_contract=completion_contract, budget=budget)
 
 
-def turn(suffix: str, completion_contract, value) -> AgentTurnResult:
+def turn(suffix: str, value) -> AgentTurnResult:
+    carrier = AgentStructuredResult(value)
     return AgentTurnResult(
         model_call_id=f"model-call:structured-conformance-{suffix}",
         model_id=ScriptedTurnAdapter.model_id,
@@ -90,7 +90,8 @@ def turn(suffix: str, completion_contract, value) -> AgentTurnResult:
         tool_calls=(),
         conclusion=AgentRunConclusion(
             status="candidate_completed",
-            summary=encode_structured_completion_result(completion_contract, value),
+            summary=f"Structured result {carrier.digest}",
+            structured_result=carrier,
         ),
         usage={"inputTokens": 10, "outputTokens": 5, "totalTokens": 15},
         finish_reason="stop",
@@ -101,10 +102,11 @@ def turn(suffix: str, completion_contract, value) -> AgentTurnResult:
 class CountingDomainGateBridge(HarnessAgentBridge):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self.validated_summaries: list[str] = []
+        self.validated_results: list[object] = []
 
     def validate_conclusion(self, conclusion: AgentRunConclusion) -> None:
-        self.validated_summaries.append(conclusion.summary)
+        assert conclusion.structured_result is not None
+        self.validated_results.append(conclusion.structured_result.value)
 
 
 class StructuredResultConformanceTests(unittest.TestCase):
@@ -112,9 +114,16 @@ class StructuredResultConformanceTests(unittest.TestCase):
         legacy = completion(dialect=None)
         run_contract = contract("legacy", legacy)
         invalid = {"choice": "observe", "rationale": ""}
-        conclusion = turn("legacy", legacy, invalid).conclusion
+        conclusion = turn("legacy", invalid).conclusion
         assert conclusion is not None
         self.assertEqual(decode_structured_completion_result(run_contract, conclusion), invalid)
+
+        historical = AgentRunConclusion(
+            status="candidate_completed",
+            summary='{"choice":"observe","rationale":""}',
+        )
+        self.assertIsNone(historical.structured_result)
+        self.assertEqual(decode_structured_completion_result(run_contract, historical), invalid)
 
     def test_standard_dialect_and_legacy_profile_keep_distinct_semantics(self) -> None:
         with self.assertRaisesRegex(ValueError, "unsupported structured completion JSON Schema dialect"):
@@ -132,7 +141,7 @@ class StructuredResultConformanceTests(unittest.TestCase):
         }
         current = completion(reusable_schema)
         current_contract = contract("standard-ref", current)
-        current_conclusion = turn("standard-ref", current, {"choice": "observe"}).conclusion
+        current_conclusion = turn("standard-ref", {"choice": "observe"}).conclusion
         assert current_conclusion is not None
         self.assertEqual(
             decode_structured_completion_result(current_contract, current_conclusion),
@@ -166,7 +175,6 @@ class StructuredResultConformanceTests(unittest.TestCase):
         legacy_contract = contract("legacy-reader", legacy)
         invalid_legacy = turn(
             "legacy-reader",
-            legacy,
             {"choice": "observe", "rationale": ""},
         ).conclusion
         assert invalid_legacy is not None
@@ -225,7 +233,6 @@ class StructuredResultConformanceTests(unittest.TestCase):
         run_contract = contract("bound-absolute-local-resource", completion_contract)
         conclusion = turn(
             "bound-absolute-local-resource",
-            completion_contract,
             {"choice": "observe"},
         ).conclusion
         assert conclusion is not None
@@ -262,7 +269,7 @@ class StructuredResultConformanceTests(unittest.TestCase):
                 {"hypothesis": "embedded", "predictedObservation": "detail"}
             ],
         }
-        nested_conclusion = turn("f1-nested", structured, nested).conclusion
+        nested_conclusion = turn("f1-nested", nested).conclusion
         assert nested_conclusion is not None
         with self.assertRaisesRegex(ValueError, "not of type 'string'"):
             decode_structured_completion_result(run_contract, nested_conclusion)
@@ -271,7 +278,7 @@ class StructuredResultConformanceTests(unittest.TestCase):
             "problemReformulation": "123456789",
             "candidateMechanisms": ["mechanism"],
         }
-        long_conclusion = turn("f1-long", structured, too_long).conclusion
+        long_conclusion = turn("f1-long", too_long).conclusion
         assert long_conclusion is not None
         with self.assertRaisesRegex(ValueError, "too long"):
             decode_structured_completion_result(run_contract, long_conclusion)
@@ -330,17 +337,18 @@ class StructuredResultConformanceTests(unittest.TestCase):
         valid = {"choice": "observe", "rationale": "inspect first"}
         adapter = ScriptedTurnAdapter(
             (
-                turn("gate-invalid", completion_contract, invalid),
-                turn("gate-valid", completion_contract, valid),
+                turn("gate-invalid", invalid),
+                turn("gate-valid", valid),
             )
         )
         adapter.structured_completion_contract_digest = structured_completion_contract_digest(
             completion_contract
         )
         clock = FixedClock()
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
-            store = SQLiteHarnessStore.initialize(root)
+        with (
+            isolated_harness_schema() as (dsn, schema),
+            PostgresHarnessStore(dsn, schema=schema) as store,
+        ):
             store.create_run(run_contract)
             continuity = EventSourcedRunContinuity(store, run_contract, clock_ms=clock)
             bridge = CountingDomainGateBridge(run_contract, continuity)
@@ -357,12 +365,11 @@ class StructuredResultConformanceTests(unittest.TestCase):
                 ({"role": "user", "content": "return one valid structured result"},)
             )
             self.assertEqual(execution.loop_result.stop_code, RunStopCode.CANDIDATE_COMPLETED)
-            self.assertEqual(len(bridge.validated_summaries), 1)
+            self.assertEqual(len(bridge.validated_results), 1)
             self.assertEqual(
-                bridge.validated_summaries[0],
-                encode_structured_completion_result(completion_contract, valid),
+                bridge.validated_results[0],
+                valid,
             )
-            store.close()
 
     def test_runner_rejects_invalid_result_then_accepts_corrected_result(self) -> None:
         completion_contract = completion()
@@ -371,17 +378,18 @@ class StructuredResultConformanceTests(unittest.TestCase):
         valid = {"choice": "observe", "rationale": "inspect first"}
         adapter = ScriptedTurnAdapter(
             (
-                turn("invalid", completion_contract, invalid),
-                turn("corrected", completion_contract, valid),
+                turn("invalid", invalid),
+                turn("corrected", valid),
             )
         )
         adapter.structured_completion_contract_digest = structured_completion_contract_digest(
             completion_contract
         )
         clock = FixedClock()
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
-            store = SQLiteHarnessStore.initialize(root)
+        with (
+            isolated_harness_schema() as (dsn, schema),
+            PostgresHarnessStore(dsn, schema=schema) as store,
+        ):
             store.create_run(run_contract)
             continuity = EventSourcedRunContinuity(store, run_contract, clock_ms=clock)
             bridge = HarnessAgentBridge(run_contract, continuity)
@@ -407,7 +415,6 @@ class StructuredResultConformanceTests(unittest.TestCase):
             rejected = [event for event in result.trace.events if event.kind == "conclusion_rejected"]
             self.assertEqual(len(rejected), 1)
             self.assertEqual(rejected[0].payload["errorKind"], "model_correctable")
-            store.close()
 
 
 if __name__ == "__main__":

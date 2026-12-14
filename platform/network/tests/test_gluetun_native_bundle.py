@@ -56,10 +56,30 @@ def test_source_payload_is_installable_without_credentials_or_live_effect(publis
     assert (dest/"config/exit-allowlist.json").is_file()
 
 
-def test_runtime_observer_reuses_neighbor_provider_contract_in_source_and_install():
-    script=(DIR/"observe_active.py").read_text()
-    assert 'NATIVE_PROFILE = Path(__file__).resolve().with_name("native_profile.py")' in script
-    assert "parents[2]" not in script
+def test_runtime_observer_reuses_neighbor_provider_contract_in_source_and_install(tmp_path, published_bundle):
+    import subprocess
+
+    # Read the actual staged and published generation, not the retired
+    # flat copy helper. The fixture has no live service or provider effects.
+    bundle.verify(dest=published_bundle.root, verify_systemd=False)
+    dest = published_bundle.snapshot()
+    # Run module initialization in a fresh interpreter, from an unrelated
+    # working directory. No live observer, provider or systemd call is made.
+    code = """
+import importlib
+from pathlib import Path
+import sys
+root = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(root))
+observer = importlib.import_module("observe_active")
+expected = root / "native_profile.py"
+assert observer.NATIVE_PROFILE == expected
+assert Path(observer.native.__file__).resolve() == expected
+assert expected.is_file()
+"""
+    for root in (DIR, dest):
+        subprocess.run([sys.executable, "-I", "-B", "-c", code, str(root)],
+                       cwd=tmp_path, check=True, capture_output=True, timeout=10)
 
 
 def test_loaded_timer_source_keeps_single_native_unit_and_minute_cadence():

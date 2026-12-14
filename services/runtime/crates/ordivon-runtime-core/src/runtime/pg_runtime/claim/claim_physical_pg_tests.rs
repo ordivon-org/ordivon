@@ -27,6 +27,9 @@ impl Drop for DisposableSqlOwner {
 
 fn git(repo: &Path, args: &[&str]) -> String {
     let mut command = Command::new("/usr/bin/git");
+    // Keep maintenance synchronous: as private PID 1, libtest would inherit
+    // unreaped Git children whose /proc/<pid>/fd blocks a complete negative.
+    command.args(["-c", "maintenance.autoDetach=false"]);
     command.arg("-C").arg(repo).args(args);
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
@@ -114,6 +117,14 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
             thread::park();
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Ok(expected) = std::env::var("ORDIVON_TEST_PRIVATE_PID_UID") {
+        use std::os::unix::fs::MetadataExt;
+        let uid: u32 = expected.parse().unwrap();
+        assert_ne!(uid, 0);
+        assert_eq!(std::process::id(), 1, "missing private PID namespace");
+        assert_eq!(fs::metadata("/proc/self").unwrap().uid(), uid);
+    }
     let dsn = std::env::var("ORDIVON_PG_TEST_DSN")
         .expect("test-only PostgreSQL DSN is explicitly required");
     let id = Uuid::now_v7().simple().to_string();
@@ -188,7 +199,12 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q"]);
     fs::write(repo.join("README.md"), "workspace pin physical fixture\n").unwrap();
-    git(&repo, &["add", "README.md"]);
+    fs::write(
+        repo.join(".gitignore"),
+        ".pytest_cache/\nignored_results/\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "README.md", ".gitignore"]);
     git(&repo, &["commit", "-qm", "origin"]);
     let head = git(&repo, &["rev-parse", "HEAD"]);
     let config = UniversalExecutorConfig {
@@ -212,6 +228,163 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         workspace_headroom: vec![],
     })
     .expect("real qualified app role and Runtime PG epoch");
+    // New combined birth: the existing native OPENING intent is not an
+    // executable/closable Workspace. An ordinary open or changed claim key
+    // cannot publish a crash-interrupted Claim-bound opening.
+    let birth = GitWorkspaceCreateRequest {
+        schema_version: 1,
+        workspace_id: "ws-claim-atomic-birth".into(),
+        source_repo: repo.to_string_lossy().into_owned(),
+        source_revision: head.clone(),
+    };
+    let owner = "principal:atomic-birth";
+    let key = "request:atomic-birth";
+    let run = "run:atomic-birth";
+    let identity = super::admission::claim_birth_identity(owner, &birth, key, run);
+    let prepared = universal::prepare_git_workspace_record(&config, &birth, Some(&identity))
+        .expect("physical Git effect before PG Claim commit");
+    assert!(Path::new(&prepared.workspace_path).is_dir());
+    assert!(universal::load_workspace_record(&config, &birth.workspace_id).is_err());
+    assert!(rt.open_workspace(&birth).is_err());
+    assert!(rt
+        .open_workspace_with_claim(owner, &birth, "request:wrong-birth", run)
+        .is_err());
+    let opened = rt
+        .open_workspace_with_claim(owner, &birth, key, run)
+        .expect("recover original opening, commit Claim before publish");
+    assert_eq!(opened.workspace_id, birth.workspace_id);
+    let held = rt
+        .get_workspace_claim(
+            owner,
+            &WorkspaceClaimKeyRequest {
+                schema_version: 1,
+                client_request_id: key.into(),
+            },
+        )
+        .expect("independent PG Claim readback");
+    assert_eq!(held.state, "held");
+    let digest = universal::workspace_source_state_digest(&config, &birth.workspace_id).unwrap();
+    assert_eq!(held.source_state_digest_at_reserve, digest);
+    let close = WorkspaceCloseRequest {
+        schema_version: 1,
+        workspace_id: birth.workspace_id.clone(),
+        force: false,
+        consumer_released: true,
+        expected_source_state_digest: Some(digest),
+        age24_fence: None,
+    };
+    assert_eq!(
+        rt.close_workspace(&close).unwrap_err().code,
+        RuntimeErrorCode::ConcurrencyLimit
+    );
+    assert!(rt
+        .open_workspace_with_claim(owner, &birth, key, run)
+        .is_err());
+    assert_eq!(
+        rt.get_workspace_claim(
+            owner,
+            &WorkspaceClaimKeyRequest {
+                schema_version: 1,
+                client_request_id: key.into(),
+            }
+        )
+        .unwrap()
+        .claim_id,
+        held.claim_id
+    );
+    // Test-only isolated core release: this does NOT qualify the production
+    // MCP finalizer ingress or grant Domain/NoFutureSpawn authority.
+    rt.release_workspace_claim(
+        owner,
+        &WorkspaceClaimKeyRequest {
+            schema_version: 1,
+            client_request_id: key.into(),
+        },
+    )
+    .unwrap();
+    assert!(rt.close_workspace(&close).unwrap().removed);
+
+    // Second crash boundary: native Claim is committed, but the original
+    // OPENING identity has not yet been published. Reuse that exact row.
+    let pending = GitWorkspaceCreateRequest {
+        schema_version: 1,
+        workspace_id: "ws-claim-committed-before-open".into(),
+        source_repo: repo.to_string_lossy().into_owned(),
+        source_revision: head.clone(),
+    };
+    let pending_key = "request:committed-before-open";
+    let pending_identity =
+        super::admission::claim_birth_identity(owner, &pending, pending_key, run);
+    let prepared =
+        universal::prepare_git_workspace_record(&config, &pending, Some(&pending_identity))
+            .expect("native prepared but not published");
+    let physical_digest =
+        universal::workspace_source_state_digest_at(Path::new(&prepared.workspace_path)).unwrap();
+    let reserve = WorkspaceClaimReserveRequest {
+        schema_version: 1,
+        workspace_id: pending.workspace_id.clone(),
+        client_request_id: pending_key.into(),
+        run_ref: run.into(),
+        expected_source_state_digest: physical_digest.clone(),
+    };
+    let mut db = rt.store().unwrap();
+    let mut tx = rt.begin_workspace_effect_tx(&mut db).unwrap();
+    let store_root = config
+        .canonical_store_root()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let committed = super::admission::insert_held_claim(
+        &mut tx,
+        owner,
+        &reserve,
+        &store_root,
+        &prepared,
+        &physical_digest,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert!(universal::load_workspace_record(&config, &pending.workspace_id).is_err());
+    assert!(rt.open_workspace(&pending).is_err());
+    assert!(rt
+        .open_workspace_with_claim(owner, &pending, pending_key, "run:wrong")
+        .is_err());
+    rt.open_workspace_with_claim(owner, &pending, pending_key, run)
+        .unwrap();
+    let observed = rt
+        .get_workspace_claim(
+            owner,
+            &WorkspaceClaimKeyRequest {
+                schema_version: 1,
+                client_request_id: pending_key.into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(observed.claim_id, committed.claim_id);
+    assert_eq!(observed.state, "held");
+    let pending_close = WorkspaceCloseRequest {
+        schema_version: 1,
+        workspace_id: pending.workspace_id.clone(),
+        force: false,
+        consumer_released: true,
+        expected_source_state_digest: Some(physical_digest),
+        age24_fence: None,
+    };
+    assert_eq!(
+        rt.close_workspace(&pending_close).unwrap_err().code,
+        RuntimeErrorCode::ConcurrencyLimit
+    );
+    // Isolated PG fixture only; production release remains disabled.
+    rt.release_workspace_claim(
+        owner,
+        &WorkspaceClaimKeyRequest {
+            schema_version: 1,
+            client_request_id: pending_key.into(),
+        },
+    )
+    .unwrap();
+    assert!(rt.close_workspace(&pending_close).unwrap().removed);
+
     let workspace_id = "ws-claim-real-git";
     rt.open_workspace(&GitWorkspaceCreateRequest {
         schema_version: 1,
@@ -221,6 +394,103 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     })
     .expect("native OPEN record with actual Git worktree");
     let exact = universal::workspace_source_state_digest(&config, workspace_id).unwrap();
+    // A source-clean worktree may still have files that non-force close protects.
+    let state_request = crate::runtime::RuntimeWorkspaceGetRequest {
+        schema_version: 1,
+        workspace_id: workspace_id.into(),
+    };
+    let clean = rt.get_workspace(&state_request).unwrap();
+    assert_eq!(clean["dirty"], false);
+    assert_eq!(
+        clean["closeObservation"],
+        serde_json::json!({"kind":"recheck_at_close"})
+    );
+    let checkout = config.workspace_path(workspace_id);
+    for name in [".pytest_cache", "ignored_results"] {
+        fs::create_dir(checkout.join(name)).unwrap();
+        fs::write(checkout.join(name).join("result"), "fixture data").unwrap();
+    }
+    let blocked = rt.get_workspace(&state_request).unwrap();
+    assert_eq!(blocked["dirty"], false);
+    assert_eq!(
+        blocked["closeObservation"],
+        serde_json::json!({
+            "kind":"blocked", "blockers":["ignored_paths"], "pathsTruncated":false
+        })
+    );
+    assert_eq!(blocked["sourceStateDigest"], clean["sourceStateDigest"]);
+    let paths = blocked["closeBlockedPaths"]
+        .as_array()
+        .expect("exact close file blockers");
+    assert!(paths.iter().any(|v| v.as_str() == Some(".pytest_cache/")));
+    assert!(paths.iter().any(|v| v.as_str() == Some("ignored_results/")));
+    let close_probe = WorkspaceCloseRequest {
+        age24_fence: None,
+        schema_version: 1,
+        workspace_id: workspace_id.into(),
+        force: false,
+        consumer_released: true,
+        expected_source_state_digest: Some(exact.clone()),
+    };
+    let rejected = rt.close_workspace(&close_probe).unwrap_err();
+    assert!(rejected.message.contains(".pytest_cache/"));
+    assert!(rejected.message.contains("ignored_results/"));
+    assert!(checkout.join("ignored_results/result").is_file());
+    // Exactly twenty is a full sample. An ellipsis is also a legal filename.
+    for i in 0..17 {
+        fs::write(checkout.join(format!("sample-{i}")), "").unwrap();
+    }
+    fs::write(checkout.join("…"), "").unwrap();
+    let full = rt.get_workspace(&state_request).unwrap();
+    assert_eq!(full["closeBlockedPaths"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        full["closeObservation"],
+        serde_json::json!({
+            "kind":"blocked", "blockers":["untracked_paths","ignored_paths"], "pathsTruncated":false
+        })
+    );
+    fs::write(checkout.join("sample-17"), "").unwrap();
+    let more = rt.get_workspace(&state_request).unwrap();
+    assert_eq!(more["closeBlockedPaths"].as_array().unwrap().len(), 20);
+    assert_eq!(more["closeObservation"]["pathsTruncated"], true);
+    for i in 0..18 {
+        fs::remove_file(checkout.join(format!("sample-{i}"))).unwrap();
+    }
+    fs::remove_file(checkout.join("…")).unwrap();
+    fs::remove_dir_all(checkout.join(".pytest_cache")).unwrap();
+    fs::remove_dir_all(checkout.join("ignored_results")).unwrap();
+    assert_eq!(
+        rt.get_workspace(&state_request).unwrap()["closeBlockedPaths"],
+        serde_json::json!([])
+    );
+
+    // Staged data can differ even when the working copy equals HEAD.
+    let path = checkout.join("README.md");
+    let original = fs::read(&path).unwrap();
+    fs::write(&path, "index-only edit").unwrap();
+    git(&checkout, &["add", "README.md"]);
+    fs::write(&path, original).unwrap();
+    let staged = rt.get_workspace(&state_request).unwrap();
+    assert_eq!(staged["dirty"], true);
+    assert_eq!(
+        staged["closeObservation"]["blockers"],
+        serde_json::json!(["tracked_paths"])
+    );
+    assert_eq!(
+        staged["closeBlockedPaths"],
+        serde_json::json!(["README.md"])
+    );
+    let staged_close = WorkspaceCloseRequest {
+        expected_source_state_digest: Some(staged["sourceStateDigest"].as_str().unwrap().into()),
+        ..close_probe.clone()
+    };
+    assert_eq!(
+        rt.close_workspace(&staged_close).unwrap_err().code,
+        RuntimeErrorCode::WorkspaceDirty
+    );
+    assert_eq!(git(&checkout, &["show", ":README.md"]), "index-only edit");
+    git(&checkout, &["restore", "--staged", "--", "README.md"]);
+
     let req = WorkspaceClaimReserveRequest {
         schema_version: 1,
         workspace_id: workspace_id.into(),
@@ -232,6 +502,28 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         .reserve_workspace_claim("disposable-principal", &req)
         .unwrap();
     assert_eq!(claim.state, "held");
+    let pinned = rt.get_workspace(&state_request).unwrap();
+    for field in [
+        "dirty",
+        "sourceStateDigest",
+        "activeJobIds",
+        "closeBlockedPaths",
+    ] {
+        assert_eq!(pinned[field], clean[field]);
+    }
+    assert_eq!(
+        pinned["closeObservation"],
+        serde_json::json!({
+            "kind":"blocked", "blockers":["held_claim"], "pathsTruncated":false
+        })
+    );
+    assert!(matches!(
+        rt.close_workspace(&close_probe),
+        Err(RuntimeError {
+            code: RuntimeErrorCode::ConcurrencyLimit,
+            ..
+        })
+    ));
     let replay = rt
         .reserve_workspace_claim("disposable-principal", &req)
         .unwrap();
@@ -372,6 +664,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         client_request_id: other_request.client_request_id.clone(),
     };
     let close = WorkspaceCloseRequest {
+        age24_fence: None,
         schema_version: 1,
         workspace_id: workspace_id.into(),
         force: false,
@@ -551,7 +844,22 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         drop(fd);
         let effect = rt
             .retire_incremental_cache(workspace_id, &edited_head, &edited_digest, next_operation)
-            .unwrap();
+            .unwrap_or_else(|error| {
+                let class = match error.message.as_str() {
+                    "CACHE_OS_OBSERVATION_PERMISSION_DENIED" => {
+                        "CACHE_OS_OBSERVATION_PERMISSION_DENIED"
+                    }
+                    "CACHE_OS_OBSERVATION_IO" => "CACHE_OS_OBSERVATION_IO",
+                    _ => match error.code.as_str() {
+                        "REGISTRY_UNAVAILABLE" => "REGISTRY_UNAVAILABLE",
+                        "REGISTRY_BUSY" => "REGISTRY_BUSY",
+                        "WORKSPACE_BUSY" => "WORKSPACE_BUSY",
+                        "IO_ERROR" => "IO_ERROR",
+                        _ => "OTHER",
+                    },
+                };
+                panic!("PG_CACHE_RETIRE_AFTER_DROP_FAILURE: {class}");
+            });
         assert_eq!(effect["effect"], "evicted");
         assert!(!live.exists());
         assert_eq!(fs::read(&binary).unwrap(), b"keep adjacent binary");
@@ -710,6 +1018,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     let close_race = thread::spawn(move || {
         b2.wait();
         rt2.close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: race_id.into(),
             force: false,
@@ -732,6 +1041,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         )
         .unwrap();
         rt.close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: race_id.into(),
             force: false,
@@ -811,6 +1121,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         "same principal/request may not be replayed against a new store"
     );
     rt.close_workspace(&WorkspaceCloseRequest {
+        age24_fence: None,
         schema_version: 1,
         workspace_id: shared_id.into(),
         force: false,
@@ -821,6 +1132,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     assert!(
         matches!(
             second.close_workspace(&WorkspaceCloseRequest {
+                age24_fence: None,
                 schema_version: 1,
                 workspace_id: shared_id.into(),
                 force: false,
@@ -839,6 +1151,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         .unwrap();
     second
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: shared_id.into(),
             force: false,

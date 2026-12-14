@@ -596,21 +596,29 @@ class FormalTraceContractTests(unittest.TestCase):
                 "executable": str(binary),
             }
             observed = []
+            trace, _ = manifests()
+            proof = trace["provingTests"][0]
+            name = "runtime::tests::" + proof["symbol"]
 
             def fake_run(cmd, **_kwargs):
                 observed.append(tuple(str(x) for x in cmd))
                 if cmd[0] == "cargo" and "--no-run" in cmd:
                     output = json.dumps(artifact) + "\n"
+                elif "--list" in cmd:
+                    output = ("opt_in: test\n1 test, 0 benchmarks" if "--ignored" in cmd else
+                              f"{name}: test\nopt_in: test\n2 tests, 0 benchmarks")
+                elif "--exact" in cmd:
+                    output = f"test {name} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s"
                 elif cmd[:3] == ["git", "rev-parse", "HEAD"]:
                     output = "a" * 40 + "\n"
                 else:
                     output = ""
                 return subprocess.CompletedProcess(cmd, 0, stdout=output, stderr="")
 
-            empty = {
+            selected = {
                 "contractSeams": [],
                 "supportingContracts": [],
-                "provingTests": [],
+                "provingTests": [proof],
                 "conditionalAcceptanceTests": [],
             }
             original_root = self.module.ROOT
@@ -630,7 +638,7 @@ class FormalTraceContractTests(unittest.TestCase):
                     patch.dict(os.environ, {"CARGO_TARGET_DIR": str(runtime / "target")}),
                 ):
                     with self.assertRaisesRegex(ValueError, "HEAD changed"):
-                        self.module.qualify_native_witnesses(empty)
+                        self.module.qualify_native_witnesses(selected)
                 assert any(command[0] == "cargo" and "--no-run" in command for command in observed)
                 assert any(command[0] == str(binary) for command in observed)
             finally:
@@ -644,18 +652,17 @@ class FormalTraceContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not uniquely registered"):
             self.module._native_witness_name(witness, {"unrelated::tests::" + witness["symbol"]})
 
-    def test_native_witness_anti_vacuity_requires_one_executed_pass(self):
-        def summary(passed: int, ignored: int, filtered: int) -> str:
-            return (
-                f"test result: ok. {passed} passed; 0 failed; {ignored} ignored; "
-                f"0 measured; {filtered} filtered out; finished in 0.00s"
-            )
-
-        self.module._require_exact_native_pass(summary(1, 0, 415))
-        for bad in (summary(0, 0, 416), summary(0, 1, 415), summary(2, 0, 414), "test result: FAILED"):
-            with self.subTest(bad=bad):
-                with self.assertRaises(ValueError):
-                    self.module._require_exact_native_pass(bad)
+    def test_same_total_cannot_substitute_another_registered_native_case(self):
+        summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s"
+        good = "test a::witness ... ok\n" + summary
+        expected = frozenset({"a::witness"})
+        self.assertEqual(self.module.exact_test_count(good, expected), 1)
+        for invalid in (
+            good.replace("a::", "b::"), summary, good + "\ntest b::witness ... ok",
+            good + "\n" + summary, good.replace("1 passed", "0 passed"), good.replace("0 ignored", "1 ignored"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.module.exact_test_count(invalid, expected)
 
     def test_native_method_contract_manifest_drift_is_rejected(self):
         trace, invariants = manifests()
@@ -820,6 +827,14 @@ class FormalTraceContractTests(unittest.TestCase):
             sql.parent.mkdir(parents=True)
             rust.write_text("fn original() {}\n", encoding="utf-8")
             sql.write_text("CREATE TABLE original(id INTEGER);\n", encoding="utf-8")
+            units = root / "packaging/systemd"
+            units.mkdir(parents=True)
+            names = (
+                "ordivon-runtime-pg-release-dispatch.timer",
+                "ordivon-runtime-pg-release-dispatch.service",
+            )
+            for name in (*names, "unrelated.service"):
+                (units / name).write_text("[Unit]\nDescription=Fixture\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(base), "init", "-q"], check=True)
             subprocess.run(["git", "-C", str(base), "add", "."], check=True)
             subprocess.run(
@@ -862,6 +877,34 @@ class FormalTraceContractTests(unittest.TestCase):
                 self.assertTrue(any(path.endswith(".sql") for path in receipt["sourcePaths"]))
                 self.assertFalse(receipt["proofReuseAdmissible"])
                 unextended = depfile.read_text(encoding="utf-8")
+                # The actual Rust include_bytes paths resolve outside crates/,
+                # but remain exactly bound to the two packaged dispatcher units.
+                def unit_inputs(unit_names):
+                    paths = [*native_inputs, *(
+                        "crates/ordivon-runtime-core/src/runtime/../../../../packaging/systemd/" + name
+                        for name in unit_names
+                    )]
+                    joined_paths = " ".join(paths)
+                    return (
+                        f"{depfile}: {joined_paths}\n\n{bin_path}: {joined_paths}\n\n"
+                        + "\n".join(f"{path}:" for path in paths) + "\n"
+                    )
+                depfile.write_text(unit_inputs(names), encoding="utf-8")
+                packaged = self.module._native_libtest_depfile_receipt(bin_path, sha)
+                self.assertEqual(len(packaged["sourcePaths"]), 4)
+                self.assertNotEqual(packaged["sourceGitBlobsDigest"], receipt["sourceGitBlobsDigest"])
+                self.assertTrue(all("services/runtime/packaging/systemd/" + name in packaged["sourcePaths"] for name in names))
+                unit = units / names[0]
+                original_unit = unit.read_bytes()
+                unit.write_bytes(b"drifted")
+                with self.assertRaisesRegex(ValueError, "physical/Git blob mismatch"):
+                    self.module._native_libtest_depfile_receipt(bin_path, sha)
+                unit.write_bytes(original_unit)
+                depfile.write_text(unit_inputs(("unrelated.service",)), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "outside Runtime source"):
+                    self.module._native_libtest_depfile_receipt(bin_path, sha)
+                depfile.write_text(unextended, encoding="utf-8")
+
                 env_row = "# env-dep:CARGO_MANIFEST_DIR=" + str(root / "crates/ordivon-runtime-core") + "\n"
                 depfile.write_text(unextended + env_row, encoding="utf-8")
                 with_env = self.module._native_libtest_depfile_receipt(bin_path, sha)

@@ -15,6 +15,7 @@ from ..contracts import (
     ReadinessInquiry,
     ReadinessProbeReceipt,
     ReadinessVerification,
+    status_arguments,
 )
 
 _STATUS_PROBE_BY_CATEGORY = {
@@ -23,8 +24,6 @@ _STATUS_PROBE_BY_CATEGORY = {
     "artifact": "runtime.describe",
     "continuity": "host.status",
 }
-_RUNTIME_STATUS_REQUEST = {"schemaVersion": 1}
-_HOST_STATUS_REQUEST = {"detail": "summary"}
 
 
 def status_probe_owners(category: str, owner_id: str) -> tuple[str, ...]:
@@ -61,6 +60,9 @@ def _probe_result(inquiry: ReadinessInquiry, category: str, owner_id: str) -> st
     config = _latest_fact(inquiry, owner_id, "gateway.owner_endpoint_qualified")
     if config is None or config.state != "supported":
         return "skipped_unconfigured"
+    payload = _latest_fact(inquiry, owner_id, "owner.status_payload_canonicalizable")
+    if payload is not None and payload.state == "invalid":
+        return "invalid_result"
     predicate = (
         "host.status_envelope_valid" if category == "continuity" else "owner.status_observed"
     )
@@ -120,11 +122,7 @@ def compare_readiness_observations(
             ReadinessProbeReceipt(
                 owner_id=current_owner,
                 action=action or "unknown",
-                request=(
-                    dict(_HOST_STATUS_REQUEST)
-                    if action == "host.status"
-                    else dict(_RUNTIME_STATUS_REQUEST)
-                ),
+                request=status_arguments(action),
                 outcome=outcome,  # type: ignore[arg-type]
                 execution_state=(
                     "not_executed" if outcome == "skipped_unconfigured" else "attempted_read_only"

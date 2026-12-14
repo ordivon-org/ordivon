@@ -37,6 +37,8 @@ def locate_original_harness_issuer_source(repo: Path) -> str:
         if not candidate.is_file() or candidate.is_symlink():
             continue
         source = candidate.read_text(encoding="utf-8")
+        if ORIGINAL_HARNESS_PG_ISSUER_TEST not in source:
+            continue
         found = list(pattern.finditer(source))
         for match in found:
             # Tests here run by the original libtest Cargo owner. The test

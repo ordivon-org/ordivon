@@ -305,19 +305,14 @@ def validate_public_contracts() -> list[str]:
     if canonical_guides.count("scripts/check_wheel.py") < 3:
         errors.append("canonical setup omits isolated wheel verification")
 
-    # Owner-local CI YAML was never registered by Monorepo GitHub Actions.
-    # The live root CI consumes the native queue task; the standalone release
-    # source is still an intentional, separate extracted-repository contract.
     import tomllib
 
     native = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))["tasks"]
-    release = (ROOT / ".github/workflows/release-acceptance.yml").read_text(encoding="utf-8")
     if (ROOT / ".github/workflows/ci.yml").exists():
         errors.append("retired, undiscovered owner CI workflow reappeared")
     for label, source in (
         ("native queue", native["queue"]["run"]),
         ("native verify", native["verify"]["run"]),
-        ("release acceptance", release),
     ):
         if "scripts/check_wheel.py" not in source:
             errors.append(f"{label} does not verify the built wheel")
@@ -329,15 +324,6 @@ def validate_public_contracts() -> list[str]:
             errors.append(f"{label} must audit the locked hashed runtime closure")
         if "uv run --locked ruff check src tests scripts" not in source:
             errors.append(f"{label} must use the locked Ruff owner")
-
-    if 'tags:\n      - "v*"' not in release:
-        errors.append("release acceptance is not triggered by version tags")
-    if "actions/upload-artifact@" not in release:
-        errors.append("release acceptance does not retain the verified wheel")
-    if "fetch-depth: 0" not in release:
-        errors.append(
-            "release acceptance does not materialize full Git history for source-currentness checks"
-        )
 
     pull_request = (ROOT / ".github/pull_request_template.md").read_text(encoding="utf-8")
     for heading in ("## Boundary", "## Evidence", "## Compatibility", "## Security and data"):

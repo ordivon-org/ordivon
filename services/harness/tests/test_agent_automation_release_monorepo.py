@@ -26,8 +26,13 @@ def init(repo: Path) -> None:
     git(repo, "config", "user.name", "x")
 
 
-def test_default_release_source_is_current_modular_monorepo() -> None:
-    assert release.SOURCE_REPO == Path("/root/projects/ordivon")
+def test_release_cli_requires_explicit_source() -> None:
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/agent_automation_release.py"), "--plan"],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 2
+    assert "--repo" in result.stderr
     assert release.SOURCE_SUBTREE == Path("services/harness")
 
 
@@ -176,28 +181,37 @@ def test_modern_conversation_modules_are_carried_by_immutable_release() -> None:
     assert required <= set(release.RELEASE_PATHS)
 
 
-def test_user_browser_release_contains_internal_gateway_client_closure():
-    import agent_automation_release as release
-    required = {
-        'src/anc_canonical',
-        'src/ordivon_harness/__init__.py',
-        'src/ordivon_harness/version.py',
-        'src/ordivon_harness/ordivon/__init__.py',
-        'src/ordivon_harness/ordivon/tool_errors.py',
-        'src/ordivon_harness/mcp_http_client.py',
-        'src/ordivon_harness/gateway_execution_port.py',
-        'src/ordivon_harness/user_browser_gateway.py',
-        'scripts/windows_user_browser_materialization_target.py',
-        'scripts/windows_user_browser_chatgpt.ps1',
-    }
-    assert required <= set(release.RELEASE_PATHS)
-    assert {'mcp', 'httpx'} <= set(release.WORKER_RUNTIME_PACKAGES)
+def test_user_browser_release_contains_internal_gateway_client_closure(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    init(repo)
+    for relative in release.RELEASE_PATHS:
+        target = repo / release.SOURCE_SUBTREE / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        (ROOT / relative).copy(target)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "worker release")
+    commit = release.exact_commit(repo, "HEAD")
+    root = Path(release.materialize(repo, commit, tmp_path / "releases")["path"])
+
+    # Exclude the checkout and editable installs so only the archive can supply the client.
+    subprocess.run(
+        [
+            sys.executable, "-I", "-S", "-B", "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "import ordivon_harness.gateway_execution_port, ordivon_harness.user_browser_gateway",
+            str(root / "src"),
+        ],
+        check=True,
+    )
+    for suffix in ("materialization_target.py", "chatgpt.ps1"):
+        assert (root / "scripts" / f"windows_user_browser_{suffix}").is_file()
+    assert {"mcp", "httpx2", "psycopg"} <= release.expected_runtime_versions().keys()
 
 
 def test_temporal_worker_dependency_contract_includes_official_mcp_client():
     root = Path(__file__).resolve().parents[1]
     deps = release.expected_runtime_versions(root / 'config' / 'agent-automation-temporal-requirements.txt')
-    assert {'mcp', 'httpx'} <= deps.keys()
+    assert {'mcp', 'httpx2', 'psycopg'} <= deps.keys()
     unit = (root / 'systemd' / 'ordivon-agent-temporal-worker.service').read_text()
     assert 'PYTHONPATH=/opt/ordivon/agent-automation/current/src' in unit
     assert 'ReadWritePaths=/mnt/c/ProgramData/Ordivon/chat-ingress' in unit

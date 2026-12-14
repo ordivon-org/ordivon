@@ -1,0 +1,11 @@
+[Unit]
+Description=Schedule Ordivon Binance instrument catalog refresh
+
+[Timer]
+OnBootSec=15s
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

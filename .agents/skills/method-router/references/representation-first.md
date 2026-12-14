@@ -22,21 +22,20 @@ Do not create a routing task for a simple known operation. If one method suffice
 | Constraint-first | Compatibility conditions scattered across imperative branches | compositional-contracts; owner native schema/solver; CUE only if justified | Explicit assumption/guarantee mismatch rejected |
 | Graph-first | Unknown consumers, hidden dependencies, risky retirement | design-structure-matrix; owner-native Git/import/trace facts; Datalog only at sufficient scale | Root reachability with dynamic/unknown edges kept visible |
 | State-machine-first | Lifecycle, cancellation, retry or concurrent ordering is ambiguous | Existing owner state model and `services/runtime/formal` when relevant; TLA+ for state-space questions | Forbidden transition counterexample; safety and conditional liveness checked separately |
-| Algebra-first | Each LEGO variant needs a handwritten generator | Native generics/constructors/combinators; compositional-contracts for composition laws | Property tests: identity, associativity, closure only where mathematically valid |
+| Algebra-first | Each type or interface variant needs a handwritten generator | Native generics/constructors/combinators; compositional-contracts for composition laws | Property tests: identity, associativity, closure only where mathematically valid |
 | Equivalence-first | Multiple implementations offer apparently same behavior | compositional-contracts and consumer-level differential/property tests | Contextual substitutability includes effects, assumptions, version, authority |
 | Declarative-first | Depends on implicit installation/order/env/PATH | Owner-native lockfile, environment declaration and reproducible task | Same declared input/environment yields equivalent result; environmental unknowns listed |
-| Abstraction-first | LEGO compositions explode or an abstract property has infeasible traces | existing Owner model checker; Counterexample-Guided Abstraction Refinement (CEGAR) if justified | Concretize counterexample: real violation repairs Owner, spurious trace refines the model, UNKNOWN stays unproved |
+| Abstraction-first | Module compositions explode or an abstract property has infeasible traces | existing Owner model checker; Counterexample-Guided Abstraction Refinement (CEGAR) if justified | Concretize counterexample: real violation repairs Owner, spurious trace refines the model, UNKNOWN stays unproved |
 | Causal-first | Repeated fixes target correlations rather than root cause | causal-intervention; independent telemetry and controlled A/B or fault injection | A contrasting intervention separates competing failure hypotheses |
 | Compression-first | Notes/models replicate stale global advice ignoring context | Existing `catalogs/knowledge` lessons with source, context, consumer and applicability window | Retrieved claim is reproducible and invalid outside declared context |
 
-These lenses are neither a priority score nor mandatory data fields for every LEGO. Pick a native tool/Skill because its **problem semantics** match, not because it has the same keyword.
+These lenses are neither a priority score nor mandatory engineering data fields. Pick a native tool/Skill because its **problem semantics** match, not because it has the same keyword.
 
-## Formal-first and LEGO-first bind every lens
+## Formal verification and native interfaces
 
-- **LEGO** means a replaceable, consumer-conditioned responsibility with input, output, behavior, and acceptance, not a package, file, skill, or agent.
 - **Formal** identifies checkable obligations: `Assumption -> Guarantee`, valid composition, reachable states, transition properties and concrete counterexamples.
-- `ToolDiscovered != Authorized`; `SkillRead != Executed`; `JobSucceeded != ConsumerAccepted`; `IndividualLEGOValid != CompositionValid`.
-- Do not create universal owners or require a universal LEGO registry. Git, Runtime, Host and actual consumer/domain owners keep their respective truth.
+- `ToolDiscovered != Authorized`; `SkillRead != Executed`; `JobSucceeded != ConsumerAccepted`; `IndividualContractValid != CompositionValid`.
+- Use native packages, modules, types and interfaces; derive relations from their actual declarations and consumers. Preserve Git, Runtime, Host and domain state and authorization boundaries.
 - A type check is not a proof of distributed execution; bounded model checking does not prove implementation equivalence; passing examples do not establish universal equivalence.
 
 ## Bind the observation before explaining the failure
@@ -45,7 +44,7 @@ A system-state observation is meaningful only relative to its actual subject:
 the node, service instance, effective execution identity, namespace or
 endpoint, source/configuration, observation time, and consumer wherever
 these affect its semantics. This is a diagnostic selection aid, not a
-mandatory field list for every LEGO.
+mandatory field list for every module.
 
 Use the constraint **Observation.Subject == Claim.Subject** with current,
 independent Owner evidence. If the binding is absent or differs, preserve

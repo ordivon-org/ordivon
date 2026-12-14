@@ -104,6 +104,16 @@ successful tool queries. The report carries a categorical reason rather than
 recording raw stderr (which could contain environment-specific addresses or
 other private details). This does not repair VPN/proxy or upstream availability.
 
+For a successfully decoded mise response, each candidate needs a nonblank
+string `latest`. Invalid rows retain their tool, observed type and a typed
+`issues[].reason` (`invalid_entry`, `missing_latest`, `null_latest`,
+`invalid_latest_type`, or `blank_latest`). Valid sibling rows remain available;
+`partial` denotes a mixture of valid and invalid evidence, not complete
+coverage. A report with no valid rows and at least one issue is `unknown` with
+explicit issues, not `current`. The existing discovery command and timer can
+reobserve affected scopes; persistent malformed output needs provider diagnosis,
+not package installation or an invented version.
+
 ## Windows read-only discovery source candidate (2026-10-24)
 
 The native Windows candidate lives under `platform/workstation/windows/`.
@@ -140,3 +150,13 @@ requires native Windows ACL and scheduled-task readback.
 The next rung for **automatic installation**, not just discovery, is an
 isolated accepted release path for a named low-risk update family and a
 verified rollback. Do not add a global root-level `pacman -Syu` cron job.
+
+
+The Linux report also checks two operator-tool installations outside project locks:
+`checks.globalCargoHack` reads the active, installed global mise request and
+uses `mise outdated --global`; `checks.uvBrowserUse` resolves a stable PyPI
+wheel for the actual uv tool interpreter without installing it or its dependencies.
+Each reports `installed` when witnessed and `items[].current/latest` for a newer
+candidate. An unavailable source is not “current”. In particular, `uv tool list
+--outdated` may quietly return an empty list offline. Neither check updates the
+tool, starts a browser, or schedules another job.

@@ -227,12 +227,12 @@ def test_signed_pair_cache_classification(tmp_path, pinned_pair, cache_state):
             (cache / imported.BUNDLE_NAME).unlink()
             (cache / imported.BUNDLE_NAME).mkdir()
     if cache_state in {"absent", "empty", "complete"}:
-        assert imported.restore_signed_pair(cache, base) == (cache_state == "complete")
+        assert imported.restore_release_material(cache, base, imported.mise_release_material()) == (cache_state == "complete")
         if cache_state == "complete":
             assert {p.name: p.read_bytes() for p in base.iterdir()} == pinned_pair
     else:
         with pytest.raises(ValueError, match="cache"):
-            imported.restore_signed_pair(cache, base)
+            imported.restore_release_material(cache, base, imported.mise_release_material())
 
 
 @pytest.mark.parametrize("initial_empty", [False, True])
@@ -244,10 +244,10 @@ def test_publish_pair_atomically_and_never_overwrite(tmp_path, pinned_pair, init
         cache.mkdir()
     for name, payload in pinned_pair.items():
         (base / name).write_bytes(payload)
-    imported.publish_signed_pair(cache, base)
+    imported.publish_release_material(cache, base, imported.mise_release_material())
     assert {p.name: p.read_bytes() for p in cache.iterdir()} == pinned_pair
     with pytest.raises(OSError):
-        imported.publish_signed_pair(cache, base)
+        imported.publish_release_material(cache, base, imported.mise_release_material())
     assert {p.name: p.read_bytes() for p in cache.iterdir()} == pinned_pair
 
 
@@ -317,6 +317,90 @@ def test_pair_publication_failure_leaves_no_partial_pair(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(imported.os, "replace", interrupted)
     with pytest.raises(OSError, match="interrupted"):
-        imported.publish_signed_pair(cache, base)
+        imported.publish_release_material(cache, base, imported.mise_release_material())
     assert not cache.exists()
     assert list(tmp_path.iterdir()) == [base]
+
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_python_verified_archive_cache_native_install(tmp_path, monkeypatch, warm):
+    import io
+    import json
+    import subprocess
+    import tarfile
+
+    binary = b"#!/bin/sh\nprintf 'Python 3.15.1\\n'\n"
+    source = tmp_path / "fixture.tar.gz"
+    with tarfile.open(source, "w:gz") as archive:
+        member = tarfile.TarInfo("python/bin/python3.15")
+        member.mode = 0o755
+        member.size = len(binary)
+        archive.addfile(member, io.BytesIO(binary))
+        link = tarfile.TarInfo("python/bin/python")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "python3.15"
+        archive.addfile(link)
+    material = source.read_bytes()
+    monkeypatch.setattr(imported, "PYTHON_ASSET_SIZE", len(material))
+    monkeypatch.setattr(imported, "PYTHON_ASSET_SHA256", hashlib.sha256(material).hexdigest())
+    monkeypatch.setattr(imported, "PYTHON_EXECUTABLE_SHA256", hashlib.sha256(binary).hexdigest())
+    cache = tmp_path / "cache"
+    if warm:
+        cache.mkdir()
+        (cache / imported.PYTHON_ASSET_NAME).write_bytes(material)
+    monkeypatch.setenv("ORDIVON_PYTHON_ARCHIVE_CACHE_DIR", str(cache))
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "mise"))
+    actual_run = subprocess.run
+    calls = []
+
+    def native(args, **kwargs):
+        if args[0] != "gh":
+            return actual_run(args, **kwargs)
+        calls.append(args)
+        if warm:
+            pytest.fail("qualified archive cache must avoid upstream requests")
+        if kwargs.get("capture_output"):
+            return subprocess.CompletedProcess(args, 0, json.dumps({
+                "id": imported.PYTHON_ASSET_ID, "name": imported.PYTHON_ASSET_NAME,
+                "size": len(material), "digest": "sha256:" + imported.PYTHON_ASSET_SHA256,
+                "state": "uploaded",
+            }), "")
+        kwargs["stdout"].write(material)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(imported.subprocess, "run", native)
+    target = imported.provision_python()
+    assert (target / "bin/python3.15").read_bytes() == binary
+    assert (target / "bin/python").resolve() == target / "bin/python3.15"
+    assert (cache / imported.PYTHON_ASSET_NAME).read_bytes() == material
+    assert len(calls) == (0 if warm else 2)
+
+
+@pytest.mark.parametrize("kind", ["digest", "partial", "symlink", "unexpected"])
+def test_python_archive_cache_invalid_never_installs(tmp_path, monkeypatch, kind):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    archive = cache / imported.PYTHON_ASSET_NAME
+    valid = b"pinned payload"
+    monkeypatch.setattr(imported, "PYTHON_ASSET_SIZE", len(valid))
+    monkeypatch.setattr(imported, "PYTHON_ASSET_SHA256", hashlib.sha256(valid).hexdigest())
+    if kind == "symlink":
+        original = tmp_path / "other"
+        original.write_bytes(valid)
+        archive.symlink_to(original)
+    else:
+        archive.write_bytes({"digest": b"x" * len(valid), "partial": valid[:-1],
+                             "unexpected": valid}[kind])
+        if kind == "unexpected":
+            (cache / "extra").write_bytes(b"extra")
+    monkeypatch.setenv("ORDIVON_PYTHON_ARCHIVE_CACHE_DIR", str(cache))
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "mise"))
+
+    def no_effect(*args, **kwargs):
+        pytest.fail("invalid cache must not execute tar, interpreter, or upstream fallback")
+
+    monkeypatch.setattr(imported.subprocess, "run", no_effect)
+    with pytest.raises(ValueError, match="cache"):
+        imported.provision_python()
+    assert not (tmp_path / "mise/installs/python/3.15.1").exists()

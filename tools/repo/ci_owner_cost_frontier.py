@@ -10,7 +10,9 @@ import argparse
 import json
 from pathlib import Path
 
-from ci_owner_shards import MAX_SHARDS, shard_queue
+import affected_owners
+from ci_owner_shards import MAX_SHARDS, partition, root_tasks, validate_current
+from ci_owner_task_observation import _unique_object
 
 
 def dominates(left: dict, right: dict) -> bool:
@@ -35,13 +37,33 @@ def cost_frontier(
         raise ValueError("fixed overhead must be a nonnegative integer")
     if not isinstance(task_milliseconds, dict):
         raise ValueError("explicit task costs required")
-    # Validate task identities, duplicates and complete weights via the
-    # same admission and partition operator as the real matrix projection.
-    baseline = shard_queue(tasks, 1, task_weights=task_milliseconds)
+    # Resolve retired root labels for identity checks only. Keep the observed
+    # labels, explicit costs and tie order in the historical scenario.
+    labels = {t for t in tasks if not t.startswith("//")} - {"formal:verify"}
+    declared = root_tasks() if labels else {}
+    delegates = affected_owners.root_delegates(declared)
+    for name, row in declared.items():
+        if not isinstance(row, dict) or "alias" not in row:
+            continue
+        aliases = row["alias"]
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
+            raise ValueError("invalid root Mise aliases")
+        for alias in aliases:
+            if alias in labels:
+                if alias in declared or alias in delegates:
+                    raise ValueError("ambiguous measured verification task")
+                delegates[alias] = name
+    current = [delegates.get(t, t) if t in labels else t for t in tasks]
+    validate_current(current)
+    if len(current) != len(set(current)):
+        raise ValueError("duplicate measured verification task")
+    baseline = partition(tasks, 1, task_weights=task_milliseconds)
     n = sum(len(row["tasks"]) for row in baseline["include"])
     rows = []
     for cap in range(1, max(1, min(n, MAX_SHARDS)) + 1):
-        matrix = baseline if cap == 1 else shard_queue(tasks, cap, task_weights=task_milliseconds)
+        matrix = baseline if cap == 1 else partition(tasks, cap, task_weights=task_milliseconds)
         work = [sum(task_milliseconds[t] for t in row["tasks"])
                 for row in matrix["include"] if row["tasks"]]
         rows.append({
@@ -72,7 +94,7 @@ def main() -> None:
     parser.add_argument("scenario", type=Path)
     args = parser.parse_args()
     with args.scenario.open(encoding="utf-8") as stream:
-        scenario = json.load(stream)
+        scenario = json.load(stream, object_pairs_hook=_unique_object)
     if not isinstance(scenario, dict) or set(scenario) != {
         "tasks", "taskMilliseconds", "fixedMilliseconds"
     }:

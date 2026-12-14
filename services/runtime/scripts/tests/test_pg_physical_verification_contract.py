@@ -46,7 +46,7 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
 
     def _run_stub_lane(self, task: str, variable: str, inventory: str,
                        output: str, *, dsn: str = "fixture-only-no-database-contact",
-                       exit_code: int = 0) -> subprocess.CompletedProcess[str]:
+                       exit_code: int = 0, drift: bool = False) -> subprocess.CompletedProcess[str]:
         """Exercise the real Owner task; Cargo stub cannot reach a database."""
         with MISE.open("rb") as stream:
             command = tomllib.load(stream)["tasks"][task]["run"]
@@ -54,6 +54,8 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
                     else "ORDIVON_PG_TEST_DSN")
         with tempfile.TemporaryDirectory() as temp:
             cargo = Path(temp) / "cargo"
+            calls = Path(temp) / "cargo-calls"
+            on_list = 'echo "# drift" >> "$0"; ' if drift else ""
             binary = Path(temp) / "ordivon_runtime_core-fixture"
             artifact = json.dumps({
                 "reason": "compiler-artifact",
@@ -67,13 +69,14 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
                 '#!/bin/sh\n'
                 f'[ -n "${variable}" ] && [ -z "${opposite}" ] || exit 97\n'
                 'case " $* " in *" --list "*) '
-                f'printf "%s\n" {shlex.quote(inventory)};; '
+                f'{on_list}printf "%s\n" {shlex.quote(inventory)};; '
                 f'*) printf "%s\n" {shlex.quote(output)}; exit {exit_code};; esac\n',
                 encoding="utf-8",
             )
             binary.chmod(0o700)
             cargo.write_text(
                 '#!/bin/sh\n'
+                f'echo call >> {shlex.quote(str(calls))}\n'
                 f'[ -z "${variable}" ] && [ -z "${opposite}" ] || exit 98\n'
                 'case " $* " in *" --no-run "*) '
                 f'printf "%s\n" {shlex.quote(artifact)};; *) exit 96;; esac\n',
@@ -82,8 +85,13 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
             cargo.chmod(0o700)
             env = {**os.environ, "PATH": temp + os.pathsep + os.environ["PATH"],
                    "CARGO_TARGET_DIR": temp, variable: dsn, opposite: "must-not-reach-child"}
-            return subprocess.run(["bash", "-c", command], cwd=ROOT, env=env,
-                                  capture_output=True, text=True, timeout=15)
+            result = subprocess.run(["bash", "-c", command], cwd=ROOT, env=env,
+                                    capture_output=True, text=True, timeout=15)
+            if dsn.strip():
+                self.assertEqual(calls.read_text().splitlines(), ["call"], result.stderr)
+            else:
+                self.assertFalse(calls.exists())
+            return result
 
     def test_both_direct_lanes_require_nonempty_exact_executed_inventory(self) -> None:
         for lane, variable, name in (
@@ -108,17 +116,23 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
             )
             full_inventory = [*names, *separate]
             inventory = "\n".join(f"{case}: test" for case in full_inventory) + f"\n{len(full_inventory)} tests, 0 benchmarks"
-            output = "\n".join(f"test {case} ... ok" for case in names) + f"\ntest result: ok. {len(names)} passed; 0 failed; 0 ignored;"
+            output = "\n".join(f"test {case} ... ok" for case in names) + f"\ntest result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
             for label, listed, observed, code in (
                 ("positive", inventory, output, 0),
                 ("empty", "0 tests, 0 benchmarks", output, 0),
-                ("zero-executed", inventory, "test result: ok. 0 passed; 0 failed; 0 ignored;", 0),
+                ("missing-row", inventory.replace(f"{len(full_inventory)} tests,", f"{len(full_inventory)+1} tests,"), output, 0),
+                ("zero-executed", inventory, "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s", 0),
                 ("wrong-identity", inventory, output.replace("module::", "other::"), 0),
                 ("duplicate", inventory, output + f"\ntest {qualified} ... ok", 0),
+                ("extra-failure", inventory, output + f"\ntest {qualified} ... FAILED", 0),
+                ("conflicting-result", inventory, output + "\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;", 0),
+                ("artifact-drift", inventory, output, 0),
                 ("native-failed", inventory, output, 101),
             ):
                 with self.subTest(lane=lane, case=label):
-                    result = self._run_stub_lane(task, variable, listed, observed, exit_code=code)
+                    result = self._run_stub_lane(
+                        task, variable, listed, observed, exit_code=code, drift=label == "artifact-drift"
+                    )
                     combined = result.stdout + result.stderr
                     if label == "positive":
                         self.assertEqual(result.returncode, 0, combined)
@@ -128,11 +142,13 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
                         self.assertNotIn("_PG18_PASS=", combined)
                         if label == "empty":
                             self.assertIn("inventory", result.stderr.lower())
-            if required:
-                with self.subTest(lane=lane, case="missing-required-but-green"):
-                    remaining = names[1:]
-                    listed = "\n".join(f"{case}: test" for case in remaining)
-                    observed = "\n".join(f"test {case} ... ok" for case in remaining) + f"\ntest result: ok. {len(remaining)} passed; 0 failed; 0 ignored;"
+                        if label == "artifact-drift":
+                            self.assertIn("artifact", result.stderr.lower())
+            for omitted in required:
+                with self.subTest(lane=lane, omitted=omitted):
+                    remaining = [case for case in names if case != omitted]
+                    listed = "\n".join(f"{case}: test" for case in remaining) + f"\n{len(remaining)} tests, 0 benchmarks"
+                    observed = "\n".join(f"test {case} ... ok" for case in remaining) + f"\ntest result: ok. {len(remaining)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
                     result = self._run_stub_lane(task, variable, listed, observed)
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertNotIn("PHYSICAL_PG18_PASS=", result.stdout)
@@ -140,64 +156,6 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
                 result = self._run_stub_lane(task, variable, inventory, output, dsn="  ")
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(variable, result.stderr)
-
-    def test_stage_inventory_and_execution_use_one_compiler_selected_binary(self):
-        """The real task must not ask Cargo to rebuild after listing."""
-        with MISE.open("rb") as stream:
-            command = tomllib.load(stream)["tasks"]["test:postgres-registry:stage"]["run"]
-        with tempfile.TemporaryDirectory() as raw:
-            temp = Path(raw)
-            binary = temp / "ordivon_runtime_core-fixture"
-            cargo = temp / "cargo"
-            calls = temp / "cargo-calls"
-            identity = "fixture::historical_pg_stage_is_not_an_admission_authority"
-            artifact = json.dumps({
-                "reason": "compiler-artifact",
-                "target": {"name": "ordivon_runtime_core", "kind": ["lib"],
-                           "src_path": str(ROOT / "crates/ordivon-runtime-core/src/lib.rs")},
-                "profile": {"test": True},
-                "features": ["postgres-registry-admission", "runtime-contract"],
-                "executable": str(binary),
-            })
-            listing = f"{identity}: test"
-            result = f"test {identity} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;"
-            binary.write_text(
-                "#!/bin/sh\n"
-                '[ -n "$ORDIVON_PG_STAGE_TEST_DSN" ] && [ -z "$ORDIVON_PG_TEST_DSN" ] || exit 97\n'
-                'case " $* " in *" --list "*) '
-                f'printf "%s\n" {shlex.quote(listing)};; '
-                f'*) printf "%s\n" {shlex.quote(result)};; esac\n'
-            )
-            binary.chmod(0o700)
-            cargo.write_text(
-                "#!/bin/sh\n"
-                f'echo call >> {shlex.quote(str(calls))}\n'
-                'case " $* " in *" --no-run "*) '
-                '[ -z "$ORDIVON_PG_STAGE_TEST_DSN" ] && [ -z "$ORDIVON_PG_TEST_DSN" ] || exit 98; '
-                f'printf "%s\n" {shlex.quote(artifact)};; '
-                # Old two-Cargo implementation gets a green result despite
-                # never selecting a single build artifact.
-                f'*" --list "*) printf "%s\n" {shlex.quote(listing)};; '
-                f'*) printf "%s\n" {shlex.quote(result)};; esac\n'
-            )
-            cargo.chmod(0o700)
-            env = {**os.environ, "PATH": raw + os.pathsep + os.environ["PATH"],
-                   "CARGO_TARGET_DIR": raw, "ORDIVON_PG_STAGE_TEST_DSN": "fixture",
-                   "ORDIVON_PG_TEST_DSN": "must-not-reach-child"}
-            observed = subprocess.run(["bash", "-c", command], cwd=ROOT, env=env,
-                                      capture_output=True, text=True, timeout=15)
-            self.assertEqual(observed.returncode, 0, observed.stdout + observed.stderr)
-            self.assertEqual(calls.read_text().splitlines(), ["call"])
-            # An on-disk executable change during listing cannot qualify.
-            binary.write_text(binary.read_text().replace(
-                'case " $* " in *" --list "*) ',
-                'case " $* " in *" --list "*) echo "# drift" >> "$0"; ',
-            ))
-            changed = subprocess.run(["bash", "-c", command], cwd=ROOT, env=env,
-                                     capture_output=True, text=True, timeout=15)
-            self.assertNotEqual(changed.returncode, 0, changed.stdout + changed.stderr)
-            self.assertNotIn("STAGE_PG18_PASS=", changed.stdout)
-            self.assertIn("artifact", changed.stderr.lower())
 
     def test_actual_libtest_diagnostics_cannot_contaminate_execution_receipts(self):
         """Use upstream libtest, not a fake result parser or mock compiler."""
@@ -217,6 +175,9 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
                 '#[test] #[ignore] fn historical_pg_stage_is_not_an_admission_authority() {'
                 'println!("diagnostic from test body");'
                 'println!("test forged_identity ... ok");'
+                '}'
+                '#[test] #[ignore] fn historical_pg_stage_is_not_an_admission_authority_other() {'
+                'panic!("a substring match must not execute");'
                 '}', encoding="utf-8",
             )
             subprocess.run(
@@ -230,6 +191,155 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
                 1,
             )
             self.assertEqual(env["RUST_TEST_NOCAPTURE"], "1")
+
+    def test_quint_physical_uses_a_private_verified_rust_evaluator_or_stops(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            import pg_disposable_physical as pg
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            cli, evaluator = (root / name for name in ("quint", "quint_evaluator"))
+            for path in (cli, evaluator):
+                path.write_bytes(path.name.encode())
+                path.chmod(0o755)
+            original = {"PATH": raw, "QUINT_HOME": "/unused-inherited-home"}
+            with patch.object(pg, "QUINT_CLI_SHA256", pg.native.sha256(cli)), \
+                    patch.object(pg, "QUINT_EVALUATOR_SHA256", pg.native.sha256(evaluator)):
+                with patch("builtins.print"), pg.quint_environment(original) as env:
+                    isolated = Path(env["QUINT_HOME"])
+                    staged = isolated / "rust-evaluator-v0.8.0/quint_evaluator"
+                    self.assertEqual(staged.read_bytes(), evaluator.read_bytes())
+                    self.assertTrue(os.access(staged, os.X_OK))
+                    self.assertFalse(staged.is_symlink())
+                self.assertFalse(isolated.exists())
+                self.assertEqual(original["QUINT_HOME"], "/unused-inherited-home")
+                for path in (cli, evaluator):
+                    data = path.read_bytes()
+                    for mode in ("different", "missing"):
+                        if mode == "different":
+                            path.write_bytes(data + b"!")
+                        else:
+                            path.unlink()
+                        with self.subTest(tool=path.name, mode=mode), self.assertRaises(RuntimeError):
+                            with pg.quint_environment(original):
+                                self.fail("unverified Quint must not run")
+                        path.write_bytes(data)
+                        path.chmod(0o755)
+        for output, expected in (("Quint returned non-zero code. private", "EVALUATOR"),
+                                 ("QUINT_NATIVE_PG_STEP\nsecret", "REFINEMENT"),
+                                 ("unclassified secret", "UNCLASSIFIED")):
+            self.assertEqual(pg.quint_failure_class(output), expected)
+
+    def test_cache_systemd_witness_has_private_pids_and_no_root_identity(self):
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, "path", [str(ROOT), *sys.path]):
+            from scripts import pg_disposable_physical as driver
+
+        with (
+            tempfile.TemporaryDirectory() as raw,
+            patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}),
+            patch.object(driver.shutil, "which", side_effect=lambda name: "/usr/bin/" + name),
+            patch.object(driver.os, "geteuid", return_value=1001),
+            patch.object(driver.os, "getegid", return_value=1002),
+            patch.object(driver.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as invoke,
+        ):
+            artifact = Path(raw) / "test"
+            artifact.write_bytes(b"Cargo test fixture")
+            dsn = "dbname=postgres user=postgres host=/var/tmp/ordivon-runtime-ci-pg port=5432 connect_timeout=10"
+            for value in ("", "dbname=other", dsn + " password=invalid"):
+                with self.assertRaises(ValueError):
+                    driver.run_systemd_witness(artifact, driver.CACHE_CASE, {"ORDIVON_PG_TEST_DSN": value})
+            with patch.object(driver.os, "geteuid", return_value=0), self.assertRaises(ValueError):
+                driver.run_systemd_witness(artifact, driver.CACHE_CASE, {"ORDIVON_PG_TEST_DSN": dsn})
+            invoke.assert_not_called()
+            driver.run_systemd_witness(artifact, driver.CACHE_CASE, {"ORDIVON_PG_TEST_DSN": dsn})
+            argv = invoke.call_args.args[0]
+            self.assertTrue({"--property=User=1001", "--property=Group=1002", "--property=PrivatePIDs=yes",
+                             "--property=NoNewPrivileges=yes", "--property=CapabilityBoundingSet=",
+                             "--property=PrivateNetwork=yes", "--property=ProtectSystem=strict",
+                             "--setenv=ORDIVON_TEST_PRIVATE_PID_UID=1001", "--setenv=ORDIVON_PG_TEST_DSN=" + dsn}
+                            <= set(argv))
+            self.assertEqual(argv[-4:], [driver.CACHE_CASE, "--exact", "--ignored", "--test-threads=1"])
+
+    def test_independent_hosted_lanes_preserve_all_native_outcomes(self):
+        from itertools import product
+        import hashlib
+        import io
+        import sys
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        with patch.object(sys, "path", [str(ROOT), *sys.path]):
+            from scripts import pg_disposable_physical as driver
+
+        with tempfile.TemporaryDirectory() as raw:
+            source = Path(raw) / "independent.rs"
+            binary = Path(raw) / "independent"
+            source.write_text(
+                '#[test] #[ignore] fn ordinary() {'
+                'assert!(std::env::var("ORDIVON_TEST_ORDINARY").unwrap() == "pass");}'
+                '#[test] #[ignore] fn '
+                + driver.ROOT_RUNNER_CASE
+                + '() {assert!(std::env::var("ORDIVON_TEST_ROOT").unwrap() == "pass");}'
+                '#[test] #[ignore] fn '
+                + driver.CACHE_CASE
+                + '() {assert!(std::env::var("ORDIVON_TEST_CACHE").unwrap() == "pass");}',
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [os.environ.get("RUSTC_BIN") or "rustc", "--test", str(source), "-o", str(binary)],
+                check=True, capture_output=True, text=True, timeout=45,
+            )
+            artifact = (binary, hashlib.sha256(binary.read_bytes()).hexdigest())
+            for ordinary, root, cache in product(("pass", "fail"), repeat=3):
+                with self.subTest(ordinary=ordinary, root=root, cache=cache):
+                    env = {**os.environ, "ORDIVON_TEST_ORDINARY": ordinary,
+                           "ORDIVON_TEST_ROOT": root, "ORDIVON_TEST_CACHE": cache}
+
+                    def fixture_witness(executable, case, env):
+                        return subprocess.run(
+                            [str(executable), case, "--exact", "--ignored", "--test-threads=1"],
+                            env=env, capture_output=True, text=True, timeout=15,
+                        )
+
+                    # This is real libtest output from all three independent cases,
+                    # not a claim to have used the production system manager.
+                    with (
+                        patch.object(driver, "required_pg_physical_witnesses", return_value=frozenset()),
+                        patch.object(driver, "run_systemd_witness", side_effect=fixture_witness) as carrier,
+                    ):
+                        output = io.StringIO()
+                        with redirect_stdout(output):
+                            if ordinary == root == cache == "pass":
+                                self.assertEqual(driver.verify_native_selection(
+                                    artifact, env, systemd_root=True), 3)
+                            else:
+                                with self.assertRaises(RuntimeError) as failed:
+                                    driver.verify_native_selection(artifact, env, systemd_root=True)
+                                self.assertEqual("ordinary:" in str(failed.exception), ordinary == "fail")
+                                self.assertEqual("root:" in str(failed.exception), root == "fail")
+                                self.assertEqual("cache:" in str(failed.exception), cache == "fail")
+                        self.assertEqual("PG_LIBTEST_ARTIFACT_SHA256=" in output.getvalue(),
+                                         ordinary == root == cache == "pass")
+                        self.assertEqual([call.args[1] for call in carrier.call_args_list],
+                                         [driver.ROOT_RUNNER_CASE, driver.CACHE_CASE])
+
+            def drift_after_root(executable, case, env):
+                result = fixture_witness(executable, case, env)
+                with executable.open("ab") as stream:
+                    stream.write(b"drift")
+                return result
+
+            with (
+                patch.object(driver, "required_pg_physical_witnesses", return_value=frozenset()),
+                patch.object(driver, "run_systemd_witness", side_effect=drift_after_root),
+                self.assertRaisesRegex(ValueError, "artifact changed"),
+            ):
+                driver.verify_native_selection(artifact, env, systemd_root=True)
 
     def test_fresh_physical_lane_cannot_run_without_test_dsn(self) -> None:
         self._assert_dsn_required(

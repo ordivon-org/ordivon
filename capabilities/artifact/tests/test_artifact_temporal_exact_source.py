@@ -123,3 +123,72 @@ def test_protected_tree_positive_and_relevant_advance_negative(tmp_path):
         git("commit", "-qm", "relevant")
         git("push", "-q", "origin", "main")
         assert not deploy.protected_revision(rev)
+
+
+
+def test_worker_source_readiness_waits_for_exact_process(tmp_path):
+    root=tmp_path / "release"
+    expected=bytes(root / "scripts/artifact_temporal_worker.py")
+    with (
+        patch.object(deploy, "active", return_value=True),
+        patch.object(deploy.subprocess, "check_output", return_value="123\n"),
+        patch.object(deploy.Path, "resolve", side_effect=[tmp_path, root]),
+        patch.object(deploy.Path, "read_bytes", side_effect=[b"launcher\0", expected+b"\0"]),
+        patch.object(deploy.time, "sleep") as sleep,
+    ):
+        assert deploy.worker_source_pid(root)==123
+        sleep.assert_called_once()
+
+
+@pytest.mark.parametrize("wrong_cwd,wrong_argv", [(True, False), (False, True)])
+def test_worker_source_readiness_rejects_persistent_identity_mismatch(tmp_path,wrong_cwd,wrong_argv):
+    root=tmp_path / "release"
+    cwd=tmp_path if wrong_cwd else root
+    argv=b"launcher\0" if wrong_argv else bytes(root / "scripts/artifact_temporal_worker.py")+b"\0"
+    with (
+        patch.object(deploy, "active", return_value=True),
+        patch.object(deploy.subprocess, "check_output", return_value="123\n"),
+        patch.object(deploy.Path, "resolve", return_value=cwd),
+        patch.object(deploy.Path, "read_bytes", return_value=argv),
+    ):
+        with pytest.raises(RuntimeError, match="did not qualify"):
+            deploy.worker_source_pid(root,timeout=0)
+
+
+def test_environment_bootstrap_consumes_protected_sealed_source_without_service(tmp_path):
+    repo = tmp_path / "checkout with spaces"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    source = repo / deploy.SUBTREE / "scripts"
+    source.mkdir(parents=True)
+    script = source / "artifact_temporal_deploy.py"
+    script.write_bytes(Path(deploy.__file__).read_bytes())
+    (source / "environment.py").write_text("locked environment source")
+    git("add", ".")
+    git("commit", "-qm", "qualified source")
+    revision = git("rev-parse", "HEAD")
+    remote = tmp_path / "origin.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(repo), str(remote)], check=True)
+    git("remote", "add", "origin", str(remote))
+    with (
+        patch.object(deploy, "REPO", repo),
+        patch.object(deploy, "RELEASES", tmp_path / "sealed releases"),
+        patch.object(deploy, "__file__", str(script)),
+        patch.object(deploy, "active", side_effect=AssertionError("service consulted")),
+        patch.object(deploy, "temporal_sdk_version", side_effect=AssertionError("runtime consulted")),
+    ):
+        assert not deploy.environment_source_authority(repo / deploy.SUBTREE)
+        receipt = deploy.prepare_source(revision)
+        sealed = Path(receipt["sourceRoot"])
+        assert deploy.environment_source_authority(sealed)
+        assert not deploy.environment_source_authority(tmp_path / "unrelated")
+        with pytest.raises(RuntimeError, match="protected source"):
+            deploy.prepare_source(None)
+        (sealed / "scripts/environment.py").chmod(0o644)
+        assert not deploy.environment_source_authority(sealed)

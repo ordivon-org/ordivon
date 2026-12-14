@@ -11,31 +11,31 @@ inductive Verdict where
 
 -- Two optional abstract digests. A missing authoritative binding or
 -- observation is not evidence of a mismatch.
-def digestVerdict (declared observed : Option Nat) : Verdict :=
+def digestVerdict {α : Type} [DecidableEq α] (declared observed : Option α) : Verdict :=
   match declared, observed with
   | some expected, some actual =>
     if expected = actual then .verified else .falsified
   | _, _ => .unknown
 
-theorem no_declared_digest (observed : Option Nat) :
+theorem no_declared_digest {α : Type} [DecidableEq α] (observed : Option α) :
     digestVerdict none observed = .unknown := by
   cases observed <;> rfl
 
-theorem no_observed_digest (declared : Option Nat) :
+theorem no_observed_digest {α : Type} [DecidableEq α] (declared : Option α) :
     digestVerdict declared none = .unknown := by
   cases declared <;> rfl
 
-theorem identical_digests_are_verified (digest : Nat) :
+theorem identical_digests_are_verified {α : Type} [DecidableEq α] (digest : α) :
     digestVerdict (some digest) (some digest) = .verified := by
   simp [digestVerdict]
 
-theorem different_digests_are_falsified
-    (declared observed : Nat) (h : declared ≠ observed) :
+theorem different_digests_are_falsified {α : Type} [DecidableEq α]
+    (declared observed : α) (h : declared ≠ observed) :
     digestVerdict (some declared) (some observed) = .falsified := by
   simp [digestVerdict, h]
 
-theorem verified_requires_equal_observed_digests
-    (declared observed : Option Nat)
+theorem verified_requires_equal_observed_digests {α : Type} [DecidableEq α]
+    (declared observed : Option α)
     (h : digestVerdict declared observed = .verified) :
     ∃ digest, declared = some digest ∧ observed = some digest := by
   cases declared with
@@ -49,8 +49,8 @@ theorem verified_requires_equal_observed_digests
         exact ⟨d, rfl, rfl⟩
       · simp [digestVerdict, hEqual] at h
 
-theorem falsified_requires_two_different_observed_digests
-    (declared observed : Option Nat)
+theorem falsified_requires_two_different_observed_digests {α : Type} [DecidableEq α]
+    (declared observed : Option α)
     (h : digestVerdict declared observed = .falsified) :
     ∃ d o, declared = some d ∧ observed = some o ∧ d ≠ o := by
   cases declared with
@@ -62,6 +62,28 @@ theorem falsified_requires_two_different_observed_digests
       by_cases hEqual : d = o
       · simp [digestVerdict, hEqual] at h
       · exact ⟨d, o, rfl, rfl, hEqual⟩
+
+-- Any injective change of representation preserves the three verdicts.
+-- No claim is made that a physical hash function is injective.
+theorem digestVerdict_representation_transport
+    {α β : Type} [DecidableEq α] [DecidableEq β]
+    (f : α → β) (injective : ∀ a b, f a = f b → a = b)
+    (declared observed : Option α) :
+    digestVerdict (declared.map f) (observed.map f) =
+      digestVerdict declared observed := by
+  cases declared with
+  | none => cases observed <;> rfl
+  | some a =>
+    cases observed with
+    | none => rfl
+    | some b =>
+      by_cases h : a = b
+      · subst b
+        simp [digestVerdict]
+      · have hf : f a ≠ f b := fun he => h (injective a b he)
+        simp [digestVerdict, h, hf]
+
+#print axioms digestVerdict_representation_transport
 
 -- Committed metadata observation is a local-only all-or-nothing read.
 -- A promised remote object is not a locally observed blob. Acquisition is

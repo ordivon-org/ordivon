@@ -56,6 +56,7 @@ def _build_workspace_exec_request(
     wait_ms: int = 0,
     stdout_tail_bytes: int = 8_192,
     stderr_tail_bytes: int = 8_192,
+    workspace_read_only: bool = False,
 ) -> dict[str, JsonValue]:
     if not isinstance(executable, str) or not executable or executable != executable.strip():
         raise ValueError("Runtime executable must be non-empty and trimmed")
@@ -114,6 +115,13 @@ def _build_workspace_exec_request(
         "stdoutTailBytes": stdout_tail_bytes,
         "stderrTailBytes": stderr_tail_bytes,
     }
+    if workspace_read_only:
+        # This flag is chosen by the typed observation adapter, not by a model
+        # invoking arbitrary execution. Runtime owns the native read-only lease.
+        # An omitted readPaths intentionally means the entire Workspace.
+        execution = request["execution"]
+        assert isinstance(execution, dict)
+        execution["budget"] = {"scheduling": {"workspaceAccess": {"readOnly": True}}}
     validate_json_value(request)
     return request
 
@@ -134,7 +142,7 @@ def lower_runtime_tool(
     if call.name == "read_workspace":
         _only(
             arguments,
-            {"relativePath", "mode", "byteOffset", "offset", "maxBytes"},
+            {"relativePath", "mode", "byteOffset", "maxBytes"},
             call.name,
         )
         relative_path = _required_string(arguments, "relativePath", call.name)
@@ -157,7 +165,7 @@ def lower_runtime_tool(
                 "workspaceId": workspace_id,
                 "relativePath": relative_path,
                 "mode": _optional_string(arguments, "mode", "FULL"),
-                "offset": _read_workspace_byte_offset(arguments),
+                "offset": _optional_int(arguments, "byteOffset", 0),
                 "maxBytes": _optional_int(
                     arguments, "maxBytes", 262_144, positive=True
                 ),
@@ -303,6 +311,7 @@ def lower_runtime_tool(
                 wait_ms=0,
                 stdout_tail_bytes=65_536,
                 stderr_tail_bytes=stderr_limit_bytes,
+                workspace_read_only=True,
             )
         except ValueError as error:
             raise ToolBridgeError(
@@ -651,16 +660,6 @@ def _optional_int(
             kind=ToolBridgeErrorKind.MODEL_CORRECTABLE,
         )
     return value
-
-
-def _read_workspace_byte_offset(arguments: dict[str, JsonValue]) -> int:
-    if "byteOffset" in arguments and "offset" in arguments:
-        raise ToolBridgeError(
-            "read_workspace byteOffset and legacy offset are mutually exclusive",
-            kind=ToolBridgeErrorKind.MODEL_CORRECTABLE,
-        )
-    field = "byteOffset" if "byteOffset" in arguments else "offset"
-    return _optional_int(arguments, field, 0)
 
 
 __all__ = ["RuntimeExecutionCheckView", "RuntimeToolGrantView", "lower_runtime_tool"]

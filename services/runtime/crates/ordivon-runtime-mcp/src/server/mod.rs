@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -13,7 +12,7 @@ use ordivon_runtime_core::{
     read_workspace_slice_compact, read_workspace_text_compact, workspace_changes_page,
     workspace_diff_compact, ArtifactContentRequest, ArtifactReadRequest, ArtifactReadResult,
     CompactWorkspaceDiffResult, CompactWorkspaceOpenResult, CredentialAuthority,
-    CredentialBindingRequest, ExecutionBudget, ExecutionProfile, ExecutionProposal,
+    CredentialBindingRequest, ExecutionBudgetProposal, ExecutionProfile, ExecutionProposal,
     ExecutionStepProposal, ExecutionTarget, ForeignReference, GitWorkspaceCreateRequest,
     HostDependencyBinding, InputAuthority, InputBindingRequest, JobCancelRequest, JobObservation,
     JobObserveRequest, JobRunProposal, Runtime, RuntimeCapabilities, RuntimeCapacity,
@@ -45,7 +44,6 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 #[cfg(test)]
 use ordivon_runtime_core::{
@@ -127,7 +125,6 @@ impl FromContextPart<ToolCallContext<'_, RuntimeServer>> for EffectivePrincipal 
 
 include!("contract.rs");
 include!("execution_binding.rs");
-include!("input_ingress.rs");
 include!("server_state.rs");
 include!("tool_error.rs");
 include!("tracing.rs");

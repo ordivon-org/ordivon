@@ -65,6 +65,51 @@ class HarnessExecutionBindingTests(unittest.TestCase):
             value.client_request_id("turn-1-tool-2"),
         )
 
+    def test_workspace_read_uses_only_current_agent_byte_offset(self) -> None:
+        for arguments, expected in (
+            ({}, 0),
+            ({"byteOffset": 7}, 7),
+        ):
+            with self.subTest(arguments=arguments):
+                operation, request, request_id = lower_runtime_tool(
+                    AgentToolCall(
+                        tool_call_id="tool-call:read-byte-offset",
+                        name="read_workspace",
+                        arguments={"relativePath": "README.md", **arguments},
+                    ),
+                    step_id="read-current",
+                    execution_binding=binding(),
+                    tool_grant=None,
+                    known_job_ids=frozenset(),
+                    known_artifacts=frozenset(),
+                )
+                self.assertEqual(operation, "workspace.read")
+                self.assertEqual(request["offset"], expected)
+                self.assertNotIn("byteOffset", request)
+                self.assertIsNone(request_id)
+
+        for arguments in (
+            {"offset": 7},
+            {"byteOffset": 7, "offset": 7},
+            {"byteOffset": -1},
+            {"byteOffset": True},
+        ):
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(ToolBridgeError) as caught:
+                    lower_runtime_tool(
+                        AgentToolCall(
+                            tool_call_id="tool-call:read-invalid-offset",
+                            name="read_workspace",
+                            arguments={"relativePath": "README.md", **arguments},
+                        ),
+                        step_id="read-invalid",
+                        execution_binding=binding(),
+                        tool_grant=None,
+                        known_job_ids=frozenset(),
+                        known_artifacts=frozenset(),
+                    )
+                self.assertEqual(caught.exception.kind, ToolBridgeErrorKind.MODEL_CORRECTABLE)
+
     def test_patch_lowering_uses_authorized_snapshot_despite_grant_callback_mutation(self) -> None:
         call = AgentToolCall(
             tool_call_id="tool-call:patch-authority-snapshot",
@@ -127,6 +172,7 @@ class HarnessExecutionBindingTests(unittest.TestCase):
         self.assertEqual(operation, "workspace.exec")
         self.assertEqual(client_request_id, request["clientRequestId"])
         self.assertEqual(request["execution"]["workspaceId"], binding().workspace_ref)
+        self.assertNotIn("budget", request["execution"])
         references = request["execution"]["foreignReferences"]
         self.assertEqual(
             [item["type"] for item in references],
@@ -290,6 +336,10 @@ class HarnessExecutionBindingTests(unittest.TestCase):
         )
         execution = request["execution"]
         self.assertEqual(execution["executable"], "/usr/bin/rg")
+        self.assertEqual(
+            execution["budget"],
+            {"scheduling": {"workspaceAccess": {"readOnly": True}}},
+        )
         lowering = (Path(__file__).resolve().parents[1] / "src" / "ordivon_harness" / "ordivon" / "runtime_lowering.py").read_text()
         self.assertIn('RUNTIME_SEARCH_EXECUTABLES["ripgrep"]', lowering)
         self.assertEqual(execution["workspaceId"], binding().workspace_ref)
@@ -297,6 +347,27 @@ class HarnessExecutionBindingTests(unittest.TestCase):
             {item["namespace"] for item in execution["foreignReferences"]},
             {"ordivon.harness"},
         )
+
+    def test_batch_search_lowering_is_native_read_only(self) -> None:
+        call = AgentToolCall(
+            tool_call_id="tool-call:p0-execution-binding-batch-read-only",
+            name="search_workspace",
+            arguments={"queries": ["one", "two"], "relativePath": "src"},
+        )
+        operation, request, _ = lower_runtime_tool(
+            call,
+            step_id="turn-1-tool-batch-read-only",
+            execution_binding=binding(),
+            tool_grant=None,
+            known_job_ids=frozenset(),
+            known_artifacts=frozenset(),
+        )
+        self.assertEqual(operation, "workspace.exec")
+        self.assertEqual(
+            request["execution"]["budget"],
+            {"scheduling": {"workspaceAccess": {"readOnly": True}}},
+        )
+        self.assertEqual(request["execution"]["executable"], "/bin/bash")
 
     def test_search_lowering_honors_provider_visible_defaults(self) -> None:
         call = AgentToolCall(

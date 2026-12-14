@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+python3 - "$repo/config/private_reality_policy.json" <<'PY'
+import json,sys
+def require(condition, label):
+    if not condition:
+        raise SystemExit("Capital policy rejected: " + str(label))
+
+x=json.load(open(sys.argv[1]))
+require(x['kind']=='ordivon.capital.governance.private-reality-policy', "x['kind']=='ordivon.capital.governance.private-reality-policy'")
+require(x['standing']=='OWNER_MANDATE_PRESENT_PERMISSION_NOT_CURRENT', "x['standing']=='OWNER_MANDATE_PRESENT_PERMISSION_NOT_CURRENT'")
+require(x['ownerCredentialUseMandate']=='AUTHORIZED_READ_ONLY_PRIVATE_REALITY_OBSERVATION', "x['ownerCredentialUseMandate']=='AUTHORIZED_READ_ONLY_PRIVATE_REALITY_OBSERVATION'")
+require(x['credentialPermissionStanding']=='PENDING_FRESH_PROVIDER_VERIFICATION', "x['credentialPermissionStanding']=='PENDING_FRESH_PROVIDER_VERIFICATION'")
+require(x['privateAccountDataAdmission']=='NOT_ADMITTED', "x['privateAccountDataAdmission']=='NOT_ADMITTED'")
+for k in ('privateAccountDataAllowed','externalFinancialWritesAllowed','secretDiscoveryAllowed'):
+    require(x[k] is False, k)
+require(x['venues']['OKX']['requiredPermission']=='Read', "x['venues']['OKX']['requiredPermission']=='Read'")
+require(set(x['venues']['OKX']['forbiddenPermissions'])=={'Trade','Withdraw'}, "set(x['venues']['OKX']['forbiddenPermissions'])=={'Trade','Withdraw'}")
+require(x['venues']['BINANCE']['requiredSecurityType']=='USER_DATA', "x['venues']['BINANCE']['requiredSecurityType']=='USER_DATA'")
+require(x['venues']['BINANCE']['tradePermissionRequired'] is False, "x['venues']['BINANCE']['tradePermissionRequired'] is False")
+require(x['venues']['BINANCE_USDM']['requiredSecurityType']=='USER_DATA', "x['venues']['BINANCE_USDM']['requiredSecurityType']=='USER_DATA'")
+require(x['venues']['BINANCE_USDM']['tradePermissionRequired'] is False, "x['venues']['BINANCE_USDM']['tradePermissionRequired'] is False")
+require(x['venues']['BINANCE_USDM']['permissionStanding']=='PENDING_FRESH_PROVIDER_VERIFICATION', "x['venues']['BINANCE_USDM']['permissionStanding']=='PENDING_FRESH_PROVIDER_VERIFICATION'")
+require(x['venues']['BINANCE_USDM']['tradFiAgreementAutomationAllowed'] is False, "x['venues']['BINANCE_USDM']['tradFiAgreementAutomationAllowed'] is False")
+print(json.dumps({'policyStanding':x['standing'],'ownerCredentialUseMandate':x['ownerCredentialUseMandate'],'credentialPermissionStanding':x['credentialPermissionStanding'],'privateAccountDataAdmission':x['privateAccountDataAdmission'],'secretDiscoveryAllowed':False},sort_keys=True))
+PY
+
+"$repo/scripts/run-capability-python" - <<'PY'
+import json
+from ordivon_capital.trading.okx_readonly_client import OkxReadOnlyClient
+required={'get_account_config','get_account_balance','get_spot_open_orders'}
+missing=sorted(required-set(dir(OkxReadOnlyClient)))
+if missing: raise SystemExit(f'OKX bounded read surface missing: {missing}')
+forbidden={'post','put','delete','place_order','cancel_order','amend_order','transfer'}
+present=sorted(name for name in forbidden if hasattr(OkxReadOnlyClient,name))
+if present: raise SystemExit(f'OKX bounded reader unexpectedly exposes write surface: {present}')
+print(json.dumps({'venue':'OKX','client':'LOCAL_BOUNDED_OKX_READONLY_CLIENT','runtime':'Python 3.14.7 stdlib','requiredMethods':sorted(required),'credentialsLoaded':False,'networkCalled':False,'writeMethodsPresent':False},sort_keys=True))
+PY
+
+/root/external/binance-sdk-spot/.venv/bin/python - <<'PY'
+import importlib.metadata as m,json
+from binance_sdk_spot.spot import Spot, ConfigurationRestAPI
+v=m.version('binance-sdk-spot')
+if v!='11.3.0': raise SystemExit(f'unexpected Binance SDK version: {v}')
+api=Spot(config_rest_api=ConfigurationRestAPI(api_key='',api_secret='')).rest_api
+required={'get_account','get_open_orders','all_orders','my_trades','get_order'}
+missing=sorted(required-set(dir(api)))
+if missing: raise SystemExit(f'Binance official read surface missing: {missing}')
+print(json.dumps({'venue':'BINANCE','client':'binance-sdk-spot','version':v,'requiredMethods':sorted(required),'credentialsLoaded':False,'networkCalled':False},sort_keys=True))
+PY
+
+"$repo/scripts/check-binance-usdm-equity-perp-preflight"

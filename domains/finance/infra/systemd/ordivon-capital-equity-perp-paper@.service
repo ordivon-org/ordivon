@@ -1,0 +1,30 @@
+[Unit]
+Description=Ordivon public-data equity perpetual Paper (%i)
+Wants=network-v2-finance.target
+After=network-v2-finance.target postgresql.service
+Requires=postgresql.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/ordivon/capital-equity-perp-paper/current/domains/capital
+Environment=PYTHONPATH=/opt/ordivon/capital-equity-perp-paper/current/domains/capital/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/etc/ordivon-capital-paper/service.conf
+ExecStart=/opt/ordivon/capital-equity-perp-paper/current/.venv/bin/python /opt/ordivon/capital-equity-perp-paper/current/domains/capital/tools/nautilus_rc9/equity_perp_paper_service.py --config /opt/ordivon/capital-equity-perp-paper/current/domains/capital/config/equity_perp_paper/%i.json
+Restart=on-failure
+RestartSec=30s
+KillMode=mixed
+TimeoutStopSec=45s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

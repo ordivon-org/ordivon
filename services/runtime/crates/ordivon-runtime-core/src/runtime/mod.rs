@@ -23,6 +23,8 @@ mod host_dependency;
 mod inspection;
 mod inspection_contract;
 mod job_attempt_state;
+#[cfg(feature = "runtime-contract")]
+pub mod release_dispatch;
 pub(crate) use job_attempt_state::AttemptLifecycleContract;
 #[cfg(feature = "transactional-runtime")]
 mod lifecycle_locks;
@@ -35,6 +37,8 @@ mod registry_storage;
 #[cfg(feature = "operator-tools")]
 mod repair;
 mod reservation_state;
+#[cfg(feature = "postgres-registry-admission")]
+pub(crate) use reservation_state::ReservationContract;
 mod supervisor;
 mod types;
 mod windows;
@@ -120,21 +124,22 @@ pub use types::{
     ArtifactContentReadResult, ArtifactContentRequest, ArtifactDescriptor, ArtifactReadRequest,
     ArtifactReadResult, AttemptState, AttemptTerminationIntent, CredentialAuthority,
     CredentialBindingRequest, EffectiveExecutionLimits, EffectiveStepTimeout, ExecutionBudget,
-    ExecutionProfile, ExecutionProposal, ExecutionProviderContract, ExecutionProviderSnapshot,
-    ExecutionStepProposal, ExecutionTarget, ForeignReference, HostDependencyBinding,
-    InputAuthority, InputBindingRequest, JobCancelRequest, JobDesiredState, JobObservation,
-    JobObserveRequest, JobObserveWaitUntil, JobResolution, JobRunProposal, ReservationState,
-    RuntimeCapabilities, RuntimeDeliveryDisposition, RuntimeExecutionTargetCapability,
-    RuntimeJobListCursor, RuntimeJobListRequest, RuntimeJobListResult, RuntimeJobSummary,
-    RuntimeNodeIdentity, RuntimeNodePlatform, RuntimeReleaseAdmission, RuntimeReleaseContract,
-    RuntimeReleaseDisposition, RuntimeReleaseGetRequest, RuntimeReleaseProjection,
-    RuntimeReleaseRequest, RuntimeWorkspaceGetRequest, RuntimeWorkspaceIssue,
-    RuntimeWorkspaceIssueStage, RuntimeWorkspaceListCursor, RuntimeWorkspaceListRequest,
-    RuntimeWorkspaceListResult, RuntimeWorkspaceSummary, WindowsAuthority,
-    WindowsExecutionContextRequest, WindowsExecutionIdentity, WindowsPayloadPrivilege,
-    CLIENT_REQUEST_ID_MAX_LENGTH, CLIENT_REQUEST_ID_MIN_LENGTH, CLIENT_REQUEST_ID_PATTERN,
-    LOGICAL_ID_MAX_LENGTH, LOGICAL_ID_MIN_LENGTH, LOGICAL_ID_PATTERN, MAX_TASK_TAIL_BYTES,
-    MAX_TASK_WAIT_MS, RUNTIME_SCHEMA_VERSION,
+    ExecutionBudgetProposal, ExecutionProfile, ExecutionProposal, ExecutionProviderContract,
+    ExecutionProviderSnapshot, ExecutionStepProposal, ExecutionTarget, ForeignReference,
+    HostDependencyBinding, InputAuthority, InputBindingRequest, JobCancelRequest, JobDesiredState,
+    JobObservation, JobObserveRequest, JobObserveWaitUntil, JobResolution, JobRunProposal,
+    ReservationState, RuntimeCapabilities, RuntimeDeliveryDisposition,
+    RuntimeExecutionTargetCapability, RuntimeJobListCursor, RuntimeJobListRequest,
+    RuntimeJobListResult, RuntimeJobSummary, RuntimeNodeIdentity, RuntimeNodePlatform,
+    RuntimeReleaseAdmission, RuntimeReleaseContract, RuntimeReleaseDisposition,
+    RuntimeReleaseGetRequest, RuntimeReleaseProjection, RuntimeReleaseRequest,
+    RuntimeWorkspaceGetRequest, RuntimeWorkspaceIssue, RuntimeWorkspaceIssueStage,
+    RuntimeWorkspaceListCursor, RuntimeWorkspaceListRequest, RuntimeWorkspaceListResult,
+    RuntimeWorkspaceSummary, WindowsAuthority, WindowsExecutionContextRequest,
+    WindowsExecutionIdentity, WindowsPayloadPrivilege, CLIENT_REQUEST_ID_MAX_LENGTH,
+    CLIENT_REQUEST_ID_MIN_LENGTH, CLIENT_REQUEST_ID_PATTERN, LOGICAL_ID_MAX_LENGTH,
+    LOGICAL_ID_MIN_LENGTH, LOGICAL_ID_PATTERN, MAX_TASK_TAIL_BYTES, MAX_TASK_WAIT_MS,
+    RUNTIME_SCHEMA_VERSION,
 };
 #[cfg(not(any(test, feature = "operator-tools")))]
 pub(crate) use types::{ArtifactRegistration, TerminalCommit};

@@ -1,0 +1,10 @@
+{
+  "symbol": "QQQUSDT",
+  "stream": "finance-qqqusdt-usd-m-hourly-v2",
+  "signal": "hourly-directional-v2",
+  "lot": "0.01",
+  "clip_lots": 2,
+  "taker_fee": "0.000400",
+  "maker_fee": "0",
+  "fees_observed_at_ms": 1797091455117
+}

@@ -9,6 +9,20 @@ use super::{
 };
 use crate::runtime::artifact_release_state::ReleaseStateContract;
 
+// ReleaseEffects are externally consumed and never dispatched by a generic
+// Runner. Still bind their plan and Attempt carrier to the actual host
+// platform, using the existing native PG naming convention.
+fn release_effect_platform(attempt: &str, windows: bool) -> (ExecutionTarget, String) {
+    if windows {
+        (ExecutionTarget::WindowsNative, format!("Ordivon.{attempt}"))
+    } else {
+        (
+            ExecutionTarget::LocalLinux,
+            format!("ordivon-pg-{attempt}.service"),
+        )
+    }
+}
+
 impl PgRuntime {
     pub fn admit_runtime_release_effect(
         &self,
@@ -67,6 +81,8 @@ impl PgRuntime {
         });
         // Avoid accidental later mutation of the identity-bound snapshot.
         let snapshot_json = encode(&snapshot)?;
+        let attempt = format!("attempt-{}", Uuid::now_v7());
+        let (execution_target, unit_name) = release_effect_platform(&attempt, cfg!(windows));
         let plan = RuntimeExecutionPlan {
             schema_version: 1,
             workspace_id: request.workspace_id.clone(),
@@ -85,7 +101,7 @@ impl PgRuntime {
             steps: Vec::new(),
             budget: ExecutionBudget::default(),
             execution_profile: ExecutionProfile::TrustedLocal,
-            execution_target: ExecutionTarget::LocalLinux,
+            execution_target,
             windows_authority: WindowsAuthority::Limited,
             windows_context: None,
             windows_execution_context: None,
@@ -105,7 +121,6 @@ impl PgRuntime {
                 provider_digest: &operator_digest,
             },
         );
-        let attempt = format!("attempt-{}", Uuid::now_v7());
         let token = universal::sha256_bytes(
             format!("runtime-release-launch-v1\0{attempt}\0{operation_digest}").as_bytes(),
         );
@@ -130,7 +145,7 @@ impl PgRuntime {
                 .join(&attempt)
                 .to_string_lossy()
                 .into_owned(),
-            unit_name: format!("ordivon-pg-{attempt}.service"),
+            unit_name,
             global_limit: 0,
             created_at_ms: now()?,
             expected_source_sha256: self.config.source_sha256.clone(),
@@ -175,5 +190,26 @@ impl PgRuntime {
             client_request_id: request.client_request_id.clone(),
         })?;
         Ok(RuntimeReleaseAdmission { replayed, release })
+    }
+}
+
+#[cfg(test)]
+mod platform_identity_tests {
+    use super::*;
+
+    #[test]
+    fn external_release_effect_uses_native_pg_platform_identity() {
+        let attempt = "attempt-release-platform";
+        assert_eq!(
+            release_effect_platform(attempt, false),
+            (
+                ExecutionTarget::LocalLinux,
+                format!("ordivon-pg-{attempt}.service")
+            )
+        );
+        assert_eq!(
+            release_effect_platform(attempt, true),
+            (ExecutionTarget::WindowsNative, format!("Ordivon.{attempt}"))
+        );
     }
 }

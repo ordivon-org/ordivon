@@ -3,13 +3,10 @@ from __future__ import annotations
 from dataclasses import replace
 import unittest
 
-from ordivon_harness.completion import (
-    decode_structured_completion_result,
-    encode_structured_completion_result,
-)
+from ordivon_harness.completion import decode_structured_completion_result
 from ordivon_harness.core_contracts import STRUCTURED_COMPLETION_MODE
 from ordivon_harness.standalone import HarnessCognitionSeed, HarnessCognitionSeedSource
-from ordivon_harness.ordivon.model import AgentRunConclusion
+from ordivon_harness.ordivon.model import AgentRunConclusion, AgentStructuredResult
 from ordivon_harness.working_view import HarnessWorkingViewSource
 
 from tests.test_p0_core_contracts import contract
@@ -106,10 +103,8 @@ class ProceduralCapitalP1Tests(unittest.TestCase):
         result = candidate_result()
         conclusion = AgentRunConclusion(
             status="candidate_completed",
-            summary=encode_structured_completion_result(
-                run_contract.completion_contract,
-                result,
-            ),
+            summary="Procedure candidate",
+            structured_result=AgentStructuredResult(result),
             evidence_refs=("evidence:held-out-repair-acceptance",),
         )
 
@@ -131,10 +126,8 @@ class ProceduralCapitalP1Tests(unittest.TestCase):
         run_contract = procedure_candidate_contract("unresolved")
         conclusion = AgentRunConclusion(
             status="candidate_completed",
-            summary=encode_structured_completion_result(
-                run_contract.completion_contract,
-                candidate_result(),
-            ),
+            summary="Procedure candidate",
+            structured_result=AgentStructuredResult(candidate_result()),
             evidence_refs=("evidence:partial",),
             unresolved_unknowns=("held-out repair effect remains unknown",),
         )
@@ -145,10 +138,8 @@ class ProceduralCapitalP1Tests(unittest.TestCase):
         run_contract = procedure_candidate_contract("no-evidence")
         conclusion = AgentRunConclusion(
             status="candidate_completed",
-            summary=encode_structured_completion_result(
-                run_contract.completion_contract,
-                candidate_result(),
-            ),
+            summary="Procedure candidate",
+            structured_result=AgentStructuredResult(candidate_result()),
         )
         with self.assertRaisesRegex(ValueError, "requires independent procedure evidence"):
             external_promote(run_contract, conclusion)

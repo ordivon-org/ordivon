@@ -56,42 +56,68 @@ mod compatibility_tests {
     use super::*;
 
     #[test]
-    fn all_tools_when_no_selection() {
-        assert_eq!(select_tool_indices(&["a", "b"], None), Ok(vec![0, 1]));
+    fn ordered_projection_matches_finite_sequence_model() {
+        let alphabet = ["a", "b", "读取", "z"];
+        let mut sequences = vec![vec![]];
+        let mut level = sequences.clone();
+        for _ in 0..3 {
+            level = level
+                .iter()
+                .flat_map(|prefix| {
+                    alphabet.map(|name| {
+                        let mut next = prefix.clone();
+                        next.push(name);
+                        next
+                    })
+                })
+                .collect();
+            sequences.extend(level.iter().cloned());
+        }
+        assert_eq!(sequences.len(), 85);
+        for catalog in &sequences {
+            assert_eq!(
+                select_tool_indices(catalog, None),
+                Ok((0..catalog.len()).collect())
+            );
+            for selected in &sequences {
+                let expected = if selected
+                    .iter()
+                    .enumerate()
+                    .any(|(i, n)| selected[..i].contains(n))
+                {
+                    Err(ToolSelectionError::DuplicateSelectedNames)
+                } else {
+                    let mut missing: Vec<_> = selected
+                        .iter()
+                        .filter(|n| !catalog.contains(n))
+                        .map(|n| n.to_string())
+                        .collect();
+                    missing.sort();
+                    if missing.is_empty() {
+                        Ok((0..catalog.len())
+                            .filter(|&i| selected.contains(&catalog[i]))
+                            .collect())
+                    } else {
+                        Err(ToolSelectionError::OutsideAdmittedSurface(missing))
+                    }
+                };
+                assert_eq!(
+                    select_tool_indices(catalog, Some(selected)),
+                    expected,
+                    "catalog={catalog:?}, selection={selected:?}"
+                );
+            }
+        }
     }
+
     #[test]
-    fn explicitly_empty_selection() {
-        assert_eq!(select_tool_indices(&["a"], Some(&[])), Ok(vec![]));
-    }
-    #[test]
-    fn selected_tools_preserve_admitted_order() {
-        assert_eq!(
-            select_tool_indices(&["a", "b", "c"], Some(&["c", "a"])),
-            Ok(vec![0, 2])
-        );
-    }
-    #[test]
-    fn repeated_selected_tool_is_rejected() {
-        assert_eq!(
-            select_tool_indices(&["read"], Some(&["read", "read"])),
-            Err(ToolSelectionError::DuplicateSelectedNames)
-        );
-    }
-    #[test]
-    fn missing_tools_are_sorted_and_rejected() {
-        assert_eq!(
-            select_tool_indices(&["read"], Some(&["z", "write"])),
-            Err(ToolSelectionError::OutsideAdmittedSurface(vec![
-                "write".into(),
-                "z".into()
-            ]))
-        );
-    }
-    #[test]
-    fn unicode_tool_name_is_exact() {
-        assert_eq!(
-            select_tool_indices(&["读取", "write"], Some(&["读取"])),
-            Ok(vec![0])
-        );
+    fn error_display_preserves_diagnostic_information() {
+        assert!(!ToolSelectionError::DuplicateSelectedNames
+            .to_string()
+            .trim()
+            .is_empty());
+        let diagnostic =
+            ToolSelectionError::OutsideAdmittedSurface(vec!["读取".into(), "z".into()]).to_string();
+        assert!(diagnostic.contains("读取") && diagnostic.contains("z"));
     }
 }

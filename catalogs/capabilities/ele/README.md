@@ -20,7 +20,7 @@ Working-tree and index edits are intentionally excluded until committed:
 | `catalogs/knowledge/evidence/{analysis,acceptance}/*.json` | Analysis and acceptance evidence, retaining their original scope |
 | `catalogs/capabilities/authority-map-r1.md` and `RESEARCH_CAPABILITY_PACKAGE_R1.md` | Existing authority and package study |
 | `capabilities/artifact/docs/ARTIFACT_*DECOMPOSITION*.md` | Artifact decomposition and redecomposition waves, retaining their dated/PLANNING standing |
-| Named studies in `capabilities/preservation/docs/`, `domains/capital/docs/`, `profiles/research/tool-qualification/` | Preservation external composition, Finance project qualification, Research tool evidence |
+| Named studies in `capabilities/preservation/docs/`, `domains/finance/docs/`, `profiles/research/tool-qualification/` | Preservation external composition, Finance project qualification, Research tool evidence |
 | Named comparisons in `platform/network/docs/`, `services/harness/docs/` | Network decision matrix and Harness architecture/provider comparisons |
 | `capabilities/media/research/expression/*.md` | Media research and conceptual models, not production release truth |
 

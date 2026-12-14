@@ -98,42 +98,141 @@ fn release_request_contract_preserves_exact_identity_inputs() {
 }
 
 #[test]
-fn release_receipt_missing_is_unresolved_until_job_terminal() {
+fn release_receipt_prefix_trace_preserves_observation_and_completion_laws() {
+    use AttemptState as A;
+    use JobResolution as J;
+    use RuntimeReleaseDisposition as D;
+
     let request = release_request();
-    let missing_receipt_root = tempfile::tempdir().unwrap();
-    let binding = RuntimeReleaseEffectBinding {
-        contract: RuntimeReleaseContract::RuntimeReleaseV1,
-        effect_id: runtime_release_effect_id(&request),
-        request_digest: runtime_release_request_identity_digest(&request).unwrap(),
-        workspace_id: request.workspace_id.clone(),
-        commit: request.commit.clone(),
-        candidate_manifest_digest: request.candidate_manifest_digest.clone(),
-        expected_tool_count: request.expected_tool_count,
-        receipt_path: missing_receipt_root
-            .path()
-            .join("absent-effect-directory")
-            .to_string_lossy()
-            .into_owned(),
-    };
-    let unresolved =
-        ReleaseStateContract::inspect_receipt(&binding, None, Some(AttemptState::Accepted))
+    // The persisted Job/Attempt pairs are deliberately independent of
+    // the filesystem prefix. Process termination is not receipt completion.
+    let pending = [
+        (None, D::InProgress),
+        (Some(A::Accepted), D::Admitted),
+        (Some(A::Starting), D::InProgress),
+        (Some(A::Running), D::InProgress),
+        (Some(A::Stopping), D::InProgress),
+        (Some(A::Recovering), D::InProgress),
+    ];
+    let terminal = [
+        (J::Succeeded, A::Succeeded),
+        (J::Failed, A::Failed),
+        (J::TimedOut, A::TimedOut),
+        (J::Cancelled, A::Cancelled),
+        (J::Lost, A::Lost),
+        (J::Orphaned, A::Orphaned),
+    ];
+    let missing = [
+        "RELEASE_RECEIPT_MISSING_AFTER_JOB_TERMINAL",
+        "RELEASE_EFFECT_REQUEST_MISSING_AFTER_JOB_TERMINAL",
+        "RELEASE_RESULT_MISSING_AFTER_JOB_TERMINAL",
+    ];
+
+    // Two independently located fixtures must project the same facts.
+    // Each prefix is observed twice, without any intervening write.
+    for _ in 0..2 {
+        let root = tempfile::tempdir().unwrap();
+        let receipt = root.path().join("receipt");
+        let binding = RuntimeReleaseEffectBinding {
+            contract: RuntimeReleaseContract::RuntimeReleaseV1,
+            effect_id: runtime_release_effect_id(&request),
+            request_digest: runtime_release_request_identity_digest(&request).unwrap(),
+            workspace_id: request.workspace_id.clone(),
+            commit: request.commit.clone(),
+            candidate_manifest_digest: request.candidate_manifest_digest.clone(),
+            expected_tool_count: request.expected_tool_count,
+            receipt_path: receipt.to_string_lossy().into_owned(),
+        };
+        let effect = serde_json::json!({
+            "contract": "runtime_release_v1",
+            "effectId": binding.effect_id,
+            "requestDigest": binding.request_digest,
+            "commit": binding.commit,
+            "candidateManifestDigest": binding.candidate_manifest_digest,
+            "expectedToolCount": binding.expected_tool_count,
+        });
+        for (stage, issue) in missing.into_iter().enumerate() {
+            match stage {
+                0 => {}
+                1 => std::fs::create_dir(&receipt).unwrap(),
+                2 => std::fs::write(
+                    receipt.join("effect-request.json"),
+                    serde_json::to_vec(&effect).unwrap(),
+                )
+                .unwrap(),
+                _ => unreachable!(),
+            }
+            for _ in 0..2 {
+                for (attempt, disposition) in &pending {
+                    let observed =
+                        ReleaseStateContract::inspect_receipt(&binding, None, *attempt).unwrap();
+                    assert_eq!(
+                        &observed.disposition, disposition,
+                        "prefix {stage}, {attempt:?}"
+                    );
+                    assert!(!observed.terminal && !observed.available);
+                    assert!(observed.digest.is_none() && observed.issue.is_none());
+                    assert!(
+                        observed.deployed_tool_count.is_none()
+                            && observed.tool_catalog_digest.is_none()
+                            && observed.rollback_status.is_none()
+                    );
+                }
+                for (resolution, attempt) in terminal {
+                    let observed = ReleaseStateContract::inspect_receipt(
+                        &binding,
+                        Some(resolution),
+                        Some(attempt),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        observed.disposition,
+                        D::ReconciliationRequired,
+                        "prefix {stage}, {resolution:?}"
+                    );
+                    assert!(!observed.terminal && !observed.available);
+                    assert_eq!(observed.issue.as_deref(), Some(issue));
+                    assert!(
+                        observed.digest.is_none()
+                            && observed.deployed_tool_count.is_none()
+                            && observed.tool_catalog_digest.is_none()
+                            && observed.rollback_status.is_none()
+                    );
+                }
+            }
+        }
+
+        // An actual fixture result file completes the observation prefix;
+        // this is a receipt-projection test, not a physical installation.
+        let result = serde_json::json!({
+            "status": "deployed",
+            "commit": binding.commit,
+            "releaseEffect": effect,
+            "probe": {
+                "toolCount": binding.expected_tool_count,
+                "toolCatalogDigest": format!("sha256:{}", "c".repeat(64)),
+            }
+        });
+        let bytes = serde_json::to_vec(&result).unwrap();
+        std::fs::write(receipt.join("result.json"), &bytes).unwrap();
+        let expected_digest = crate::universal::sha256_bytes(&bytes);
+        for _ in 0..2 {
+            let observed = ReleaseStateContract::inspect_receipt(
+                &binding,
+                Some(J::Succeeded),
+                Some(A::Succeeded),
+            )
             .unwrap();
-    assert_eq!(unresolved.disposition, RuntimeReleaseDisposition::Admitted);
-    assert!(!unresolved.terminal);
-    let terminal = ReleaseStateContract::inspect_receipt(
-        &binding,
-        Some(JobResolution::Failed),
-        Some(AttemptState::Failed),
-    )
-    .unwrap();
-    assert_eq!(
-        terminal.disposition,
-        RuntimeReleaseDisposition::ReconciliationRequired
-    );
-    assert_eq!(
-        terminal.issue.as_deref(),
-        Some("RELEASE_RECEIPT_MISSING_AFTER_JOB_TERMINAL")
-    );
+            assert_eq!(observed.disposition, D::Deployed);
+            assert!(observed.terminal && observed.available);
+            assert_eq!(observed.digest.as_deref(), Some(expected_digest.as_str()));
+            assert_eq!(
+                observed.deployed_tool_count,
+                Some(binding.expected_tool_count)
+            );
+            assert!(observed.issue.is_none());
+        }
+    }
 }
 
 /// Assert user-visible release facts using actual receipt files, not source

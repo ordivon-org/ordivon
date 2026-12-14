@@ -1,56 +1,36 @@
 //! Preserve real consumer behavior; test placement is not a production contract.
 use super::*;
 
-#[test]
-fn stale_scan_cannot_regress_fence_after_concurrent_advance_and_aba() {
-    let x = (10, "job-010".to_string());
-    let y = (110, "job-110".to_string());
-    let z = (210, "job-210".to_string());
-    let mut cursor = ReconciliationCursor {
-        key: Some(x.clone()),
-        upper_fence: Some(z.clone()),
-        generation: 0,
-    };
-    let stale = cursor.clone();
-    assert!(advance_reconciliation_cursor(
-        &mut cursor,
-        0,
-        Some(y.clone()),
-        Some(z.clone())
-    ));
-    assert!(advance_reconciliation_cursor(
-        &mut cursor,
-        1,
-        Some(z.clone()),
-        Some(z.clone())
-    ));
-    assert!(!advance_reconciliation_cursor(
-        &mut cursor,
-        stale.generation,
-        None,
-        None
-    ));
-    assert_eq!(cursor.key, Some(z.clone()));
-    assert_eq!(cursor.upper_fence, Some(z.clone()));
-
-    // Exact fence reached: the next epoch starts at the oldest row.
-    assert!(advance_reconciliation_cursor(&mut cursor, 2, None, None));
-    let old_reset = cursor.clone();
-    assert!(advance_reconciliation_cursor(
-        &mut cursor,
-        3,
-        Some(x.clone()),
-        Some(z.clone())
-    ));
-    assert!(advance_reconciliation_cursor(&mut cursor, 4, None, None));
-    assert!(!advance_reconciliation_cursor(
-        &mut cursor,
-        old_reset.generation,
-        Some(y),
-        Some(z)
-    ));
-    assert!(cursor.key.is_none());
-    assert!(cursor.upper_fence.is_none());
+proptest::proptest! {
+    #[test]
+    fn recovery_model_scan_receipts_advance_only_their_generation(
+        initial in proptest::prop_oneof![proptest::strategy::Just(0u64), proptest::strategy::Just(u64::MAX - 1)],
+        steps in proptest::collection::vec((0usize..4, 0u8..4), 1..40),
+    ) {
+        // Each slot represents a reader holding an earlier snapshot. A page
+        // may reset to the epoch origin; identical page keys are not identity.
+        let mut readers = [initial; 4];
+        let mut slot = ReconciliationCursor { generation: initial, ..Default::default() };
+        let mut revision = u128::from(initial);
+        let mut expected = (None, None);
+        for (reader, op) in steps {
+            if op == 0 {
+                readers[reader] = slot.generation;
+                continue;
+            }
+            let proposed = (op != 1).then(|| (i64::from(op), format!("job-{op}")));
+            let fence = proposed.as_ref().map(|_| (9, "job-9".to_owned()));
+            let valid = u128::from(readers[reader]) == revision && revision < u128::from(u64::MAX);
+            let accepted = advance_reconciliation_cursor(&mut slot, readers[reader], proposed.clone(), fence.clone());
+            proptest::prop_assert_eq!(accepted, valid);
+            if valid {
+                revision += 1;
+                expected = (proposed, fence);
+            }
+            proptest::prop_assert_eq!(u128::from(slot.generation), revision);
+            proptest::prop_assert_eq!((&slot.key, &slot.upper_fence), (&expected.0, &expected.1));
+        }
+    }
 }
 
 /// CurrentAttempt is a committed Job pointer: a newer numbered attempt

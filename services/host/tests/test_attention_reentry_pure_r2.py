@@ -8,7 +8,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from ordivon_host_v2.attention_reentry import project_reentry, reentry_topic_refs
@@ -36,102 +36,6 @@ def _delta(events: list[dict], *, has_more: bool = False) -> dict:
     }
 
 
-def test_projection_is_pure_grouped_navigation_not_completion_or_priority() -> None:
-    events = [
-        _event(3, kind="topic", ref="topic:a", reason="mentioned"),
-        _event(4, kind="work", ref="work:a", reason="followed_work"),
-        _event(5, kind="topic", ref="topic:a", reason="replied_to_me"),
-        _event(6, kind="topic", ref="topic:b", reason="followed_topic"),
-    ]
-    delta = _delta(events)
-    original = deepcopy(delta)
-    cursors = {"topic:a": 3}
-    result = project_reentry(
-        delta, actor_ref="actor:a", after_sequence=2, cursors=cursors, max_bytes=100000
-    )
-    assert delta == original
-    assert result["items"] == [
-        {
-            "navigationKind": "topic",
-            "navigationRef": "topic:a",
-            "latestChangeSequence": 5,
-            "eventKinds": ["message"],
-            "reasons": ["mentioned", "replied_to_me"],
-            "eventCount": 2,
-            "resumeAfterSequence": 3,
-        },
-        {
-            "navigationKind": "work",
-            "navigationRef": "work:a",
-            "latestChangeSequence": 4,
-            "eventKinds": ["message"],
-            "reasons": ["followed_work"],
-            "eventCount": 1,
-        },
-        {
-            "navigationKind": "topic",
-            "navigationRef": "topic:b",
-            "latestChangeSequence": 6,
-            "eventKinds": ["message"],
-            "reasons": ["followed_topic"],
-            "eventCount": 1,
-            "resumeAfterSequence": 0,
-        },
-    ]
-    assert result["rawEventCount"] == 4
-    assert result["nextAfterSequence"] == 100
-    assert result["hasMore"] is False
-    assert result["rankingApplied"] is False
-    assert reentry_topic_refs(events) == ["topic:a", "topic:b"]
-
-
-def test_trimming_preserves_exact_prefix_and_never_forgets_more_events() -> None:
-    events = [
-        _event(i, kind="topic", ref=f"topic:{i}:" + ("x" * 90), reason="followed_topic")
-        for i in range(1, 9)
-    ]
-    delta = _delta(events)
-    full = project_reentry(
-        delta, actor_ref="actor:a", after_sequence=0, cursors={}, max_bytes=100000
-    )
-    first = project_reentry(
-        _delta(events[:1], has_more=True),
-        actor_ref="actor:a", after_sequence=0, cursors={}, max_bytes=100000,
-    )
-    assert len(canonical_bytes(first)) < len(canonical_bytes(full))
-    budget = len(canonical_bytes(first)) + 10
-    trimmed = project_reentry(
-        delta, actor_ref="actor:a", after_sequence=0, cursors={}, max_bytes=budget
-    )
-    assert 1 <= trimmed["rawEventCount"] < len(events)
-    assert trimmed["hasMore"] is True
-    assert trimmed["nextAfterSequence"] == events[trimmed["rawEventCount"] - 1]["changeSequence"]
-    assert len(canonical_bytes(trimmed)) <= budget
-    assert [i["navigationRef"] for i in trimmed["items"]] == [
-        e["navigationRef"] for e in events[:trimmed["rawEventCount"]]
-    ]
-
-
-def test_too_small_byte_budget_refuses_to_drop_first_navigation_event() -> None:
-    delta = _delta([_event(1, kind="topic", ref="topic:a", reason="mentioned")])
-    with pytest.raises(ValueError, match="cannot fit one re-entry navigation item"):
-        project_reentry(
-            delta, actor_ref="actor:a", after_sequence=0, cursors={}, max_bytes=10
-        )
-
-
-def test_zero_events_do_not_invent_ack_or_advance_beyond_owner_horizon() -> None:
-    result = project_reentry(
-        _delta([]), actor_ref="actor:a", after_sequence=99, cursors={}, max_bytes=100000
-    )
-    assert result["items"] == []
-    assert result["rawEventCount"] == 0
-    assert result["nextAfterSequence"] == 100
-    assert result["snapshotHighSequence"] == 200
-    assert result["hasMore"] is False
-    assert reentry_topic_refs([]) == []
-
-
 # Normative behavior at the pure consumer seam, not a replica of the
 # production binary search or of the database's relevance selection.
 def _expected_prefix(delta, count, actor, after, cursors):
@@ -150,6 +54,7 @@ def _expected_prefix(delta, count, actor, after, cursors):
         }
         if kind == "topic":
             item["resumeAfterSequence"] = cursors.get(ref, 0)
+            item["resumeCursor"] = {"topicRef": ref, "afterSequence": cursors.get(ref, 0)}
         items.append(item)
     trimmed = count != len(delta["events"])
     return {
@@ -162,6 +67,10 @@ def _expected_prefix(delta, count, actor, after, cursors):
         "rawEventCount": count,
         "hasMore": trimmed or delta["hasMore"],
         "nextAfterSequence": prefix[-1]["changeSequence"] if trimmed else delta["nextAfterSequence"],
+        "nextCursor": {
+            "actorRef": actor,
+            "afterSequence": prefix[-1]["changeSequence"] if trimmed else delta["nextAfterSequence"],
+        },
         "rankingApplied": False,
         "truthBoundary": "rebuildable re-entry navigation only; no score, priority, assignment, scheduling, or foreign truth ownership",
     }
@@ -203,12 +112,43 @@ def _ordered_delta(draw):
     return delta, after, cursors
 
 
-@settings(max_examples=120, deadline=None)
-@given(_ordered_delta(), st.integers(0, 10000))
-def test_reentry_is_maximal_lossless_prefix_under_exact_wire_budget(case, sampled_budget):
+# Preserve the original two fixed regressions as examples of the same oracle.
+_TRIM_EVENTS = [
+    _event(i, kind="topic", ref=f"topic:{i}:" + ("x" * 90), reason="followed_topic")
+    for i in range(1, 9)
+]
+_TRIM_BUDGET = len(canonical_bytes(
+    _expected_prefix(_delta(_TRIM_EVENTS[:1], has_more=True), 1, "actor:a", 0, {})
+)) + 10
+
+
+@settings(max_examples=120, deadline=None, derandomize=True)
+@given(_ordered_delta(), st.integers(0, 10000), st.sampled_from(["actor:a", "actor:agent:独立消费者"]))
+@example(case=(_delta(_TRIM_EVENTS), 0, {}), sampled_budget=_TRIM_BUDGET, actor="actor:a")
+@example(case=(_delta([_event(1, kind="topic", ref="topic:a", reason="mentioned")]), 0, {}),
+         sampled_budget=10, actor="actor:a")
+@example(case=(_delta([
+    _event(3, kind="topic", ref="topic:a", reason="mentioned"),
+    _event(4, kind="work", ref="work:a", reason="followed_work"),
+    _event(5, kind="topic", ref="topic:a", reason="replied_to_me"),
+    _event(6, kind="topic", ref="topic:b", reason="followed_topic"),
+]), 2, {"topic:a": 3}), sampled_budget=100000, actor="actor:agent:独立消费者")
+@example(case=(_delta([]), 99, {}), sampled_budget=100000, actor="actor:agent:独立消费者")
+def test_reentry_is_maximal_lossless_prefix_under_exact_wire_budget(case, sampled_budget, actor):
     delta, after, cursors = case
-    actor = "actor:agent:独立消费者"
+    delta = dict(delta, actorRef=actor, afterSequence=after)
     before = deepcopy((delta, cursors))
+    events = delta["events"]
+    # The query consumer needs exactly the distinct Topic references.
+    expected_refs = sorted(dict.fromkeys(
+        event["navigationRef"] for event in events if event["navigationKind"] == "topic"
+    ))
+    assert reentry_topic_refs(events) == expected_refs
+    assert reentry_topic_refs(list(reversed(events))) == expected_refs
+    cut = len(events) // 2
+    assert sorted(set(reentry_topic_refs(events[:cut])) |
+                  set(reentry_topic_refs(events[cut:]))) == expected_refs
+    assert reentry_topic_refs(events + events) == expected_refs
     counts = range(1, len(delta["events"]) + 1) if delta["events"] else [0]
     alternatives = [_expected_prefix(delta, n, actor, after, cursors) for n in counts]
     lengths = [len(canonical_bytes(candidate)) for candidate in alternatives]
@@ -218,10 +158,10 @@ def test_reentry_is_maximal_lossless_prefix_under_exact_wire_budget(case, sample
     for budget in sorted({sampled_budget, *(size + step for size in lengths for step in (-1, 0, 1))}):
         fits = [candidate for candidate, size in zip(alternatives, lengths) if size <= budget]
         if not fits:
-            with pytest.raises(ValueError, match="cannot fit"):
-                project_reentry(delta, actor_ref=actor, after_sequence=after, cursors=cursors, max_bytes=budget)
+            with pytest.raises(ValueError, match="cannot fit one re-entry navigation item"):
+                project_reentry(delta, cursors=cursors, max_bytes=budget)
         else:
-            result = project_reentry(delta, actor_ref=actor, after_sequence=after, cursors=cursors, max_bytes=budget)
+            result = project_reentry(delta, cursors=cursors, max_bytes=budget)
             assert result == fits[-1]
             assert len(canonical_bytes(result)) <= budget
         assert (delta, cursors) == before
@@ -242,6 +182,7 @@ def test_full_limit_reentry_matches_independent_prefix_oracle(shape):
     delta = {"events": events, "hasMore": False, "nextAfterSequence": 2000,
              "snapshotHighSequence": 2000}
     actor, after = "actor:汉𠀀", 899
+    delta.update(actorRef=actor, afterSequence=after)
     cursors = {event["navigationRef"]: 2**53-1 for event in events[::7]}
     expected = [_expected_prefix(delta, n, actor, after, cursors) for n in range(1, 501)]
     lengths = [len(canonical_bytes(candidate)) for candidate in expected]
@@ -250,10 +191,8 @@ def test_full_limit_reentry_matches_independent_prefix_oracle(shape):
         fits = [v for v, size in zip(expected, lengths, strict=True) if size <= budget]
         if not fits:
             with pytest.raises(ValueError, match="cannot fit"):
-                project_reentry(delta, actor_ref=actor, after_sequence=after,
-                                cursors=cursors, max_bytes=budget)
+                project_reentry(delta, cursors=cursors, max_bytes=budget)
         else:
-            result = project_reentry(delta, actor_ref=actor, after_sequence=after,
-                                     cursors=cursors, max_bytes=budget)
+            result = project_reentry(delta, cursors=cursors, max_bytes=budget)
             assert result == fits[-1]
             assert len(canonical_bytes(result)) <= budget

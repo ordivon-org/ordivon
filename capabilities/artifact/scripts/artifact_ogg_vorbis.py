@@ -19,10 +19,8 @@ PLAYWRIGHT_BROWSERS_ROOT=Path(os.environ.get('ARTIFACT_PLAYWRIGHT_BROWSERS_PATH'
 
 def run(a:list[str],*,timeout=120,env=None): return subprocess.run(a,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False,timeout=timeout,env=env)
 def sha_file(p:Path):
- h=hashlib.sha256()
- with p.open('rb') as f:
-  for c in iter(lambda:f.read(1024*1024),b''):h.update(c)
- return h.hexdigest()
+ with p.open("rb") as stream:
+     return hashlib.file_digest(stream, "sha256").hexdigest()
 def sha_bytes(b:bytes): return hashlib.sha256(b).hexdigest()
 def canonical(v:Any): return hashlib.sha256(json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
 def fact(p:Path): return {'path':str(p.resolve()),'name':p.name,'size':p.stat().st_size,'sha256':sha_file(p)}

@@ -301,3 +301,65 @@ def test_last_exact_work_revision_commits_replays_and_cannot_overflow():
         assert conn.execute(
             "SELECT count(*) FROM command_receipts WHERE client_request_id=%s", (rejected,)
         ).fetchone() == (0,)
+
+
+
+@pytest.mark.parametrize(
+    ("head_state", "predecessor", "reason", "action"),
+    [
+        ("open", 3, "expected_revision_ahead", "wait-for-work-revision-and-revalidate"),
+        ("open", 1, "expected_revision_stale", "reread-current-work-and-reconcile"),
+        ("completed", 2, "work_terminal", "stop-new-work-snapshot-commits"),
+        ("abandoned", 1, "work_terminal", "stop-new-work-snapshot-commits"),
+    ],
+)
+def test_commit_rejection_is_bound_to_the_locked_head_and_exact_proposal(
+    head_state, predecessor, reason, action
+):
+    from ordivon_host_v2.canonical_json import canonical_digest
+    from ordivon_host_v2.mcp_domain_errors import _domain_error_payload
+
+    h = History()
+    h.call(Transition(1, "head", 0, head_state), h.key())
+    proposed = Transition(predecessor, "candidate", 1, "open")
+    key = h.key()
+    with pytest.raises(ConflictError) as caught:
+        h.call(proposed, key)
+    # Human wording is incidental. The machine witness must survive a translation.
+    caught.value.args = ("translated conflict",)
+    evidence = _domain_error_payload(caught.value)
+    expected_digest = canonical_digest({
+        "operation": "work.snapshot.commit", "workRef": h.ref,
+        "expectedRevision": predecessor, "snapshot": payload("candidate"),
+        "actorRef": h.actors[1], "state": "open",
+    })
+    assert evidence["reason"] == reason
+    assert evidence["suggestedAction"] == action
+    assert evidence["operation"] == "work.snapshot.commit"
+    assert evidence["resourceRef"] == h.ref
+    assert evidence["expectedRevision"] == predecessor
+    assert evidence["observedCurrentRevision"] == 2
+    assert evidence["observedWorkState"] == head_state
+    assert evidence["requestDigest"] == expected_digest
+    assert evidence["retryable"] is False
+    assert h.store.get_work(h.ref)["revision"] == 2
+    if reason == "expected_revision_ahead":
+        # Same words and generation do not make another actor or proposal identical.
+        other = []
+        for changed in (
+            Transition(predecessor, "candidate", 0, "open"),
+            Transition(predecessor, "different", 1, "open"),
+        ):
+            with pytest.raises(ConflictError) as different:
+                h.call(changed, h.key())
+            other.append(_domain_error_payload(different.value)["requestDigest"])
+        assert len({expected_digest, *other}) == 3
+        h.call(Transition(2, "changed prerequisite", 0, "open"), h.key())
+        result = h.call(proposed, key)  # same proposal, new observed generation
+        assert result["admission"] == "committed" and result["revision"] == 4
+        h.call(Transition(4, "terminal", 0, "completed"), h.key())
+        replay = h.call(proposed, key)  # lost ACK: reconcile original, not new work
+        assert replay == {**result, "admission": "existing"}
+        assert h.store.get_work(h.ref)["revision"] == 5
+    elif reason == "expected_revision_stale":
+        assert h.call(Transition(2, "reconciled", 1, "open"), h.key())["revision"] == 3

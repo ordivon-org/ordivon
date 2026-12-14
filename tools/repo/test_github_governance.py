@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from tools.formal.verify import SOURCE_FILES as _FORMAL_SOURCE_FILES
-
 ROOT = Path(__file__).resolve().parents[2]
+_FORMAL_SOURCE_FILES = json.loads((ROOT / "tools/formal/source-files.json").read_text())
 SCRIPT = ROOT / "tools/repo/check_github_governance.py"
 DEPENDABOT = ROOT / ".github/dependabot.yml"
 
@@ -84,6 +84,8 @@ _FORMAL_PROBE_ORACLES = (
     ("Lean kernel consumer-owned R2.1 retirement closure challenge", 0),
     ("Leanchecker replays consumer-owned retirement challenge", 0),
     ("Leanchecker replays R2.1 variation declarations", 0),
+    ("Lean kernel Composition claim support and withdrawal", 0),
+    ("Leanchecker replays Composition claim support", 0),
     ("Lean compiler accepts forged axiom-free proof when kernel skipped", 0),
     ("Leanchecker rejects forged false declaration", 1),
     ("Lean kernel Media processing admission model", 0),
@@ -234,6 +236,14 @@ class MonorepoCodeQLTests(unittest.TestCase):
 
 
 class GovernanceAcceptanceTests(unittest.TestCase):
+    def assert_native_project(self, path: str, verify: str, queue: str) -> None:
+        from tools.repo.affected_owners import verification_projects
+
+        project, = (p for p in verification_projects(ROOT) if p.root == path + "/")
+        self.assertEqual(project.name, "//" + path)
+        self.assertEqual(project.task, f"//{path}:{verify}")
+        self.assertEqual(project.queue_task, f"//{path}:{queue}")
+
     def run_contract(
         self,
         *,
@@ -311,6 +321,7 @@ class GovernanceAcceptanceTests(unittest.TestCase):
         """Extracting a CI capability must not narrow its original consumer scope."""
         from tools.repo import affected_owners
 
+        projects = affected_owners.verification_projects()
         for relative in (
             ".github/actions/setup-root-verification/action.yml",
             "tools/repo/verify_authority_history.sh",
@@ -320,7 +331,7 @@ class GovernanceAcceptanceTests(unittest.TestCase):
             with self.subTest(source=relative):
                 self.assertEqual(
                     affected_owners.owners_for_paths([relative]),
-                    affected_owners.OWNERS,
+                    projects,
                 )
 
     def test_history_guard_preserves_event_contract_and_exit_status(self) -> None:
@@ -329,10 +340,17 @@ class GovernanceAcceptanceTests(unittest.TestCase):
         import yaml
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-        for lane in ("root-preflight", "repo-mechanics", "owner-verification"):
-            history = next(step for step in workflow["jobs"][lane]["steps"]
-                           if step["name"] == "Preserve Authority registration history across Git changes")
-            self.assertEqual(history["run"].strip(), "bash tools/repo/verify_authority_history.sh")
+        jobs = workflow["jobs"]
+        history_calls = [
+            (lane, step)
+            for lane, job in jobs.items()
+            for step in job.get("steps", [])
+            if "bash tools/repo/verify_authority_history.sh" in step.get("run", "")
+        ]
+        self.assertEqual([lane for lane, _ in history_calls], ["root-preflight"])
+        self.assertIn("root-preflight", jobs["owner-verification"]["needs"])
+        self.assertIn("root-preflight", jobs["root-verification"]["needs"])
+        self.assertEqual(history_calls[0][1]["run"].strip(), "bash tools/repo/verify_authority_history.sh")
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             checker = folder / "python3"
@@ -476,6 +494,10 @@ exit 0
             root = Path(tmp)
             fake = root / "mise"
             record = root / "calls"
+            delays = root / "delays"
+            fake_sleep = root / "sleep"
+            fake_sleep.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$DELAYS"\n')
+            fake_sleep.chmod(0o755)
             fake.write_text(
                 '#!/usr/bin/env bash\n'
                 'if [[ "$1" != --cd || "$3" != install ]]; then exit 91; fi\n'
@@ -491,8 +513,9 @@ exit 0
                 "PATH": str(root) + os.pathsep + env.get("PATH", ""),
                 "RUNNER_TEMP": str(root),
                 "RECORD": str(record),
+                "DELAYS": str(delays),
                 "GITHUB_TOKEN": "bounded-test-read-only-token",
-                "OWNER_TASKS_JSON": json.dumps(["runtime:verify", "game:verify"]),
+                "OWNER_TASKS_JSON": json.dumps(["//services/runtime:verify", "//domains/game:verify"]),
             })
             success = subprocess.run(
                 ["/usr/bin/bash", "-c", script], cwd=ROOT, env=env,
@@ -504,12 +527,15 @@ exit 0
                 [
                     "2,45,token,services/runtime",
                     "2,45,token,services/runtime",
+                    "2,45,token,tools/formal",
                     "2,45,token,domains/game",
                 ],
             )
+            self.assertEqual(delays.read_text().splitlines(), ["1"])
+            delays.write_text("")
             record.write_text("")
             env["ALWAYS_FAIL"] = "1"
-            env["OWNER_TASKS_JSON"] = json.dumps(["runtime:verify"])
+            env["OWNER_TASKS_JSON"] = json.dumps(["//services/runtime:verify"])
             failure = subprocess.run(
                 ["/usr/bin/bash", "-c", script], cwd=ROOT, env=env,
                 capture_output=True, text=True, timeout=18,
@@ -519,24 +545,26 @@ exit 0
                 record.read_text().splitlines(),
                 ["2,45,token,services/runtime"] * 3,
             )
+            self.assertEqual(delays.read_text().splitlines(), ["1", "2"])
+            delays.write_text("")
             record.write_text("")
             env["ALWAYS_FAIL"] = "0"
-            env["OWNER_TASKS_JSON"] = json.dumps(["capital:verify"])
+            env["OWNER_TASKS_JSON"] = json.dumps(["//domains/finance:verify"])
             nested = subprocess.run(
                 ["/usr/bin/bash", "-c", script], cwd=ROOT, env=env,
                 capture_output=True, text=True, timeout=18,
             )
             self.assertEqual(nested.returncode, 0, nested.stderr)
-            # Native Capital task source invokes ../../tools/formal: missing
+            # Native Finance task source invokes ../../tools/formal: missing
             # Github-backed Lean/Z3/Quint/Alloy tools must be preinstalled by
             # the exact selected consumer, not installed by mise exec with a
             # 3-second release-metadata timeout during proof execution.
             self.assertEqual(
                 record.read_text().splitlines()[-2:],
-                ["2,45,token,domains/capital", "2,45,token,tools/formal"],
+                ["2,45,token,domains/finance", "2,45,token,tools/formal"],
             )
             record.write_text("")
-            env["OWNER_TASKS_JSON"] = json.dumps(["network:ci"])
+            env["OWNER_TASKS_JSON"] = json.dumps(["//platform/network:ci"])
             only_network = subprocess.run(
                 ["/usr/bin/bash", "-c", script], cwd=ROOT, env=env,
                 capture_output=True, text=True, timeout=18,
@@ -553,6 +581,7 @@ exit 0
             )
             self.assertEqual(empty.returncode, 0, empty.stderr)
             self.assertEqual(record.read_text(), "")
+            self.assertEqual(delays.read_text(), "", "successful installs must not back off")
 
     def test_sql_verifier_official_fallback_preserves_hash_and_fail_closed(self) -> None:
         """Execute the real native downloader with failed primary official endpoints."""
@@ -779,7 +808,9 @@ exit 0
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         steps = {step["name"]: step for step in required_ci_steps(workflow)}
-        selected = steps["Verify affected owners"]["run"]
+        selected = steps["Verify affected owners"]["run"].replace(
+            "$" + "{{ github.run_id }}", "123456789"
+        )
         formal_step = steps["Verify changed core Formal source"]
         self.assertEqual(formal_step["if"], "steps.affected.outputs.formal == 'true'")
         self.assertIn("KANI_HOME", formal_step["env"])
@@ -795,6 +826,8 @@ exit 0
                 '#!/usr/bin/env bash\n'
                 'if [[ "$1" == --cd && "$3" == config && "$4" == ls ]]; then '
                 'exec "$MISE_NATIVE_FOR_CONFIG" "$@"; fi\n'
+                'if [[ "$1" == where && "$2" == github:verus-lang/verus ]]; then\n'
+                '  echo "$FORMAL_FAKE_BINARY_DIR"; exit 0; fi\n'
                 'if [[ "$1" == which ]]; then\n'
                 '  if [[ "$2" == --version && -f "$FORMAL_FAKE_BINARY_DIR/$3" ]]; then\n'
                 '    printf "fixture\\n"; exit 0; fi\n'
@@ -805,7 +838,7 @@ exit 0
                 'if [[ "$1" == -C && "$2" == tools/formal && "$3" == exec '
                 '&& "$4" == -- && "$5" == kani && "$6" == --version '
                 '&& "${MOCK_FAIL_KANI_BOOTSTRAP:-0}" == 1 ]]; then exit 53; fi\n'
-                'if [[ "$1" == run && "$2" == runtime:verify && '
+                'if [[ "$1" == run && "$2" == //services/runtime:verify && '
                 '"$' + '{MOCK_FAIL_RUNTIME:-0}" == 1 ]]; then exit 37; fi\n'
                 'if [[ "$1" == run && "$2" == formal:verify && '
                 '"$' + '{MOCK_FAIL_FORMAL:-0}" == 1 ]]; then exit 41; fi\n',
@@ -815,7 +848,10 @@ exit 0
             # The real CI installs pinned Verus rustup tooling. Tests must
             # not mutate the host toolchain or download from the network.
             fake_rustup = folder / "bin/rustup"
-            fake_rustup.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            fake_rustup.write_text(
+                '#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> "$RUNNER_TEMP/rustup.args"\n',
+                encoding="utf-8",
+            )
             fake_rustup.chmod(0o755)
             with fake.open("a", encoding="utf-8") as script:
                 script.write(
@@ -828,14 +864,40 @@ exit 0
                     ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
                 ).strip(), folder / "fake-formal-tool-binaries",
             )), encoding="utf-8")
+            import tomllib
+            manifest = tomllib.loads((ROOT / "tools/formal/mise.toml").read_text())
+            version = manifest["tools"]["github:verus-lang/verus"]["version"]
+            target = "1.88.9-x86_64-unknown-linux-gnu"  # deliberately not Runtime
+            sidecar = folder / "fake-formal-tool-binaries/version.json"
+            sidecar.write_text(json.dumps({"verus": {
+                "version": version, "profile": "release", "toolchain": target,
+                "platform": {"os": "linux", "arch": "x86_64"},
+                "commit": version.rsplit(".", 1)[-1].ljust(40, "0"),
+            }}), encoding="utf-8")
             tasks = folder / "ordivon-affected-tasks.txt"
             log = folder / "mise.log"
             env = os.environ.copy()
             import shutil
             env["MISE_NATIVE_FOR_CONFIG"] = shutil.which("mise") or "/usr/bin/mise"
             env["MISE_TRUSTED_CONFIG_PATHS"] = str(ROOT)
+            source_cut = subprocess.check_output(
+                ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
+            ).strip()
+            event_path = folder / "original-event.json"
+            event_path.write_text("{}", encoding="utf-8")
+            import socket
+            with socket.socket(socket.AF_UNIX) as fixture_socket:
+                fixture_socket.bind(str(folder / ".s.PGSQL.5432"))
+            env["RUNTIME_PG_SOCKET"] = str(folder)
             env.update({
+                "GITHUB_SHA": source_cut, "GITHUB_WORKFLOW_SHA": source_cut,
+                "GITHUB_REPOSITORY": "ordivon-org/ordivon",
+                "GITHUB_WORKFLOW_REF": "ordivon-org/ordivon/.github/workflows/ci.yml@refs/heads/main",
+                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_EVENT_PATH": str(event_path),
+                "GITHUB_RUN_ID": "731", "GITHUB_RUN_ATTEMPT": "2",
+                "GITHUB_JOB": "root-preflight", "GITHUB_REF": "refs/heads/main",
                 "RUNNER_TEMP": str(folder),
+                "PAPER_PG_PORT": "15432",  # fixture metadata; fake mise performs no DB I/O
                 "MISE_RECORD": str(log),
                 "FORMAL_MOCK_RECEIPT": str(report_path),
                 "FORMAL_FAKE_BINARY_DIR": str(folder / "fake-formal-tool-binaries"),
@@ -853,27 +915,62 @@ exit 0
                 return subprocess.run(
                     ["/usr/bin/bash", "-c", selected.replace(interpolation, formal)],
                     cwd=ROOT, env=run_env, capture_output=True, text=True,
-                    timeout=14, check=False,
+                    timeout=60, check=False,
                 )
 
             ok = actual_queue(
-                ["runtime:verify", "host:queue"], formal="true",
+                ["//services/runtime:verify", "//services/host:queue"], formal="true",
             )
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertEqual(
-                log.read_text().splitlines(), ["run runtime:verify", "run host:queue"]
+                log.read_text().splitlines(), ["run //services/runtime:verify",
+                 "--cd services/runtime run test:postgres-registry:hosted",
+                 "--cd services/runtime run test:postgres-registry:quint-physical",
+                  "--cd services/runtime run test:postgres-registry:operator-physical",
+                 "run //services/host:queue"]
             )
             dedicated = subprocess.run(
                 ["/usr/bin/bash", "-c", formal_step["run"]],
                 cwd=ROOT, env=env, capture_output=True, text=True,
-                timeout=14, check=False,
+                timeout=60, check=False,
             )
             self.assertEqual(dedicated.returncode, 0, dedicated.stderr)
             self.assertEqual(
+                (folder / "rustup.args").read_text().splitlines(),
+                ["toolchain", "install", target, "--profile", "minimal"],
+            )
+            published = json.loads((folder / "ordivon-core-formal-report.json").read_text())
+            origin = published["githubExecutionOrigin"]
+            self.assertEqual(origin["sourceCut"], source_cut)
+            self.assertEqual(origin["runAttempt"], 2)
+            self.assertEqual(origin["event"], "workflow_dispatch")
+            self.assertEqual(origin["runId"], 731)
+            self.assertIs(published["proofReuseAdmissible"], False)
+            self.assertEqual(
                 log.read_text().splitlines(),
-                ["run runtime:verify", "run host:queue",
+                ["run //services/runtime:verify",
+                 "--cd services/runtime run test:postgres-registry:hosted",
+                 "--cd services/runtime run test:postgres-registry:quint-physical",
+                  "--cd services/runtime run test:postgres-registry:operator-physical",
+                 "run //services/host:queue",
                  "install", "-C tools/formal exec -- kani --version", "run formal:verify"],
             )
+
+            # Invalid metadata must stop before any rustup or proof invocation.
+            valid_metadata = sidecar.read_text()
+            sidecar.write_text(valid_metadata.replace(target, "stable"))
+            (folder / "rustup.args").unlink()
+            log.write_text("")
+            rejected = subprocess.run(
+                ["/usr/bin/bash", "-c", formal_step["run"]],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+                timeout=60, check=False,
+            )
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("Expected one exact stable Linux Verus toolchain", rejected.stderr)
+            self.assertFalse((folder / "rustup.args").exists())
+            self.assertEqual(log.read_text().splitlines(), ["install"])
+            sidecar.write_text(valid_metadata)
 
             # An unsuccessful Kani cold bootstrap cannot execute a real
             # proof or produce any apparently valid Formal receipt.
@@ -881,7 +978,7 @@ exit 0
             failed_kani_prepare = subprocess.run(
                 ["/usr/bin/bash", "-c", formal_step["run"]],
                 cwd=ROOT, env={**env, "MOCK_FAIL_KANI_BOOTSTRAP": "1"},
-                capture_output=True, text=True, timeout=14, check=False,
+                capture_output=True, text=True, timeout=60, check=False,
             )
             self.assertEqual(failed_kani_prepare.returncode, 53, failed_kani_prepare.stderr)
             self.assertEqual(
@@ -973,6 +1070,13 @@ exit 0
             forged_blob = copy.deepcopy(full_report)
             forged_blob["sourceBlobs"]["tools/formal/Proof.qnt"] = "0" * 40
             invalid_receipts["fake-proof-source-blob"] = json.dumps(forged_blob)
+            unexpected_source = copy.deepcopy(full_report)
+            extra = ".github/workflows/ci.yml"
+            self.assertNotIn(extra, unexpected_source["sourceBlobs"])
+            unexpected_source["sourceBlobs"][extra] = subprocess.check_output(
+                ["git", "--no-replace-objects", "rev-parse", "HEAD:" + extra], cwd=ROOT, text=True,
+            ).strip()
+            invalid_receipts["exact-but-out-of-scope-blob"] = json.dumps(unexpected_source)
             invalid_receipts["duplicate-JSON-kind"] = (
                 '{"kind":"incorrect",' + json.dumps(full_report)[1:]
             )
@@ -1045,15 +1149,35 @@ exit 0
             # falsifier below. The checks must grow with the live proof readset,
             # not fail at an obsolete hard-coded specimen count.
 
+            # Exercise the exact production receipt gate directly for each
+            # mutation. Keep the full shell for a representative rejection,
+            # the successful path and actual bootstrap/proof failures.
+            opening = "python3 - \"$receipt\" <<'PY'\n"
+            _, marker, rest = formal_step["run"].partition(opening)
+            validator, ending, _ = rest.partition("\nPY\n")
+            self.assertTrue(marker and ending and validator.strip())
+            positive = subprocess.run(
+                [sys.executable, "-", str(report_path)], input=validator,
+                cwd=ROOT, env=env, text=True, capture_output=True,
+                timeout=60, check=False,
+            )
+            self.assertEqual(positive.returncode, 0, positive.stderr)
             try:
                 for label, payload in invalid_receipts.items():
                     with self.subTest(receipt=label):
                         report_path.write_text(payload, encoding="utf-8")
-                        failed = subprocess.run(
-                            ["/usr/bin/bash", "-c", formal_step["run"]],
-                            cwd=ROOT, env=env, text=True, capture_output=True,
-                            timeout=14, check=False,
-                        )
+                        if label == "one-pass-subset":
+                            failed = subprocess.run(
+                                ["/usr/bin/bash", "-c", formal_step["run"]],
+                                cwd=ROOT, env=env, text=True, capture_output=True,
+                                timeout=60, check=False,
+                            )
+                        else:
+                            failed = subprocess.run(
+                                [sys.executable, "-", str(report_path)], input=validator,
+                                cwd=ROOT, env=env, text=True, capture_output=True,
+                                timeout=60, check=False,
+                            )
                         self.assertNotEqual(failed.returncode, 0, label)
                         self.assertIn(
                             "Formal execution lacks a valid scoped PASS receipt",
@@ -1072,7 +1196,7 @@ exit 0
             failed_proof = subprocess.run(
                 ["/usr/bin/bash", "-c", formal_step["run"]],
                 cwd=ROOT, env=proof_failure_env, capture_output=True,
-                text=True, timeout=14, check=False,
+                text=True, timeout=60, check=False,
             )
             self.assertEqual(failed_proof.returncode, 41)
             self.assertEqual(
@@ -1084,14 +1208,20 @@ exit 0
             self.assertNotEqual(mismatch.returncode, 0)
             self.assertNotIn("run formal:verify", log.read_text())
             failure = actual_queue(
-                ["runtime:verify", "host:queue"],
+                ["//services/runtime:verify", "//services/host:queue"],
                 formal="true", failed_owner=True,
             )
             self.assertEqual(failure.returncode, 37)
-            self.assertEqual(log.read_text().splitlines(), ["run runtime:verify"])
-            no_formal = actual_queue(["host:queue"], formal="false")
+            self.assertEqual(log.read_text().splitlines(), ["run //services/runtime:verify"])
+            # The socket belongs to the disposable CI service, not an implicit
+            # production/default libpq connection.
+            env.pop("RUNTIME_PG_SOCKET")
+            missing_port = actual_queue(["//services/runtime:verify"], formal="false")
+            self.assertEqual(missing_port.returncode, 44, missing_port.stderr)
+            self.assertEqual(log.read_text(), "")
+            no_formal = actual_queue(["//services/host:queue"], formal="false")
             self.assertEqual(no_formal.returncode, 0)
-            self.assertEqual(log.read_text().splitlines(), ["run host:queue"])
+            self.assertEqual(log.read_text().splitlines(), ["run //services/host:queue"])
 
     def test_real_queue_rejects_modified_root_task_script_before_exec(self) -> None:
         """Native GH bash consumers must not run task code outside Git HEAD."""
@@ -1105,15 +1235,13 @@ exit 0
         }
         queue_script = steps["Verify affected owners"]["run"].replace(
             "$" + "{{ steps.affected.outputs.formal }}", "true"
-        )
+        ).replace("$" + "{{ github.run_id }}", "123456789")
         formal_script = steps["Verify changed core Formal source"]["run"]
         mechanics = steps["Repository mechanics"]["run"]
         for script in (queue_script, mechanics):
             self.assertIn("root task source differs from exact Git HEAD", script)
             self.assertIn("git --no-replace-objects show HEAD:mise.toml", script)
         self.assertIn("Formal executable source differs from exact Git HEAD", formal_script)
-        for required in ("mise.toml", "tools/formal/mise.toml", "tools/formal/verify.py"):
-            self.assertIn(required, formal_script)
         self.assertIn("Formal execution lacks a valid scoped PASS receipt", formal_script)
 
         with tempfile.TemporaryDirectory(prefix="ordivon-root-mise-runner-") as temp:
@@ -1122,8 +1250,11 @@ exit 0
             repo.mkdir()
             (repo / "tools/formal").mkdir(parents=True)
             manifest = repo / "mise.toml"
-            exact = b'[tasks."formal:verify"]\nrun = "echo harmless"\n'
+            exact = (b'monorepo_root = true\n[monorepo]\nconfig_roots = ["services/*"]\n'
+                     b'[tasks."formal:verify"]\nrun = "echo harmless"\n')
             manifest.write_bytes(exact)
+            (repo / "services/runtime").mkdir(parents=True)
+            (repo / "services/runtime/mise.toml").write_text('[tasks.verify]\nrun = "true"\n')
             (repo / "tools/formal/mise.toml").write_text(
                 '[tasks.verify]\nrun = "python3 verify.py"\n', encoding="utf-8"
             )
@@ -1147,8 +1278,15 @@ exit 0
                          fixture_registry / "affected_owners.py")
             shutil.copy2(ROOT / "tools/repo/owners.toml",
                          fixture_registry / "owners.toml")
+            shutil.copy2(ROOT / "tools/repo/formal_github_origin.py",
+                         fixture_registry / "formal_github_origin.py")
+            (repo / ".github/workflows").mkdir(parents=True)
+            shutil.copy2(ROOT / ".github/workflows/ci.yml",
+                         repo / ".github/workflows/ci.yml")
             shutil.copy2(ROOT / "tools/repo/ci_mise_source_witness.py",
                          fixture_registry / "ci_mise_source_witness.py")
+            shutil.copyfile(ROOT / "tools/formal/source-files.json",
+                            repo / "tools/formal/source-files.json")
             # The real verifier consumes a declared source readset; the disposable
             # Git fixture must contain the same declared source universe.
             for rel in _FORMAL_SOURCE_FILES:
@@ -1212,18 +1350,32 @@ exit 0
             )
             report.write_text(json.dumps(example_receipt), encoding="utf-8")
             tasks = work / "ordivon-affected-tasks.txt"
-            tasks.write_text("runtime:verify\n", encoding="utf-8")
+            tasks.write_text("//services/runtime:verify\n", encoding="utf-8")
             record = work / "mise-record.txt"
             env = os.environ.copy()
             env["RUNNER_TEMP"] = str(work)
-            env["OWNER_TASKS_JSON"] = json.dumps(["runtime:verify"])
+            env["PAPER_PG_PORT"] = "15432"  # fixture metadata; no actual connection
+            import socket
+            with socket.socket(socket.AF_UNIX) as fixture_socket:
+                fixture_socket.bind(str(work / ".s.PGSQL.5432"))
+            env["RUNTIME_PG_SOCKET"] = str(work)
+            env["OWNER_TASKS_JSON"] = json.dumps(["//services/runtime:verify"])
             env["MISE_RECORD"] = str(record)
             env["FORMAL_MOCK_RECEIPT"] = str(report)
             env["FORMAL_FAKE_BINARY_DIR"] = str(work / "fake-formal-tool-binaries")
             import shutil
             env["MISE_NATIVE_FOR_CONFIG"] = shutil.which("mise") or "/usr/bin/mise"
             env["MISE_TRUSTED_CONFIG_PATHS"] = str(repo)
-            env.pop("GITHUB_SHA", None)
+            event_path = work / "original-event.json"
+            event_path.write_text("{}", encoding="utf-8")
+            env.update({
+                "GITHUB_SHA": source_cut, "GITHUB_WORKFLOW_SHA": source_cut,
+                "GITHUB_REPOSITORY": "ordivon-org/ordivon",
+                "GITHUB_WORKFLOW_REF": "ordivon-org/ordivon/.github/workflows/ci.yml@refs/heads/main",
+                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_EVENT_PATH": str(event_path),
+                "GITHUB_RUN_ID": "731", "GITHUB_RUN_ATTEMPT": "2",
+                "GITHUB_JOB": "root-preflight", "GITHUB_REF": "refs/heads/main",
+            })
             env["PATH"] = str(binary) + os.pathsep + env.get("PATH", "")
 
             def invoke(script: str) -> subprocess.CompletedProcess[str]:
@@ -1235,7 +1387,10 @@ exit 0
                 )
 
             for script, calls in (
-                (queue_script, ["run runtime:verify"]),
+                (queue_script, ["run //services/runtime:verify",
+                                "--cd services/runtime run test:postgres-registry:hosted",
+                                "--cd services/runtime run test:postgres-registry:quint-physical",
+                                "--cd services/runtime run test:postgres-registry:operator-physical"]),
                 (formal_script, ["install", "-C tools/formal exec -- kani --version", "run formal:verify"]),
             ):
                 accepted = invoke(script)
@@ -1274,7 +1429,7 @@ exit 0
             self.assertEqual(refused.returncode, 43)
             self.assertIn("root task checkout differs from provider GITHUB_SHA", refused.stderr)
             self.assertEqual(record.read_text(), "")
-            env.pop("GITHUB_SHA", None)
+            env["GITHUB_SHA"] = source_cut
 
             # The extracted verifier itself is an executable input.
             witness = fixture_registry / "ci_mise_source_witness.py"
@@ -1337,7 +1492,8 @@ exit 0
             finally:
                 untracked.unlink(missing_ok=True)
 
-            for relative in ("tools/formal/mise.toml", "tools/formal/verify.py"):
+            for relative in ("tools/formal/mise.toml", "tools/formal/verify.py",
+                             "tools/repo/ci_mise_source_witness.py"):
                 target = repo / relative
                 exact_target = target.read_bytes()
                 try:
@@ -1393,6 +1549,190 @@ exit 0
             finally:
                 report.write_bytes(before)
 
+    def test_gateway_selection_and_execution_follow_the_same_project_after_rename(self):
+        import os
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+        scripts = {step["name"]: step["run"] for step in required_ci_steps(workflow)
+                   if "run" in step and "name" in step}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            repo = root / "checkout"
+            subprocess.run(["git", "clone", "-q", "--shared", str(ROOT), str(repo)],
+                           capture_output=True, check=True, timeout=35)
+
+            def commit():
+                subprocess.run(["git", "add", "-f", "mise.toml", "services/runtime/scripts/tla-formal", "services/unrelated/probe"],
+                               cwd=repo, check=True)
+                subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@local.invalid",
+                                "commit", "-qm", "fixture"], cwd=repo, check=True)
+                return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+            config = repo / "mise.toml"
+            config.write_text(config.read_text().replace('[tasks."gateway:verify"]', '[tasks."edge:verify"]\nalias = "edge-legacy:verify"')
+                              + '\n[tasks."gateway:verify"]\ndir = "services/unrelated"\nrun = "exit 91"\n')
+            (repo / "services/unrelated").mkdir()
+            (repo / "services/unrelated/probe").touch()
+            base = commit()
+            (repo / "services/runtime/scripts/tla-formal").write_text('#!/bin/sh\necho "$1" >> "$TRACE"\n')
+            head = commit()
+            output, trace = root / "output", root / "trace"
+            env = dict(os.environ, RUNNER_TEMP=folder, GITHUB_SHA=head, EVENT_HEAD=head,
+                       EVENT_NAME="merge_group", MERGE_GROUP_BASE=base, MERGE_GROUP_HEAD=head,
+                       GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(root / "summary"),
+                       MISE_TRUSTED_CONFIG_PATHS=str(repo), MISE_OFFLINE="1", MISE_AUTO_INSTALL="0",
+                       MISE_NOT_FOUND_AUTO_INSTALL="0", TRACE=str(trace))
+            env.pop("GITHUB_TOKEN", None)
+
+            def run(step, **extra):
+                script = scripts[step].replace("$" + "{{ needs.root-preflight.outputs.formal }}",
+                                               "false").replace("$" + "{{ github.run_id }}", "12345")
+                stub = ('mise() { case "$1" in run|--cd) echo "$2" >> "$TRACE";; '
+                        '*) command mise "$@";; esac; }\n')
+                trace.write_text("")
+                result = subprocess.run(["bash", "-c", stub + script], cwd=repo,
+                                        env=dict(env, **extra), capture_output=True, text=True, timeout=45)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return trace.read_text().splitlines()
+
+            self.assertEqual(run("Select affected owners"), [])
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            tasks = [task for lane in json.loads(fields["shards"])["include"] for task in lane["tasks"]]
+            self.assertEqual(fields["gateway_observation_formal"], "true")
+            owners = fields["owners"].split(",")
+            self.assertEqual(owners.count("//services/gateway"), 1)
+            self.assertNotIn("//services/unrelated", owners)
+            self.assertEqual(tasks.count("edge:verify"), 1)
+            self.assertNotIn("gateway:verify", tasks)
+            for task, installs, extra in (("edge:verify", ["platform/security"], ["ensure", "gateway:formal:verify"]),
+                                          ("gateway:verify", [], [])):
+                with self.subTest(task=task):
+                    settings = {"OWNER_TASKS_JSON": json.dumps([task])}
+                    self.assertEqual(run("Preinstall selected Owner tools with native mise", **settings), installs)
+                    for value in ("true", "false"):
+                        calls = run("Verify affected owners", **settings, GATEWAY_OBSERVATION_FORMAL=value)
+                        self.assertEqual(calls, [task] + (extra if value == "true" else []))
+
+    def test_unregistered_mise_projects_reach_the_native_queue_once(self) -> None:
+        import os
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+        scripts = {step["name"]: step["run"] for step in required_ci_steps(workflow)
+                   if "run" in step and "name" in step}
+        select = scripts["Select affected owners"]
+        verify = scripts["Verify affected owners"].replace(
+            "$" + "{{ needs.root-preflight.outputs.formal }}", "false"
+        ).replace("$" + "{{ github.run_id }}", "12345")
+        # Observe install destinations without downloading any toolchain.
+        install = ('mise() { [[ "$1" == --cd && "$3" == install ]] || return 91; '
+                   'echo "$2" >> "$INSTALLS"; }\n'
+                   + scripts["Preinstall selected Owner tools with native mise"])
+        with tempfile.TemporaryDirectory(prefix="ordivon-mise-queue-") as temp:
+            root = Path(temp)
+            repo = root / "checkout"
+            subprocess.run(["git", "clone", "-q", "--shared", str(ROOT), str(repo)],
+                           capture_output=True, check=True, timeout=35)
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+            base = git("rev-parse", "HEAD")
+            previous = subprocess.check_output(
+                [sys.executable, "tools/repo/affected_owners.py", "--all", "--format", "queue-tasks"],
+                cwd=repo, text=True, timeout=15,
+            ).splitlines()
+            for path in ("domains/game", "capabilities/distribution", "domains/finance", "services/runtime"):
+                self.assertEqual(previous.count("//" + path + ":verify"), 1)
+                self.assertNotIn(path.split("/")[1] + ":verify", previous)
+            name = root.name
+            roots = ["packages/" + name, "services/" + name]
+            native = ["//" + path + ":verify" for path in roots]
+            for path in roots:
+                (repo / path).mkdir()
+                (repo / path / "mise.toml").write_text(
+                    f"""[tasks.verify]\nrun = 'echo {path} >> "$ORDIVON_PROBE_TRACE"'\n"""
+                )
+            git("add", "--", *roots)
+            git("-c", "user.name=Test", "-c", "user.email=test@local.invalid",
+                "commit", "-qm", "two local verify tasks without owner rows or root aliases")
+            head = git("rev-parse", "HEAD")
+            trace, installs = root / "trace", root / "installs"
+            env = dict(os.environ, RUNNER_TEMP=temp, GITHUB_SHA=head, EVENT_HEAD=head,
+                       MERGE_GROUP_BASE=base, MERGE_GROUP_HEAD=head, MISE_OFFLINE="1",
+                       MISE_AUTO_INSTALL="0", MISE_NOT_FOUND_AUTO_INSTALL="0",
+                       MISE_TRUSTED_CONFIG_PATHS=str(repo), GITHUB_OUTPUT=str(root / "output"),
+                       GITHUB_STEP_SUMMARY=str(root / "summary"), INSTALLS=str(installs),
+                       ORDIVON_PROBE_TRACE=str(trace))
+            env.pop("GITHUB_TOKEN", None)
+
+            def invoke(script, **extra):
+                return subprocess.run(["/usr/bin/bash", "-c", script], cwd=repo,
+                                      env=dict(env, **extra), capture_output=True, text=True,
+                                      timeout=40)
+
+            # A mutually consistent subset of project names and task names
+            # is still incomplete for a full-scope event.
+            omit = (
+                'python3() { if [[ "$1" == tools/repo/affected_owners.py && "$2" == --all ]]; '
+                f'then command python3 "$@" | grep -v "^//{roots[1]}"; '
+                'else command python3 "$@"; fi; }\n'
+            )
+            missing = invoke(omit + select, EVENT_NAME="schedule")
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("incomplete full-scope", missing.stderr)
+            for event in ("schedule", "workflow_dispatch", "push", "merge_group"):
+                output = root / "output"
+                output.write_text("")
+                selected = invoke(select, EVENT_NAME=event, PUSH_BEFORE="0" * len(head))
+                self.assertEqual(selected.returncode, 0, selected.stderr)
+                outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(outputs["has_owner_tasks"], "true")
+                self.assertEqual(outputs["formal"], "false" if event == "merge_group" else "true")
+                self.assertEqual(outputs["runtime"], "false" if event == "merge_group" else "true")
+                matrix = json.loads(outputs["shards"])
+                tasks = [task for lane in matrix["include"] for task in lane["tasks"]]
+                self.assertCountEqual(tasks, native if event == "merge_group" else previous + native, event)
+            self.assertFalse(trace.exists())
+            for lane in matrix["include"]:
+                self.assertTrue(set(lane["tasks"]).issubset(native))
+                for script in (install, verify):
+                    result = invoke(script, OWNER_TASKS_JSON=json.dumps(lane["tasks"]))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+            for rejected in ([native[0], native[0]], [f"//packages/{name}-missing:verify"],
+                             ["//services/host:verify"], ["//capabilities/artifact:verify"],
+                             ["//platform/workstation:verify"], ["host:queue"], ["network:ci"],
+                             ["chaoxing:verify"], ["chaoxing:verify", "chaoxing-autosign:verify"],
+                             ["game:verify"], ["runtime:verify"],
+                             ["finance:verify"], ["finance:verify", "//domains/finance:verify"]):
+                for script in (install, verify):
+                    result = invoke(script, OWNER_TASKS_JSON=json.dumps(rejected))
+                    self.assertNotEqual(result.returncode, 0, rejected)
+            (repo / roots[0] / "mise.toml").write_text("[tasks.verify]\nrun = 'true'\n")
+            for script in (install, verify):
+                result = invoke(script, OWNER_TASKS_JSON=json.dumps([native[0]]))
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertCountEqual(installs.read_text().splitlines(), roots)
+            self.assertCountEqual(trace.read_text().splitlines(), roots)
+
+            # Exercise the real migrated project and its test-only consumer
+            # through the same Git range, selector and matrix as the probes.
+            git("restore", "--", roots[0] + "/mise.toml")
+            with (repo / "domains/game/mise.toml").open("a") as manifest:
+                manifest.write("\n# Game-only source change\n")
+            git("-c", "user.name=Test", "-c", "user.email=test@local.invalid",
+                "commit", "-qm", "exercise Game consumer", "--", "domains/game/mise.toml")
+            changed = git("rev-parse", "HEAD")
+            output.write_text("")
+            selection = invoke(select, EVENT_NAME="merge_group", MERGE_GROUP_BASE=head,
+                               MERGE_GROUP_HEAD=changed, GITHUB_SHA=changed, EVENT_HEAD=changed)
+            self.assertEqual(selection.returncode, 0, selection.stderr)
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            lanes = json.loads(outputs["shards"])["include"]
+            self.assertCountEqual([task for lane in lanes for task in lane["tasks"]],
+                                  ["//domains/game:verify", "//platform/workstation:ci"])
+
     def test_actual_github_selector_qualifies_all_known_local_source_inputs(self) -> None:
         """Real GitHub selection script rejects any dirty direct producer or policy."""
         import os
@@ -1406,17 +1746,19 @@ exit 0
         selected_readset = (
             ".github/workflows/ci.yml",
             "tools/repo/ci_owner_shards.py",
+            "tools/repo/ci_mise_source_witness.py",
+            "tools/repo/selector_source_contract.py",
+            "tools/repo/ci_pr_execution_range.py",
+            "services/gateway/tests/test_pg_real_runtime_owner.py",
             "tools/repo/convergence_plan.py",
             "tools/repo/affected_owners.py",
             "tools/repo/pg_issuer_consumer.py",
-            "tools/formal/verify.py",
+            "tools/formal/verify.py", "tools/formal/source-files.json",
             "docs/architecture/structure-r2-transition-r1.json",
             "tools/repo/owners.toml",
             "tools/repo/dependency_contracts.toml",
             "mise.toml",
         )
-        for path in selected_readset:
-            self.assertIn(path, script)
 
         with tempfile.TemporaryDirectory(prefix="ordivon-selector-consumer-") as temp:
             root = Path(temp)
@@ -1468,6 +1810,21 @@ exit 0
                     finally:
                         source.write_bytes(original)
 
+            if __package__:
+                from .pg_issuer_consumer import RUNTIME_PG_CORE_ROOT
+            else:
+                from pg_issuer_consumer import RUNTIME_PG_CORE_ROOT
+
+            extra = clone / RUNTIME_PG_CORE_ROOT / "r4_untracked_fixture.rs"
+            self.assertFalse(extra.exists())
+            try:
+                extra.write_text("// untracked selector input\n")
+                rejected = invoke()
+                self.assertEqual(rejected.returncode, 43, rejected.stderr)
+                self.assertIn("Rust membership differs", rejected.stderr)
+            finally:
+                extra.unlink()
+
             base = subprocess.check_output(
                 ["git", "-C", str(clone), "rev-parse", "HEAD^1"], text=True
             ).strip()
@@ -1476,7 +1833,7 @@ exit 0
             self.assertEqual(invoke().returncode, 0)
             for relative in (
                 "tools/repo/pg_issuer_consumer.py",
-                "tools/formal/verify.py",
+                "tools/formal/verify.py", "tools/formal/source-files.json",
                 "docs/architecture/structure-r2-transition-r1.json",
             ):
                 with self.subTest(event="merge_group", source=relative):
@@ -1499,26 +1856,24 @@ exit 0
     def test_capital_current_native_verify_replaces_unreachable_nested_ci(self) -> None:
         """A nested historic workflow is not GitHub Actions for this monorepo.
 
-        Root queue selection and Capital's actual mise task are the only
+        Root queue selection and Finance's actual mise task are the only
         claimed source-level route; this is not a provider/live admission.
         """
         import tomllib
         import yaml
 
-        nested = ROOT / "domains/capital/.github/workflows/ci.yml"
-        self.assertFalse(nested.exists(), "obsolete nested Capital workflow persists")
-        owners = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        rows = [x for x in owners["owners"] if x["name"] == "capital"]
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["root"], "domains/capital/")
-        self.assertEqual(rows[0]["verify_task"], "capital:verify")
-        self.assertEqual(rows[0].get("queue_verify_task", "capital:verify"), "capital:verify")
+        nested = ROOT / "domains/finance/.github/workflows/ci.yml"
+        self.assertFalse(nested.exists(), "obsolete nested Finance workflow persists")
+        from tools.repo.affected_owners import verification_projects
+
+        finance, = (p for p in verification_projects(ROOT) if p.root == "domains/finance/")
+        self.assertEqual(finance.name, "//domains/finance")
+        self.assertEqual(finance.task, "//domains/finance:verify")
+        self.assertEqual(finance.queue_task, finance.task)
 
         root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
-        route = root_tasks["capital:verify"]["run"]
-        self.assertIn("cd domains/capital", route)
-        self.assertIn("mise run verify", route)
-        capital_mise = tomllib.loads((ROOT / "domains/capital/mise.toml").read_text())
+        self.assertEqual(root_tasks["finance:verify"], {"depends": ["//domains/finance:verify"]})
+        capital_mise = tomllib.loads((ROOT / "domains/finance/mise.toml").read_text())
         self.assertEqual(capital_mise["tools"]["python"], "3.15.1")
         verify = capital_mise["tasks"]["verify"]["run"]
         for check in ("uv lock --check", "uv sync --locked --group test",
@@ -1537,12 +1892,12 @@ exit 0
         self.assertIn("mise run", verified)
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools/repo/affected_owners.py"),
-             "--changed-file", "domains/capital/.github/workflows/ci.yml",
+             "--changed-file", "domains/finance/.github/workflows/ci.yml",
              "--format", "queue-tasks"],
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "capital:verify")
+        self.assertEqual(result.stdout.strip(), "//domains/finance:verify")
 
     def test_host_queue_replaces_non_discovered_nested_host_ci(self) -> None:
         """Root GitHub Actions must consume the Host's native current queue.
@@ -1556,15 +1911,9 @@ exit 0
             (ROOT / "services/host/.github/workflows/ci.yml").exists(),
             "obsolete owner-local YAML is not discovered as a root Actions workflow"
         )
-        owners = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        host = [o for o in owners["owners"] if o["name"] == "host"]
-        self.assertEqual(len(host), 1)
-        self.assertEqual(host[0]["root"], "services/host/")
-        self.assertEqual(host[0]["queue_verify_task"], "host:queue")
+        self.assert_native_project("services/host", "verify", "queue")
         root = tomllib.loads((ROOT / "mise.toml").read_text())
-        queue = root["tasks"]["host:queue"]["run"]
-        self.assertIn("cd services/host", queue)
-        self.assertIn("mise run queue", queue)
+        self.assertEqual(root["tasks"]["host:queue"]["depends"], ["//services/host:queue"])
         host_mise = tomllib.loads((ROOT / "services/host/mise.toml").read_text())
         self.assertIn("tools/host_queue_verify.sh", host_mise["tasks"]["queue"]["run"])
         actual = (ROOT / "services/host/tools/host_queue_verify.sh").read_text()
@@ -1590,7 +1939,19 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "host:queue")
+        self.assertEqual(result.stdout.strip(), "//services/host:queue")
+
+    def test_harness_native_queue_consumes_the_postgres_service(self) -> None:
+        import tomllib
+
+        self.assert_native_project("services/harness", "verify", "queue")
+        harness = ROOT / "services/harness"
+        native = tomllib.loads((harness / "mise.toml").read_text())
+        queue = native["tasks"]["queue"]["run"]
+        self.assertIn("HARNESS_PG_TEST_DSN", queue)
+        self.assertIn("bash crates/harness-pg/tests/run_isolated_pg18.sh --pg-consumers",
+                      [line.strip() for line in queue.splitlines()])
+        self.assertTrue((harness / "crates/harness-pg/tests/run_isolated_pg18.sh").is_file())
 
     def test_retired_next_delegates_to_native_catalog_queue(self) -> None:
         """Current Owner routing has no standalone Meta/Next source or task."""
@@ -1599,20 +1960,21 @@ exit 0
         import yaml
 
         self.assertFalse((ROOT / "meta").exists())
-        manifest = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        owners = {o["name"]: o for o in manifest["owners"]}
-        self.assertNotIn("next", owners)
-        self.assertEqual(
-            owners["authority-catalog"]["root"], "catalogs/authorities/"
-        )
-        self.assertEqual(
-            owners["capability-catalog"]["root"], "catalogs/capabilities/"
-        )
+        from tools.repo.affected_owners import verification_projects
+
+        projects = {p.name: p for p in verification_projects(ROOT)}
+        self.assertNotIn("next", projects)
+        self.assert_native_project("catalogs/authorities", "verify", "verify")
+        self.assert_native_project("studies/experimental-episodes/episode-store", "verify", "verify")
+        capability = projects["//catalogs/capabilities"]
+        self.assertEqual(capability.root, "catalogs/capabilities/")
+        self.assertEqual(capability.task, "capability-catalog:verify")
+        self.assertEqual(capability.queue_task, capability.task)
         top = tomllib.loads((ROOT / "mise.toml").read_text())
         self.assertNotIn("next:verify", top["tasks"])
-        self.assertIn(
-            "cd catalogs/authorities",
-            top["tasks"]["authority-catalog:verify"]["run"],
+        self.assertEqual(
+            top["tasks"]["authority-catalog:verify"]["depends"],
+            ["//catalogs/authorities:verify"],
         )
         authority_native = tomllib.loads(
             (ROOT / "catalogs/authorities/mise.toml").read_text()
@@ -1627,8 +1989,8 @@ exit 0
             self.assertIn(requirement, checks)
         self.assertIn("verify_reasoning_providers.py",
                       top["tasks"]["capability-catalog:verify"]["run"])
-        self.assertIn("episode-store",
-                      top["tasks"]["experimental-episodes:verify"]["run"])
+        self.assertEqual(top["tasks"]["experimental-episodes:verify"]["depends"],
+                         ["//studies/experimental-episodes/episode-store:verify"])
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         steps = required_ci_steps(workflow)
         scripts = {step.get("name"): step.get("run", "") for step in steps}
@@ -1645,7 +2007,35 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(selected.returncode, 0, selected.stderr)
-        self.assertEqual(selected.stdout.strip(), "authority-catalog:verify")
+        self.assertEqual(selected.stdout.strip(), "//catalogs/authorities:verify")
+
+    def assert_media_processing_qualification(self, script: str) -> None:
+        # The current owner task uses simple standalone command lines. Compare
+        # argv, not spelling; a comment or an echo is not an invoked check.
+        required = [
+            ".venv/bin/python", "scripts/run-unittest.py", "processing/tests",
+            "--pattern", "test_processing_tool_resolution.py", "--strict",
+        ]
+        commands = [shlex.split(line, comments=True) for line in script.splitlines()]
+        self.assertEqual(commands.count(required), 1, "missing unique strict Media processing check")
+
+    def test_media_processing_qualification_command_semantics(self) -> None:
+        command = (
+            ".venv/bin/python scripts/run-unittest.py processing/tests "
+            "--pattern 'test_processing_tool_resolution.py' --strict"
+        )
+        for equivalent in (command, "  " + command.replace(" ", "  "), command.replace("'", '"')):
+            with self.subTest(equivalent=equivalent):
+                self.assert_media_processing_qualification(equivalent)
+        for invalid in (
+            "", "# " + command, "echo " + command,
+            command.replace(" --strict", ""),
+            command.replace("test_processing_tool_resolution.py", "test_other.py"),
+            command.replace(".venv/bin/python", "python"),
+            command + "\n" + command,
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                self.assert_media_processing_qualification(invalid)
 
     def test_media_root_queue_replaces_non_discovered_nested_ci(self) -> None:
         """Media's live root-queue contract supersedes its old nested CI YAML.
@@ -1663,17 +2053,16 @@ exit 0
         )
         root_codeql = ROOT / ".github/workflows/codeql.yml"
         self.assertTrue(root_codeql.is_file(), "live root-loaded CodeQL is missing")
-        from tools.repo.check_github_governance import validate_monorepo_codeql
+        from tools.repo.github_governance.codeql import validate_monorepo_codeql
         validate_monorepo_codeql(root_codeql.read_text(encoding="utf-8"))
-        owners = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        media = [o for o in owners["owners"] if o["name"] == "media"]
-        self.assertEqual(len(media), 1)
-        self.assertEqual(media[0]["root"], "capabilities/media/")
-        self.assertEqual(media[0]["verify_task"], "media:verify")
+        from tools.repo.affected_owners import verification_projects
+
+        media, = (p for p in verification_projects(ROOT) if p.root == "capabilities/media/")
+        self.assertEqual(media.name, "//capabilities/media")
+        self.assertEqual(media.task, "//capabilities/media:verify")
+        self.assertEqual(media.queue_task, "//capabilities/media:verify")
         top = tomllib.loads((ROOT / "mise.toml").read_text())
-        route = top["tasks"]["media:verify"]["run"]
-        self.assertIn("cd capabilities/media", route)
-        self.assertIn("mise run verify", route)
+        self.assertEqual(top["tasks"]["media:verify"]["depends"], ["//capabilities/media:verify"])
         native = tomllib.loads((ROOT / "capabilities/media/mise.toml").read_text())
         checks = native["tasks"]["verify"]["run"]
         for requirement in (
@@ -1681,10 +2070,10 @@ exit 0
             "pnpm bootstrap:python",
             ".venv/bin/ruff check .",
             "pnpm check",
-            "python -m unittest discover",
             "git ls-files -z -- '*.sh' | xargs -0 -r shellcheck",
         ):
             self.assertIn(requirement, checks)
+        self.assert_media_processing_qualification(checks)
         root_ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         steps = required_ci_steps(root_ci)
         select = next(x["run"] for x in steps if x.get("name") == "Select affected owners")
@@ -1701,7 +2090,21 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(selected.returncode, 0, selected.stderr)
-        self.assertEqual(selected.stdout.strip(), "media:verify")
+        self.assertEqual(selected.stdout.splitlines(), ["//capabilities/media:verify"])
+        # The retired workflow is still a Media source. The CI queue also
+        # includes its product and test consumers.
+        queue = subprocess.check_output(
+            [
+                sys.executable, str(ROOT / "tools/repo/convergence_plan.py"),
+                "--changed-file", "capabilities/media/.github/workflows/ci.yml",
+                "--format", "queue-tasks",
+            ],
+            cwd=ROOT, text=True, timeout=20,
+        )
+        self.assertEqual(queue.splitlines(), [
+            "//capabilities/artifact:queue", "//capabilities/media:verify",
+            "//catalogs/authorities:verify", "//platform/workstation:ci",
+        ])
 
     def test_network_shellcheck_uses_mature_root_queue_not_nested_action(self) -> None:
         """A named YAML under a component is not active root GitHub CI."""
@@ -1710,15 +2113,9 @@ exit 0
 
         nested = ROOT / "platform/network/.github/workflows/shellcheck.yml"
         self.assertFalse(nested.exists(), "redundant undiscovered ShellCheck YAML")
-        manifest = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        network = [o for o in manifest["owners"] if o["name"] == "network"]
-        self.assertEqual(len(network), 1)
-        self.assertEqual(network[0]["root"], "platform/network/")
-        self.assertEqual(network[0]["verify_task"], "network:ci")
+        self.assert_native_project("platform/network", "ci", "ci")
         root_mise = tomllib.loads((ROOT / "mise.toml").read_text())
-        queue = root_mise["tasks"]["network:ci"]["run"]
-        self.assertIn("cd platform/network", queue)
-        self.assertIn("mise run ci", queue)
+        self.assertEqual(root_mise["tasks"]["network:ci"]["depends"], ["//platform/network:ci"])
         native = tomllib.loads((ROOT / "platform/network/mise.toml").read_text())
         self.assertEqual(native["tools"]["shellcheck"], root_mise["tools"]["shellcheck"])
         checks = native["tasks"]["ci"]["run"]
@@ -1738,7 +2135,7 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "network:ci")
+        self.assertEqual(result.stdout.strip(), "//platform/network:ci")
     def test_distribution_queue_replaces_non_discovered_nested_ci(self) -> None:
         """GitHub root workflow invokes the Distribution's native current verification."""
         import tomllib
@@ -1748,14 +2145,9 @@ exit 0
         self.assertFalse((ROOT / legacy).exists(),
                          "old nested CI is not an active GitHub Actions workflow")
         registered = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        distribution = [o for o in registered["owners"] if o["name"] == "distribution"]
-        self.assertEqual(len(distribution), 1)
-        self.assertEqual(distribution[0]["root"], "capabilities/distribution/")
-        self.assertEqual(distribution[0]["verify_task"], "distribution:verify")
+        self.assertNotIn("capabilities/distribution/", [o["root"] for o in registered.get("owners", [])])
         root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
-        wrapper = root_tasks["distribution:verify"]["run"]
-        self.assertIn("cd capabilities/distribution", wrapper)
-        self.assertIn("mise run verify", wrapper)
+        self.assertEqual(root_tasks["distribution:verify"]["depends"], ["//capabilities/distribution:verify"])
         native = tomllib.loads(
             (ROOT / "capabilities/distribution/mise.toml").read_text()
         )["tasks"]["verify"]["run"]
@@ -1782,7 +2174,7 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(route.returncode, 0, route.stderr)
-        self.assertEqual(route.stdout.strip(), "distribution:verify")
+        self.assertEqual(route.stdout.strip(), "//capabilities/distribution:verify")
 
     def test_release_policy_uses_pinned_native_cargo_deny_and_exact_rust(self) -> None:
         """A cached archive is untrusted; source identity and exact digest are required."""
@@ -1907,7 +2299,14 @@ exit 0
         release = yaml.safe_load(
             (ROOT / ".github/workflows/runtime-release.yml").read_text()
         )
-        steps = release["jobs"]["runtime-release"]["steps"]
+        steps = release["jobs"]["release-source"]["steps"]
+        # A failure in one producer must not suppress a sibling. In particular,
+        # a Linux transparency-log outage used to prevent any Windows build.
+        for producer in ("runtime-release", "arch-lifecycle-source",
+                         "windows-postgresql-runtime-release"):
+            job = release["jobs"][producer]
+            self.assertEqual(job["needs"], "release-source", producer)
+            self.assertNotIn("if", job, producer)  # source success is mandatory
         name = "Require Runtime tag source to be reachable from protected main"
         matches = [step for step in steps if step.get("name") == name]
         self.assertEqual(len(matches), 1)
@@ -1976,30 +2375,30 @@ exit 0
         This is a real workflow execution test, not an assertion that a magic
         numeric literal appears in its YAML text.
         """
-        import ast
         import hashlib
         import os
+        import re
+        import runpy
         import yaml
 
-        source = ast.parse(
-            (ROOT / "services/runtime/scripts/ordivon-runtime-deploy").read_text()
+        names = ["ordivon-runtime-pg", "ordivon-runtime-runner"]
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, "path", [str(ROOT / "services/runtime/scripts"), *sys.path]):
+            native = runpy.run_path(str(ROOT / "services/runtime/scripts/ordivon-runtime-deploy"))
+        from argparse import Namespace
+        self.assertEqual(
+            [item["name"] for item in native["release_artifact_specs"](Namespace(binaries=names))],
+            names,
         )
-        values = {}
-        for node in source.body:
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if isinstance(target, ast.Name) and target.id in (
-                        "DEFAULT_BINARIES", "DEFAULT_OPERATOR_ARTIFACTS"
-                    ):
-                        values[target.id] = ast.literal_eval(node.value)
-        self.assertEqual(set(values), {"DEFAULT_BINARIES", "DEFAULT_OPERATOR_ARTIFACTS"})
-        names = [*values["DEFAULT_BINARIES"], *(x[0] for x in values["DEFAULT_OPERATOR_ARTIFACTS"])]
-        self.assertEqual(len(names), len(set(names)))
 
         release = yaml.safe_load(
             (ROOT / ".github/workflows/runtime-release.yml").read_text()
         )
         steps = {step["name"]: step for step in release["jobs"]["runtime-release"]["steps"]}
+        build = steps["Build exact canonical Runtime release artifact set"]["run"]
+        self.assertEqual(re.findall(r"--binary ([^\s]+)", build), names)
         stage = steps["Materialize exact attestation subjects and checksums"]["run"]
         verify = steps["Verify signed canonical Runtime release attestations"]["run"]
         self.assertNotIn("len(artifacts) != 13", stage)
@@ -2015,10 +2414,10 @@ exit 0
             for index, name in enumerate(names):
                 path = payloads / name
                 path.write_bytes(f"native-{name}-{index}".encode())
-                mode = 0o644 if name.endswith(".py") else 0o755
+                mode = 0o755
                 path.chmod(mode)
                 artifacts.append({
-                    "name": name, "kind": "support" if name.endswith(".py") else "operator",
+                    "name": name, "kind": "binary",
                     "mode": mode, "path": str(path), "bytes": path.stat().st_size,
                     "digest": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
                 })
@@ -2027,6 +2426,8 @@ exit 0
             env = dict(os.environ, RUNNER_TEMP=str(root))
 
             def run_stage(data):
+                import shutil
+                shutil.rmtree(package / "attest-subjects", ignore_errors=True)
                 manifest_path.write_text(json.dumps(data), encoding="utf-8")
                 return subprocess.run(
                     ["bash", "-c", stage], cwd=ROOT, env=env, capture_output=True,
@@ -2038,11 +2439,316 @@ exit 0
             actual = {p.name for p in (package / "attest-subjects").iterdir()}
             self.assertEqual(actual, set(names))
             self.assertNotEqual(run_stage({**manifest, "artifacts": artifacts[:-1]}).returncode, 0)
+            self.assertNotEqual(run_stage({**manifest, "runtimePolicy": {}}).returncode, 0)
+            legacy = [{**artifacts[0], "name": "ordivon-runtime"}, artifacts[1]]
+            self.assertNotEqual(run_stage({**manifest, "artifacts": legacy}).returncode, 0)
             self.assertNotEqual(run_stage({**manifest, "artifacts": artifacts + [artifacts[0]]}).returncode, 0)
             malicious = {**artifacts[0], "name": "unapproved-extra"}
             self.assertNotEqual(run_stage({**manifest, "artifacts": artifacts + [malicious]}).returncode, 0)
             corrupt = [{**artifacts[0], "digest": "sha256:" + "0"*64}, *artifacts[1:]]
             self.assertNotEqual(run_stage({**manifest, "artifacts": corrupt}).returncode, 0)
+
+    def test_runtime_lifecycle_source_is_independent_and_configuration_bound(self) -> None:
+        import hashlib
+        import io
+        import os
+        import tarfile
+        import yaml
+
+        jobs = yaml.safe_load((ROOT / ".github/workflows/runtime-release.yml").read_text())["jobs"]
+        job = jobs["arch-lifecycle-source"]
+        self.assertEqual(job["needs"], "release-source")
+        steps = {step["name"]: step for step in job["steps"]}
+        title = "Materialize independent native lifecycle package sources"
+        self.assertLess(list(steps).index("Verify independent native lifecycle source provenance"),
+                        list(steps).index("Retain independent native lifecycle source evidence"))
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(ROOT), *args])
+        commit = git("rev-parse", "HEAD").decode().strip()
+        tree = git("rev-parse", commit + ":services/runtime").decode().strip()
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        entries = {
+            "reclaimer": {
+                "scripts/ordivon-runtime-pg-reclaim": 0o750,
+                "LICENSE": 0o644,
+            },
+            "lifecycle": {
+                "packaging/systemd/ordivon-runtime-lifecycle.service": 0o644,
+                "packaging/systemd/ordivon-runtime-lifecycle.timer": 0o644,
+                "packaging/systemd/ordivon-workspace-retention.json": 0o644,
+            },
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            def produce(owner_tree=tree, version="0.2.0"):
+                return subprocess.run(
+                    ["bash", "-c", steps[title]["run"]], cwd=ROOT,
+                    env=dict(os.environ, RUNNER_TEMP=temporary, RELEASE_COMMIT=commit,
+                             OWNER_COMMIT=commit, OWNER_TREE=owner_tree,
+                             RELEASE_VERSION=version, GITHUB_REF_NAME="runtime-v"+version),
+                    capture_output=True, text=True, timeout=15)
+            result = produce()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            root = Path(temporary) / "ordivon-runtime-lifecycle-source"
+            path = root / "arch-lifecycle-source.tar.gz"
+            first = path.read_bytes()
+            self.assertFalse((root / "candidate-manifest.json").exists())
+            self.assertFalse((root / "attest-subjects").exists())
+            self.assertEqual(produce().returncode, 0)
+            self.assertEqual(first, path.read_bytes())
+            with tarfile.open(fileobj=io.BytesIO(first)) as bundle:
+                self.assertEqual(set(bundle.getnames()), {"release-identity.json",
+                    *(p for name in entries for p in (name, name+"/PKGBUILD", name+"/source.tar.gz"))})
+                identity = json.loads(bundle.extractfile("release-identity.json").read())
+                self.assertEqual(identity["ownerTree"], tree)
+                self.assertEqual(identity["ownerCommit"], commit)
+                self.assertEqual(identity["repositoryCommit"], commit)
+                for name, files in entries.items():
+                    recipe = bundle.extractfile(name+"/PKGBUILD").read()
+                    source = bundle.extractfile(name+"/source.tar.gz").read()
+                    self.assertIn(b"pkgver=0.2.0\n", recipe)
+                    self.assertNotIn(b"epoch=", recipe)
+                    self.assertIn(("sha256sums=('"+sha(source)+"')").encode(), recipe)
+                    if name == "lifecycle":
+                        self.assertIn(b"backup=('etc/ordivon/workspace-retention.json')", recipe)
+                        self.assertIn(b"$pkgdir/etc/ordivon/workspace-retention.json", recipe)
+                    with tarfile.open(fileobj=io.BytesIO(source)) as archive:
+                        self.assertEqual({x.name for x in archive if x.isfile()},
+                                         {"source/services/runtime/"+f for f in files})
+                        for relative, mode in files.items():
+                            entry = archive.getmember("source/services/runtime/"+relative)
+                            self.assertEqual(entry.mode, mode)
+                            self.assertEqual(archive.extractfile(entry).read(),
+                                             git("show", commit+":services/runtime/"+relative))
+                    if name == "lifecycle":
+                        # The package install function is the consumer, not
+                        # the source archive's mode or a text spelling.
+                        install_root = Path(temporary) / "install-contract"
+                        source_root = install_root / "src"
+                        package_root = install_root / "pkg"
+                        source_root.mkdir(parents=True)
+                        package_root.mkdir()
+                        recipe_file = install_root / "PKGBUILD"
+                        recipe_file.write_bytes(recipe)
+                        with tarfile.open(fileobj=io.BytesIO(source)) as archive:
+                            archive.extractall(source_root, filter="data")
+                        installed = subprocess.run(
+                            ["bash", "-c", 'source "$1"; package', "bash", str(recipe_file)],
+                            env=dict(os.environ, srcdir=str(source_root), pkgdir=str(package_root)),
+                            capture_output=True, text=True, timeout=15)
+                        self.assertEqual(installed.returncode, 0, installed.stderr)
+                        private = package_root / "etc/ordivon"
+                        policy = private / "workspace-retention.json"
+                        self.assertEqual(private.stat().st_mode & 0o777, 0o700)
+                        self.assertEqual(policy.stat().st_mode & 0o777, 0o600)
+                        self.assertEqual(policy.read_bytes(), git("show", commit+
+                            ":services/runtime/packaging/systemd/ordivon-workspace-retention.json"))
+            self.assertNotEqual(produce(owner_tree="0"*40).returncode, 0)
+            self.assertNotEqual(produce(version="0.2.0-rc.1").returncode, 0)
+
+    def test_runtime_arch_source_consumes_verified_pair_and_exact_owner_tree(self) -> None:
+        import hashlib
+        import io
+        import os
+        import tarfile
+        import yaml
+
+        doc = yaml.safe_load((ROOT / ".github/workflows/runtime-release.yml").read_text())
+        jobs = doc["jobs"]
+        steps = {step["name"]: step for step in jobs["runtime-release"]["steps"]}
+        title = "Materialize native Arch package source from verified Runtime artifacts"
+        self.assertLess(list(steps).index("Verify signed canonical Runtime release attestations"),
+                        list(steps).index(title))
+        self.assertLess(list(steps).index("Verify native Arch source bundle provenance"),
+                        list(steps).index("Retain canonical Runtime release evidence"))
+        source_job = jobs["arch-operator-source"]
+        self.assertEqual(source_job["needs"], "release-source")
+        source_steps = {step["name"]: step for step in source_job["steps"]}
+        source_title = "Materialize independent native operator package sources"
+        self.assertLess(list(source_steps).index("Verify independent native operator source provenance"),
+                        list(source_steps).index("Retain independent native operator source evidence"))
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(ROOT), *args])
+        commit = git("rev-parse", "HEAD").decode().strip()
+        tree = git("rev-parse", commit + ":services/runtime").decode().strip()
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        partitions = {
+            "operator": {
+                "scripts/ordivon-runtime-deploy": 0o755,
+                "scripts/ordivon-runtime-pg-operator": 0o755,
+                "scripts/ordivon-runtime-pg-release-dispatch": 0o755,
+                "scripts/ordivon_runtime_pg_operator.py": 0o644,
+                "scripts/mcp_probe.py": 0o644,
+                "packaging/systemd/ordivon-runtime-pg-release-dispatch.service": 0o644,
+                "packaging/systemd/ordivon-runtime-pg-release-dispatch.timer": 0o644,
+                "LICENSE": 0o644,
+            },
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "ordivon-runtime-tagged-release"
+            root.mkdir()
+            operator_root = Path(temporary) / "ordivon-runtime-operator-source"
+            identity = {"ownerCommit": commit, "ownerTree": tree, "version": "0.1.2"}
+            identity_path = root / "release-identity.json"
+            identity_path.write_text(json.dumps(identity))
+            env = dict(os.environ, RUNNER_TEMP=temporary)
+            def produce():
+                return subprocess.run(["bash", "-c", steps[title]["run"]], cwd=ROOT,
+                                      env=env, capture_output=True, text=True, timeout=15)
+            def produce_sources(version="0.1.2", owner_tree=tree):
+                return subprocess.run(["bash", "-c", source_steps[source_title]["run"]], cwd=ROOT,
+                                      env=dict(env, RELEASE_COMMIT=commit, OWNER_COMMIT=commit,
+                                               OWNER_TREE=owner_tree, RELEASE_VERSION=version,
+                                               GITHUB_REF_NAME="runtime-v"+version),
+                                      capture_output=True, text=True, timeout=15)
+
+            # Execute the actual independent job step with no binary or manifest.
+            self.assertFalse((root / "candidate-manifest.json").exists())
+            self.assertFalse((root / "attest-subjects").exists())
+            result = produce_sources()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            sources_path = operator_root / "arch-operator-source.tar.gz"
+            source_bundle = sources_path.read_bytes()
+            self.assertEqual(produce_sources().returncode, 0)
+            self.assertEqual(sources_path.read_bytes(), source_bundle)
+            self.assertNotEqual(produce().returncode, 0)
+            self.assertFalse((root / "arch-pg-payload-source.tar.gz").exists())
+            with tarfile.open(fileobj=io.BytesIO(source_bundle)) as archive:
+                self.assertEqual(set(archive.getnames()), {
+                    "release-identity.json",
+                    *(path for name in partitions for path in
+                      (name, name + "/PKGBUILD", name + "/source.tar.gz")),
+                })
+                record = json.loads(archive.extractfile("release-identity.json").read())
+                self.assertEqual(record["ownerCommit"], commit)
+                self.assertEqual(record["ownerTree"], tree)
+                self.assertEqual(record["repositoryCommit"], commit)
+                for name, entries in partitions.items():
+                    payload = archive.extractfile(name + "/source.tar.gz").read()
+                    recipe = archive.extractfile(name + "/PKGBUILD").read()
+                    self.assertIn(("sha256sums=('"+sha(payload)+"')").encode(), recipe)
+                    self.assertIn(b"pkgver=0.1.2\n", recipe)
+                    self.assertIn(b"pkgrel=1\n", recipe)
+                    with tarfile.open(fileobj=io.BytesIO(payload)) as source_archive:
+                        files = {entry.name for entry in source_archive if entry.isfile()}
+                        self.assertEqual(files, {"source/services/runtime/" + p for p in entries})
+                        for relative, mode in entries.items():
+                            entry = source_archive.getmember("source/services/runtime/" + relative)
+                            self.assertEqual(entry.mode, mode)
+                            self.assertEqual(source_archive.extractfile(entry).read(),
+                                             git("show", commit + ":services/runtime/" + relative))
+            stage = root / "attest-subjects"
+            stage.mkdir()
+            artifacts = []
+            for name in ("ordivon-runtime-pg", "ordivon-runtime-runner"):
+                data = name.encode()
+                path = stage / name
+                path.write_bytes(data)
+                path.chmod(0o755)
+                artifacts.append({"name": name, "kind": "binary", "mode": 0o755,
+                                  "digest": "sha256:" + sha(data)})
+            manifest = {"commit": commit, "sourceOwnerPrefix": "services/runtime",
+                        "artifacts": artifacts}
+            (root / "candidate-manifest.json").write_text(json.dumps(manifest))
+            result = produce()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload_path = root / "arch-pg-payload-source.tar.gz"
+            bundle = payload_path.read_bytes()
+            self.assertEqual(produce().returncode, 0)
+            self.assertEqual(payload_path.read_bytes(), bundle)
+            with tarfile.open(fileobj=io.BytesIO(bundle)) as archive:
+                self.assertEqual(set(archive.getnames()), {"PKGBUILD", "source.tar.gz"})
+                source = archive.extractfile("source.tar.gz").read()
+                payload_recipe = archive.extractfile("PKGBUILD").read()
+                self.assertIn(("sha256sums=('"+sha(source)+"')").encode(), payload_recipe)
+                self.assertIn(b"pkgver=0.1.2\n", payload_recipe)
+                self.assertIn(b"pkgrel=1\n", payload_recipe)
+                self.assertNotIn(b"pkgver=0.1.2.r", payload_recipe)
+            with tarfile.open(fileobj=io.BytesIO(source)) as archive:
+                for item in artifacts:
+                    entry = archive.getmember("source/" + item["name"])
+                    self.assertEqual(entry.mode, 0o755)
+                    self.assertEqual("sha256:" + sha(archive.extractfile(entry).read()),
+                                     item["digest"])
+                self.assertEqual(archive.extractfile("source/mcp_probe.py").read(),
+                                 git("show", commit + ":services/runtime/scripts/mcp_probe.py"))
+                self.assertEqual(archive.extractfile("source/LICENSE").read(),
+                                 git("show", commit + ":services/runtime/LICENSE"))
+                record = json.loads(archive.extractfile("source/input-identity.json").read())
+                self.assertEqual(record["releaseIdentity"], identity)
+            for version in ("0.1.3", "0.1.10", "1.0.0"):
+                identity_path.write_text(json.dumps({**identity, "version": version}))
+                self.assertEqual(produce().returncode, 0)
+                self.assertEqual(produce_sources(version).returncode, 0)
+                with tarfile.open(payload_path) as archive:
+                    self.assertIn(f"pkgver={version}\n".encode(), archive.extractfile("PKGBUILD").read())
+                with tarfile.open(sources_path) as archive:
+                    for name in partitions:
+                        self.assertIn(f"pkgver={version}\n".encode(), archive.extractfile(name + "/PKGBUILD").read())
+            for version in ("0.1.3-rc.1", "0.1.3+build", "00.1.3"):
+                identity_path.write_text(json.dumps({**identity, "version": version}))
+                self.assertNotEqual(produce().returncode, 0)
+                self.assertNotEqual(produce_sources(version).returncode, 0)
+            identity_path.write_text(json.dumps(identity))
+            (stage / artifacts[0]["name"]).write_bytes(b"changed")
+            self.assertNotEqual(produce().returncode, 0)
+            self.assertEqual(produce_sources().returncode, 0)
+            self.assertEqual(sources_path.read_bytes(), source_bundle)
+            (stage / artifacts[0]["name"]).write_bytes(artifacts[0]["name"].encode())
+            identity_path.write_text(json.dumps({**identity, "ownerTree": "0" * 40}))
+            self.assertNotEqual(produce().returncode, 0)
+            self.assertNotEqual(produce_sources(owner_tree="0"*40).returncode, 0)
+
+    def test_runtime_failed_attestation_retains_only_unqualified_build_evidence(self) -> None:
+        import yaml
+
+        jobs = yaml.safe_load((ROOT / ".github/workflows/runtime-release.yml").read_text())["jobs"]
+        steps = {step["name"]: step for step in jobs["runtime-release"]["steps"]}
+        subjects = steps["Materialize exact attestation subjects and checksums"]
+        sbom = steps["Generate SPDX SBOM for canonical Runtime release set"]
+        verified = "Verify signed canonical Runtime release attestations"
+        qualified = "Retain canonical Runtime release evidence"
+        unqualified = "Retain unqualified Runtime build evidence after failure"
+        self.assertEqual(subjects["id"], "canonical-subjects")
+        self.assertEqual(sbom["id"], "canonical-sbom")
+        self.assertLess(list(steps).index(verified), list(steps).index(qualified))
+        self.assertLess(list(steps).index(qualified), list(steps).index(unqualified))
+        failed = steps[unqualified]
+        self.assertEqual(failed["if"], "$" + "{{ failure() && steps.canonical-subjects.outcome == 'success' }}")
+        self.assertNotIn("continue-on-error", failed)
+        self.assertNotIn("if", steps[qualified])
+        self.assertEqual(failed["uses"], steps[qualified]["uses"])
+        self.assertNotEqual(failed["with"]["name"], steps[qualified]["with"]["name"])
+        self.assertTrue(failed["with"]["name"].startswith("ordivon-runtime-unqualified-build-"))
+        expected = set(steps[qualified]["with"]["path"].splitlines())
+        expected = {line for line in expected if not line.endswith("/arch-pg-payload-source.tar.gz")}
+        self.assertEqual(set(failed["with"]["path"].splitlines()), expected)
+        self.assertEqual(failed["with"]["if-no-files-found"], "error")
+        # The failure artifact is evidence only, not an input to any release job.
+        self.assertEqual(jobs["windows-postgresql-runtime-release"]["needs"], "release-source")
+        windows = {step["name"]: step for step in jobs["windows-postgresql-runtime-release"]["steps"]}
+        built = "Build exact Windows PostgreSQL Runtime package"
+        verified_windows = "Verify signed Windows PostgreSQL provenance"
+        qualified_windows = "Retain the Windows PostgreSQL release and checksum"
+        unqualified_windows = "Retain unqualified Windows build evidence after failure"
+        self.assertEqual(windows[built]["id"], "windows-package")
+        self.assertLess(list(windows).index(built), list(windows).index(verified_windows))
+        self.assertLess(list(windows).index(verified_windows), list(windows).index(qualified_windows))
+        self.assertLess(list(windows).index(qualified_windows), list(windows).index(unqualified_windows))
+        failed_windows = windows[unqualified_windows]
+        self.assertEqual(failed_windows["if"], "$" + "{{ failure() && steps.windows-package.outcome == 'success' }}")
+        self.assertNotIn("continue-on-error", failed_windows)
+        self.assertNotIn("if", windows[qualified_windows])
+        self.assertEqual(failed_windows["uses"], windows[qualified_windows]["uses"])
+        self.assertNotEqual(failed_windows["with"]["name"], windows[qualified_windows]["with"]["name"])
+        self.assertTrue(failed_windows["with"]["name"].startswith("ordivon-runtime-windows-unqualified-build-"))
+        self.assertEqual(failed_windows["with"]["path"], windows[qualified_windows]["with"]["path"])
+        self.assertEqual(failed_windows["with"]["if-no-files-found"], "error")
+        for job in jobs.values():
+            for step in job.get("steps", []):
+                self.assertNotIn("ordivon-runtime-unqualified-build-", str(step.get("run", "")))
+                self.assertNotIn("ordivon-runtime-windows-unqualified-build-", str(step.get("run", "")))
+                if "download-artifact" in step.get("uses", ""):
+                    self.assertNotIn("unqualified", str(step.get("with", {})))
 
     def test_runtime_release_attestations_verify_every_subject_and_fail_closed(self) -> None:
         """Exercise official verifier CLI orchestration, not cryptographic trust."""
@@ -2059,7 +2765,7 @@ exit 0
         step = steps[names.index(title)]
         self.assertEqual(step["env"]["GH_TOKEN"], "$" + "{{ github.token }}")
         source_sha = "a" * 40
-        run = step["run"].replace("$" + "{{ steps.release.outputs.repository_commit }}", source_sha)
+        run = step["run"].replace("$" + "{{ needs.release-source.outputs.repository_commit }}", source_sha)
         self.assertIn("set -euo pipefail", run)
 
         with tempfile.TemporaryDirectory() as directory:
@@ -2136,7 +2842,12 @@ exit 0
                 )
 
     def test_historical_uv_lock_update_authority_failures_remain_rejected(self) -> None:
-        """Local-only 2eaaf11f: prove the current Renovate owner rejects historical drift modes."""
+        """Exercise missing, overlapping and duplicate update routes through the real checker."""
+        import yaml
+
+        updates = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))["updates"]
+        native = next(item for item in updates if item["package-ecosystem"] == "uv")
+        native_manifest = native["directories"][0].lstrip("/") + "/pyproject.toml"
         baseline = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
         valid = self.run_contract(invalid=False, optimized=False)
         self.assertEqual(valid.returncode, 0, valid.stdout + valid.stderr)
@@ -2147,6 +2858,13 @@ exit 0
             return copy
 
         fault_cases = (
+            ("missing_pep621_scope", mutated("pep621", {}), "Renovate pep621 must cover"),
+            ("missing_residual_root", mutated("pep621", {
+                "includePaths": baseline["pep621"]["includePaths"][1:]
+            }), "Renovate pep621 must cover"),
+            ("overlapping_updaters", mutated("pep621", {
+                "includePaths": baseline["pep621"]["includePaths"] + [native_manifest]
+            }), "Renovate pep621 must cover"),
             ("missing_pep621", mutated("enabledManagers", []), "Renovate must own Python PEP 621"),
             (
                 "missing_mise",
@@ -2178,7 +2896,7 @@ exit 0
             invalid=False, optimized=False, duplicate_uv=True
         )
         self.assertNotEqual(duplicate.returncode, 0, duplicate.stdout + duplicate.stderr)
-        self.assertIn("Dependabot uv duplicates Renovate pep621 ownership", duplicate.stderr)
+        self.assertIn("uv: expected exactly one root update entry", duplicate.stderr)
 
     def test_native_git_path_inventory_keeps_newlines_and_non_utf8_bytes(self) -> None:
         """Git file identity is NUL-delimited bytes, not display lines."""
@@ -2308,20 +3026,30 @@ exit 0
         finally:
             sys.path.pop(0)
         old_read = Path.read_text
-        group = '      codeql-release:\n        patterns: ["github/codeql-action/*"]\n'
-        catchall = '      same-dependency:\n        patterns: ["*"]\n        group-by: dependency-name\n'
-        for label, replacement in (
-            ("missing", catchall),
-            ("late", catchall + group),
-            ("split", group + "        group-by: dependency-name\n" + catchall),
-        ):
+        import yaml
+
+        for label in ("missing", "late", "split"):
             with self.subTest(case=label):
                 def read(path, *args, **kwargs):
                     text = old_read(path, *args, **kwargs)
-                    if path == DEPENDABOT:
-                        self.assertIn(group + catchall, text)
-                        return text.replace(group + catchall, replacement, 1)
-                    return text
+                    if path != DEPENDABOT:
+                        return text
+                    config = yaml.safe_load(text)
+                    groups = next(
+                        update["groups"] for update in config["updates"]
+                        if update["package-ecosystem"] == "github-actions"
+                    )
+                    group = groups.pop("codeql-release")
+                    if label == "late":
+                        groups["codeql-release"] = group
+                    elif label == "split":
+                        group["group-by"] = "dependency-name"
+                        update = next(
+                            row for row in config["updates"]
+                            if row["package-ecosystem"] == "github-actions"
+                        )
+                        update["groups"] = {"codeql-release": group, **groups}
+                    return yaml.safe_dump(config, sort_keys=False)
 
                 with mock.patch.object(Path, "read_text", read):
                     with self.assertRaisesRegex(AssertionError, "CodeQL release family"):
@@ -2451,6 +3179,28 @@ exit 0
         self.assertNotIn("ORDIVON_MISE_SIGNED_PAIR_CACHE_DIR", release_install["env"])
         self.assertFalse(any("actions/cache@" in step.get("uses", "") for step in release))
 
+    def test_python_archive_cache_action_is_source_bound_and_reverified(self) -> None:
+        import yaml
+
+        steps = yaml.safe_load((ROOT / ".github/actions/setup-root-verification/action.yml")
+                               .read_text())["runs"]["steps"]
+        cache = next(step for step in steps if step.get("name") == "Cache verified Python distribution bytes")
+        install = next(step for step in steps if step.get("name") ==
+                       "Network - acquire verified Python via official GitHub API")
+        self.assertLess(steps.index(cache), steps.index(install))
+        self.assertRegex(cache["uses"], r"^actions/cache@[a-f0-9]{40}$")
+        self.assertIn("hashFiles('platform/network/consumers/developer-egress/github_release_mise.py')",
+                      cache["with"]["key"])
+        self.assertNotIn("restore-keys", cache["with"])
+        self.assertEqual(cache["with"]["path"], install["env"]["ORDIVON_PYTHON_ARCHIVE_CACHE_DIR"])
+        self.assertNotIn("if", install)
+        self.assertNotIn("continue-on-error", install)
+        release = yaml.safe_load((ROOT / ".github/workflows/runtime-release.yml")
+                                 .read_text())["jobs"]["runtime-release"]["steps"]
+        release_install = next(step for step in release if step.get("name") ==
+                               "Network - acquire verified Python via official GitHub API")
+        self.assertNotIn("ORDIVON_PYTHON_ARCHIVE_CACHE_DIR", release_install["env"])
+
     def test_bash_source_cache_action_is_manifest_bound(self) -> None:
         import yaml
 
@@ -2472,10 +3222,8 @@ exit 0
         self.assertIn("optimized Python", result.stderr)
 
 
-    def test_codeowners_explicit_root_rules_cannot_be_comments_prefixes_or_ownerless(
-        self,
-    ) -> None:
-        """GitHub ignores comments and a later rule can erase explicit ownership."""
+    def test_codeowners_effective_coverage_and_override_contract(self) -> None:
+        """A valid catch-all covers every owner root; malformed overrides still fail."""
         import importlib.util
 
         sys.path.insert(0, str(SCRIPT.parent))
@@ -2488,44 +3236,58 @@ exit 0
         spec.loader.exec_module(governance)
 
         canonical = (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8")
-        rule = "/services/runtime/ @zycxfyh"
-        self.assertEqual(canonical.count(rule), 1)
+        default = next(line for line in canonical.splitlines() if line.startswith("* "))
+        principal = default.split()[1]
+        uniform = default + "\n"
         defects = {
-            "commented_only": "# " + rule,
-            "prefix_impersonator": "/services/runtime/impersonator/ @zycxfyh",
-            "ownerless": "/services/runtime/",
-            "later_ownerless_override": rule + "\n/services/runtime/",
-            "later_unowned_catchall": rule + "\n*",
-            # GitHub will not load any CODEOWNERS file at/above its 3 MB
-            # limit, regardless of whether its visible root rules are valid.
-            "oversized_ignored_by_github": rule + "\n# " + ("x" * 3_000_000),
+            "commented_only": "# " + default,
+            "ownerless_default": "*",
+            "ownerless_override": uniform + "/services/runtime/\n",
+            "later_unowned_catchall": uniform + "*",
+            "duplicate_default": uniform + uniform,
+            "orphan_override": uniform + "/__missing_codeowner_root__/ " + principal,
+            "unsupported_pattern": uniform + "/services/*/ " + principal,
+            "oversized_ignored_by_github": uniform + "# " + ("x" * 3_000_000),
         }
         with tempfile.TemporaryDirectory() as folder:
             relocated = Path(folder) / "CODEOWNERS"
             governance.CODEOWNERS = relocated
-            for name, replacement in defects.items():
+            for source in (uniform, uniform + "/services/runtime/ @example-maintainer\n"):
+                with self.subTest(valid=source):
+                    relocated.write_text(source, encoding="utf-8")
+                    self.assertEqual(governance.main(), 0)
+            for name, source in defects.items():
                 with self.subTest(name=name):
-                    relocated.write_text(
-                        canonical.replace(rule, replacement), encoding="utf-8"
-                    )
+                    relocated.write_text(source, encoding="utf-8")
                     with self.assertRaisesRegex(AssertionError, "CODEOWNERS"):
                         governance.main()
 
-    def test_explicit_codeowner_rules_target_existing_sources(self) -> None:
-        """Literal root CODEOWNERS overrides must have real current consumers."""
-        source = (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8")
-        for line in source.splitlines():
-            raw = line.strip()
-            if not raw or raw.startswith("#"):
-                continue
-            pattern = raw.split()[0]
-            if not pattern.startswith("/") or any(c in pattern for c in "*?[]"):
-                continue
-            with self.subTest(pattern=pattern):
-                self.assertTrue(
-                    (ROOT / pattern.lstrip("/")).exists(),
-                    f"orphan CODEOWNERS rule: {pattern}",
-                )
+    def test_governance_checks_both_mise_sources_even_without_manifest_rows(self) -> None:
+        from unittest.mock import patch
+        self.enterContext(patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]))
+        from tools.repo import check_github_governance as governance
+
+        with patch.object(governance, "verification_projects", return_value=()):
+            with self.assertRaisesRegex(AssertionError, "no verification projects"):
+                governance.main()
+
+        original = Path.read_text
+        for source, old, new, expected in (
+            ("mise.toml", 'dir = "apps/chaoxing-autosign"', 'dir = "apps/web"', "chaoxing-autosign:verify"),
+            ("mise.toml", '[tasks."gateway:verify"]', '[tasks."gateway:missing"]', "gateway:verify"),
+            ("services/harness/mise.toml", "[tasks.queue]", "[tasks.missing]", "//services/harness:queue"),
+            ("services/host/mise.toml", "[tasks.verify]", "[tasks.missing]", "//services/host:verify"),
+        ):
+            def read(path, *args, **kwargs):
+                text = original(path, *args, **kwargs)
+                if path == ROOT / source:
+                    self.assertEqual(text.count(old), 1)
+                    return text.replace(old, new)
+                return text
+
+            with self.subTest(source=source, task=expected), patch.object(Path, "read_text", read):
+                with self.assertRaisesRegex(AssertionError, expected):
+                    governance.main()
 
     def test_artifact_native_verification_replaces_nondiscovered_nested_ci(self) -> None:
         """Use root GitHub CI plus Artifact's pinned native queue, not nested CI.
@@ -2541,16 +3303,10 @@ exit 0
         self.assertIn("  merge_group:", workflow)
         self.assertIn("root-verification:", workflow)
         self.assertLess(workflow.index("Select affected owners"), workflow.index("Verify affected owners"))
-        owners = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text(encoding="utf-8"))
-        artifact = [o for o in owners["owners"] if o["name"] == "artifact"]
-        self.assertEqual(len(artifact), 1)
-        self.assertEqual(artifact[0]["root"], "capabilities/artifact/")
-        self.assertEqual(artifact[0]["verify_task"], "artifact:verify")
-        self.assertEqual(artifact[0]["queue_verify_task"], "artifact:queue")
+        self.assert_native_project("capabilities/artifact", "verify", "queue")
         root = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))
         for task_name, native in (("artifact:queue", "queue"), ("artifact:verify", "verify")):
-            self.assertIn("cd capabilities/artifact", root["tasks"][task_name]["run"])
-            self.assertIn(f"mise run {native}", root["tasks"][task_name]["run"])
+            self.assertEqual(root["tasks"][task_name]["depends"], [f"//capabilities/artifact:{native}"])
         artifact_mise = tomllib.loads(
             (ROOT / "capabilities/artifact/mise.toml").read_text(encoding="utf-8")
         )
@@ -2566,7 +3322,7 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=25, check=False,
         )
         self.assertEqual(source_selection.returncode, 0, source_selection.stderr)
-        self.assertEqual(source_selection.stdout.strip(), "artifact:queue")
+        self.assertEqual(source_selection.stdout.strip(), "//capabilities/artifact:queue")
         self.assertIn("--deselect=", artifact_mise["tasks"]["queue"]["run"])
         self.assertNotIn("--deselect=", artifact_mise["tasks"]["verify"]["run"])
 
@@ -2587,16 +3343,10 @@ exit 0
         self.assertIn("  merge_group:", root_workflow)
         self.assertLess(root_workflow.index("Select affected owners"),
                         root_workflow.index("Verify affected owners"))
-        owners = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text(encoding="utf-8"))
-        records = [o for o in owners["owners"] if o["name"] == "workstation"]
-        self.assertEqual(len(records), 1)
-        self.assertEqual(records[0]["root"], "platform/workstation/")
-        self.assertEqual(records[0]["verify_task"], "workstation:ci")
+        self.assert_native_project("platform/workstation", "ci", "ci")
         root_mise = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))
         for outer, inner in (("workstation:ci", "ci"), ("workstation:verify", "verify")):
-            cmd = root_mise["tasks"][outer]["run"]
-            self.assertIn("cd platform/workstation", cmd)
-            self.assertIn(f"mise run {inner}", cmd)
+            self.assertEqual(root_mise["tasks"][outer]["depends"], [f"//platform/workstation:{inner}"])
         native = tomllib.loads((ROOT / "platform/workstation/mise.toml").read_text(encoding="utf-8"))
         self.assertEqual(native["tools"]["python"], "3.15.1")
         self.assertEqual(native["tools"]["pnpm"], "12.16.1")
@@ -2607,8 +3357,14 @@ exit 0
             "pnpm run ci", "shellcheck",
         ):
             self.assertIn(required, ci)
-        self.assertIn("--ignore=tests/test_workstation_consequences.py", ci)
-        self.assertIn("tests/test_workstation_consequences.py", native["tasks"]["verify"]["run"])
+        self.assertNotIn("--ignore=tests/test_workstation_consequences.py", ci)
+        self.assertIn("env -u ORDIVON_PICT_EXECUTABLE uv run python -m pytest -m 'not workstation_host'",
+                      ci.splitlines())
+        self.assertIn("uv run python -m pytest -q -m workstation_host tests/test_workstation_consequences.py",
+                      native["tasks"]["verify"]["run"].splitlines())
+        config = tomllib.loads((ROOT / "platform/workstation/pyproject.toml").read_text())
+        self.assertTrue(any(marker.split(":", 1)[0] == "workstation_host"
+                            for marker in config["tool"]["pytest"]["ini_options"]["markers"]))
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools/repo/affected_owners.py"),
              "--changed-file", "platform/workstation/.github/workflows/ci.yml",
@@ -2616,7 +3372,7 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=25, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "workstation:ci")
+        self.assertEqual(result.stdout.strip(), "//platform/workstation:ci")
 
 
     def test_security_and_decision_index_reuse_current_repo_governance(self) -> None:
@@ -2637,6 +3393,16 @@ exit 0
 
 class RootSetupConsumerScopeTests(unittest.TestCase):
     """Native setup resource scope is not permission to omit verification."""
+
+    def test_repository_mechanics_task_routing(self):
+        import tomllib
+        tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
+        ci = tasks["repo:ci"]["run"]
+        assert "tools/repo/test_affected_owners.py" in ci
+        assert "mise run repo:integration:test" in ci.splitlines()
+        integration = tasks["repo:integration:test"]["run"]
+        assert "tools/repo/migration/test-integrate-main.sh" in integration.splitlines()
+        assert "tools/repo/check_owner_boundaries.py" in ci
 
     def test_sql_tools_only_preflight_can_explicitly_opt_out(self) -> None:
         import os
@@ -2722,16 +3488,20 @@ class ParallelRootVerificationTests(unittest.TestCase):
                       runner["run"])
         self.assertIn("paper_postgres", owners["services"])
         image = owners["services"]["paper_postgres"]["image"]
-        # Native matrix predicate is intentionally restricted to the two
-        # branches which consume the dynamically assigned service port.
+        # TCP is only used by the existing Paper and Harness consumers.
         condition, image_value = image.split(" && ", 1)
-        self.assertEqual(condition, "$" + "{{ (contains(matrix.tasks, 'capital:verify') || "
-                         "contains(matrix.tasks, 'harness:queue'))")
+        self.assertEqual(condition, "$" + "{{ (contains(matrix.tasks, '//domains/finance:verify') || "
+                         "contains(matrix.tasks, '//services/harness:queue'))")
+        runtime_service = owners["services"]["runtime_postgres"]
+        self.assertIn("contains(matrix.tasks, '//services/runtime:verify')", runtime_service["image"])
+        self.assertEqual(runtime_service["env"]["POSTGRES_INITDB_ARGS"], "-c listen_addresses=")
+        self.assertNotIn("ports", runtime_service)
+        self.assertEqual(runtime_service["volumes"],
+                         [runner["env"]["RUNTIME_PG_SOCKET"] + ":/var/run/postgresql"])
         # Verify the selection contract rather than freeze a historical PG version.
         self.assertRegex(image_value, r"^'postgres:[0-9][^'\s]*' \|\| '' \}\}$")
         self.assertEqual(runner["env"]["PAPER_PG_PORT"],
                          "$" + "{{ job.services.paper_postgres.ports['5432'] }}")
-        self.assertEqual(runner["run"].count("port=$PAPER_PG_PORT"), 4)
         self.assertNotIn("services", preflight)
         mechanics = jobs["repo-mechanics"]
         self.assertNotIn("needs", mechanics)
@@ -2759,7 +3529,15 @@ class ParallelRootVerificationTests(unittest.TestCase):
             for name in ("affected_owners.py", "owners.toml", "ci_mise_source_witness.py"):
                 if (ROOT / "tools/repo" / name).exists():
                     shutil.copy2(ROOT / "tools/repo" / name, registry / name)
-            (repo / "mise.toml").write_text('[tasks.verify]\nrun = "echo fixture"\n')
+            (repo / "mise.toml").write_text(
+                'monorepo_root = true\n[monorepo]\nconfig_roots = ["domains/*", "services/*"]\n'
+            )
+            for path in ("domains/finance", "services/runtime", "services/harness", "domains/game"):
+                (repo / path).mkdir(parents=True)
+                manifest = '[tasks.verify]\nrun = "true"\n'
+                if path == "services/harness":
+                    manifest += '[tasks.queue]\nalias = "ci:verify"\nrun = "true"\n'
+                (repo / path / "mise.toml").write_text(manifest)
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
             subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test",
@@ -2775,16 +3553,25 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 'set -euo pipefail\n'
                 'if [[ "$1" == --cd && "$3" == config && "$4" == ls ]]; then '
                 'exec "$NATIVE_MISE" "$@"; fi\n'
-                'if [[ "$*" == "run capital:verify" ]]; then\n'
+                'if [[ "$*" == "run //domains/finance:verify" ]]; then\n'
                 '  [[ "$ORDIVON_CAPITAL_PG_TEST_DSN" == *" port=45432 "* ]]\n'
                 '  [[ "$ORDIVON_CAPITAL_PAPER_PG_TEST_DSN" == *" port=45432 "* ]]\n'
-                'elif [[ "$*" == "--cd domains/capital run verify:nonlive:nautilus" ]]; then\n'
+                'elif [[ "$*" == "--cd domains/finance run verify:nonlive:nautilus" ]]; then\n'
                 '  [[ "$ORDIVON_CAPITAL_PAPER_PG_TEST_DSN" == *" port=45432 "* ]]\n'
                 '  [[ "$ORDIVON_FINANCE_REQUIRE_PHYSICAL_PG" == 1 ]]\n'
-                'elif [[ "$*" == "run harness:queue" ]]; then\n'
+                'elif [[ "$*" == "run //services/harness:queue" ]]; then\n'
                 '  [[ "$HARNESS_PG_TEST_DSN" == *" port=45432 "* ]]\n'
+                'elif [[ "$*" == "run //services/runtime:verify" ]]; then\n'
+                '  [[ -z "${ORDIVON_PG_TEST_DSN:-}" ]]\n'
+                'elif [[ "$*" == "--cd services/runtime run test:postgres-registry:hosted" || '
+                '"$*" == "--cd services/runtime run test:postgres-registry:quint-physical" ]]; then\n'
+                '  [[ "$ORDIVON_PG_TEST_DSN" == *" host=$RUNTIME_PG_SOCKET port=5432 "* ]]\n'
+                'elif [[ "$*" == "--cd services/runtime run test:postgres-registry:operator-physical" ]]; then\n'
+                '  [[ "$ORDIVON_PG_RECLAIM_TEST_DSN" == dbname=ordivon_reclaim_test* ]]\n'
+                '  [[ "$ORDIVON_PG_BUILDCACHE_TEST_DSN" == dbname=ordivon_buildcache_test* ]]\n'
                 'fi\n'
-                'printf "%s\n" "$*" >> "$TRACE"\n')
+                'printf "%s\n" "$*" >> "$TRACE"\n'
+                'if [[ "$*" == "$FAIL_TASK" ]]; then exit 37; fi\n')
             mock.chmod(0o755)
             trace = folder / "trace"
             env = dict(os.environ, PATH=str(binary)+os.pathsep+os.environ["PATH"],
@@ -2792,15 +3579,23 @@ class ParallelRootVerificationTests(unittest.TestCase):
                        MISE_TRUSTED_CONFIG_PATHS=str(repo))
             env.pop("GITHUB_SHA", None)
 
-            def run(task, port):
+            import socket
+            with socket.socket(socket.AF_UNIX) as fixture_socket:
+                fixture_socket.bind(str(folder / ".s.PGSQL.5432"))
+
+            def run(task, port, pg_socket="", *, fail=""):
                 trace.write_text("")
                 result = subprocess.run(
                     ["/usr/bin/bash", "-c", script], cwd=repo,
-                    env=dict(env, OWNER_TASKS_JSON=json.dumps([task]), PAPER_PG_PORT=port),
+                    env=dict(env, OWNER_TASKS_JSON=json.dumps([task]), PAPER_PG_PORT=port,
+                             RUNTIME_PG_SOCKET=pg_socket, FAIL_TASK=fail),
                     capture_output=True, text=True, timeout=15)
                 return result, trace.read_text().splitlines()
 
-            for task in ("capital:verify", "harness:queue"):
+            env.pop("ORDIVON_PG_TEST_DSN", None)
+            env.pop("ORDIVON_PG_STAGE_TEST_DSN", None)
+            env["GATEWAY_OBSERVATION_FORMAL"] = "false"
+            for task in ("//domains/finance:verify", "//services/harness:queue"):
                 for invalid in ("", "0", "65536", "bad"):
                     with self.subTest(task=task, port=invalid):
                         result, calls = run(task, invalid)
@@ -2809,12 +3604,32 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 result, calls = run(task, "45432")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 expected = ["run " + task]
-                if task == "capital:verify":
-                    expected.append("--cd domains/capital run verify:nonlive:nautilus")
+                if task == "//domains/finance:verify":
+                    expected.append("--cd domains/finance run verify:nonlive:nautilus")
                 self.assertEqual(calls, expected)
-            result, calls = run("runtime:verify", "")
+                for i, failed in enumerate(expected):
+                    result, calls = run(task, "45432", fail=failed)
+                    self.assertEqual(result.returncode, 37, result.stderr)
+                    self.assertEqual(calls, expected[:i + 1])
+            for rejected in ("finance:verify", "runtime:verify", "harness:queue", "//services/harness:verify"):
+                result, calls = run(rejected, "45432")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(calls, [])
+            for invalid_socket in ("", "relative", str(folder / "missing")):
+                result, calls = run("//services/runtime:verify", "", invalid_socket)
+                self.assertEqual(result.returncode, 44, result.stderr)
+                self.assertEqual(calls, [])
+            result, calls = run("//services/runtime:verify", "", str(folder))
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(calls, ["run runtime:verify"])
+            self.assertEqual(calls, [
+                "run //services/runtime:verify",
+                "--cd services/runtime run test:postgres-registry:hosted",
+                "--cd services/runtime run test:postgres-registry:quint-physical",
+                "--cd services/runtime run test:postgres-registry:operator-physical",
+            ])
+            result, calls = run("//domains/game:verify", "")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls, ["run //domains/game:verify"])
 
     def test_required_check_fails_on_any_failed_or_skipped_required_lane(self) -> None:
         import os

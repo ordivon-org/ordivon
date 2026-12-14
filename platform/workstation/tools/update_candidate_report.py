@@ -11,16 +11,18 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 
-def run_probe(command: list[str], *, cwd: str, timeout: int) -> dict[str, Any]:
+def run_probe(command: list[str], *, cwd: str, timeout: int, input_text: str | None = None) -> dict[str, Any]:
     if shutil.which(command[0]) is None:
         return {"state": "missing", "items": [], "reason": "executable_not_found"}
     try:
@@ -28,6 +30,7 @@ def run_probe(command: list[str], *, cwd: str, timeout: int) -> dict[str, Any]:
             command,
             cwd=cwd,
             text=True,
+            input=input_text,
             capture_output=True,
             timeout=timeout,
             check=False,
@@ -52,18 +55,26 @@ def normalize_arch(result: dict[str, Any]) -> dict[str, Any]:
     if "state" in result:
         return result
     code = result["returncode"]
-    if code == 2:
+    lines = [line.split() for line in result["stdout"].splitlines() if line.strip()]
+    if code == 2 and not lines:
         return {"state": "current", "items": []}
-    if code != 0:
+    if code not in (0, 2):
         return {"state": "unknown", "items": [], "reason": "checkupdates_exit_nonzero"}
-    rows = []
-    for line in result["stdout"].splitlines():
-        fields = line.split()
-        if len(fields) >= 4 and fields[-2] == "->":
-            rows.append({"package": fields[0], "current": fields[-3], "latest": fields[-1]})
-    if result["stdout"].strip() and not rows:
+    if code != 0 or not lines or any(len(row) != 4 or row[2] != "->" for row in lines):
         return {"state": "unknown", "items": [], "reason": "checkupdates_unrecognized_output"}
-    return {"state": "updates_available" if rows else "current", "items": rows}
+    return {
+        "state": "updates_available",
+        "items": [
+            {"package": name, "current": current, "latest": latest}
+            for name, current, _, latest in lines
+        ],
+    }
+
+
+class MiseVersionIssue(TypedDict):
+    tool: str
+    reason: Literal["invalid_entry", "missing_latest", "null_latest", "invalid_latest_type", "blank_latest"]
+    observedType: str
 
 
 def normalize_mise(result: dict[str, Any]) -> dict[str, Any]:
@@ -77,22 +88,133 @@ def normalize_mise(result: dict[str, Any]) -> dict[str, Any]:
         parsed = json.loads(result["stdout"])
         if not isinstance(parsed, dict):
             raise ValueError("unexpected type")
-        rows = []
-        for name, info in parsed.items():
-            if not isinstance(info, dict):
-                raise ValueError("bad tool entry")
-            rows.append(
-                {
-                    "tool": name,
-                    "current": str(info.get("current") or ""),
-                    "latest": str(info.get("latest") or ""),
-                    "requested": str(info.get("requested") or ""),
-                    "bump": str(info.get("bump") or ""),
-                }
-            )
-    except json.JSONDecodeError, ValueError, TypeError:
+    except (json.JSONDecodeError, ValueError, TypeError):
         return {"state": "unknown", "items": [], "reason": "mise_unrecognized_json"}
+
+    rows = []
+    issues: list[MiseVersionIssue] = []
+    for name, info in parsed.items():
+        if not isinstance(info, dict):
+            issues.append({"tool": name, "reason": "invalid_entry", "observedType": type(info).__name__})
+            continue
+        latest = info.get("latest")
+        reason: Literal["missing_latest", "null_latest", "invalid_latest_type", "blank_latest"] | None = None
+        if "latest" not in info:
+            reason = "missing_latest"
+        elif latest is None:
+            reason = "null_latest"
+        elif not isinstance(latest, str):
+            reason = "invalid_latest_type"
+        elif not latest.strip():
+            reason = "blank_latest"
+        if reason is not None:
+            issues.append({"tool": name, "reason": reason, "observedType": type(latest).__name__})
+            continue
+        rows.append(
+            {
+                "tool": name,
+                "current": str(info.get("current") or ""),
+                "latest": latest,
+                "requested": str(info.get("requested") or ""),
+                "bump": str(info.get("bump") or ""),
+            }
+        )
+    if issues:
+        return {
+            "state": "partial" if rows else "unknown",
+            "items": rows,
+            "reason": "mise_incomplete_version_evidence",
+            "issues": issues,
+        }
     return {"state": "updates_available" if rows else "current", "items": rows}
+
+
+def _mise_lookup_block(cwd: str, probe) -> dict[str, Any]:
+    # Only a non-empty environment override is shared across projects.
+    # Leave each scope's config to mise and let mise itself parse booleans.
+    if not os.environ.get("MISE_OFFLINE"):
+        return {}
+    setting = probe(["mise", "settings", "get", "offline"], cwd=cwd, timeout=5)
+    if "state" in setting:
+        return setting
+    value = setting.get("stdout")
+    value = value.strip() if isinstance(value, str) else None
+    if setting.get("returncode") != 0 or value not in ("true", "false"):
+        return {"state": "unknown", "items": [], "reason": "mise_offline_setting_unavailable"}
+    if value == "true":
+        return {"state": "unknown", "items": [], "reason": "offline_lookup_disabled"}
+    return {}
+
+
+def check_global_cargo_hack(
+    cwd: str, probe=run_probe, *, block: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    if block is None:
+        block = _mise_lookup_block(cwd, probe)
+    if block:
+        return block
+    tool = "github:taiki-e/cargo-hack"
+    found = probe(["mise", "ls", "--current", "--global", "--json", tool], cwd=cwd, timeout=8)
+    if "state" in found:
+        return found
+    try:
+        rows = json.loads(found["stdout"])
+        if found["returncode"] or not isinstance(rows, list):
+            raise ValueError
+        if not rows:
+            return {"state": "missing", "items": [], "reason": "no_global_mise_request"}
+        (selected,) = rows
+        if not isinstance(selected, dict) or selected.get("active") is not True:
+            raise ValueError
+        if selected.get("installed") is False:
+            return {"state": "missing", "items": [], "reason": "global_mise_tool_not_installed"}
+        current = selected["version"]
+        if selected.get("installed") is not True or not isinstance(current, str) or not current.strip():
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        return {"state": "unknown", "items": [], "reason": "invalid_global_mise_inventory"}
+    result = normalize_mise(probe(["mise", "outdated", "--global", "--bump", "--json", tool], cwd=cwd, timeout=12))
+    if any(row["tool"] != tool or row["current"] != current for row in result.get("items", [])):
+        return {"state": "unknown", "items": [], "reason": "global_mise_inventory_mismatch"}
+    return {**result, "installed": current}
+
+
+def check_uv_browser_use(cwd: str, probe=run_probe) -> dict[str, Any]:
+    if os.environ.get("UV_OFFLINE", "").lower() in {"1", "true", "yes", "on"}:
+        return {"state": "unknown", "items": [], "reason": "offline_lookup_disabled"}
+    tool = "browser-use"
+    base = probe(["uv", "tool", "dir"], cwd=cwd, timeout=5)
+    if "state" in base:
+        return base
+    where = base["stdout"].strip()
+    if base["returncode"] or not Path(where).is_absolute() or "\n" in where:
+        return {"state": "unknown", "items": [], "reason": "uv_tool_directory_unavailable"}
+    python = str(Path(where) / tool / "bin/python")
+    found = probe(["uv", "pip", "show", "--python", python, tool], cwd=cwd, timeout=8)
+    if "state" in found:
+        return found
+    current = re.search(r"^Version: ([0-9][a-zA-Z0-9.!+_-]*)$", found["stdout"], re.MULTILINE)
+    if found["returncode"] or "Name: browser-use" not in found["stdout"].splitlines() or not current:
+        return {"state": "unknown", "items": [], "reason": "uv_tool_installation_not_observed"}
+    version = current[1]
+    # 'uv tool list --outdated' can silently return empty while offline.
+    # Resolve this one wheel even when the installed version satisfies the requirement.
+    resolved = probe(["uv", "pip", "compile", "-", "--no-deps", "--only-binary", ":all:",
+                      "--prerelease", "disallow", "--refresh-package", tool, "--no-sources",
+                      "--format", "pylock.toml", "--default-index", "https://pypi.org/simple",
+                      "--python", python, "--quiet"], cwd=cwd, timeout=12,
+                     input_text=f"{tool}>={version}\n")
+    if "state" in resolved:
+        return resolved
+    try:
+        (row,) = tomllib.loads(resolved["stdout"])["packages"]
+        if resolved["returncode"] or row["name"] != tool or not isinstance(row["version"], str) or not row["version"].strip():
+            raise ValueError
+        latest = row["version"]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return {"state": "unknown", "items": [], "installed": version, "reason": "uv_stable_resolution_unavailable"}
+    items = [] if latest == version else [{"tool": tool, "current": version, "latest": latest}]
+    return {"state": "updates_available" if items else "current", "items": items, "installed": version}
 
 
 def normalize_podman(result: dict[str, Any]) -> dict[str, Any]:
@@ -153,6 +275,8 @@ def check_mise_scopes(
     cwd: str,
     scopes: list[str],
     probe=run_probe,
+    *,
+    block: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not scopes:
         return {
@@ -164,12 +288,16 @@ def check_mise_scopes(
     # A hard bound ensures systemd TimeoutStartSec stays effective.
     # Every excess or failed scope is visible as coverage debt, not "current".
     checked = scopes[:64]
+    if block is None:
+        block = _mise_lookup_block(cwd, probe)
 
     def inspect(scope: str) -> dict[str, Any]:
         path = Path(cwd, scope)
         # Only repository-relative, pre-existing directories can be probed.
         if not path.is_dir() or not path.resolve().is_relative_to(Path(cwd).resolve()):
             return {"scope": scope, "state": "unknown", "items": [], "reason": "invalid_scope"}
+        if block:
+            return {"scope": scope, **block}
         result = normalize_mise(
             probe(
                 ["mise", "outdated", "--bump", "--json", "--local"],
@@ -190,20 +318,21 @@ def check_mise_scopes(
     )
     state = (
         "partial"
-        if incomplete and any(d["state"] in ("current", "updates_available") for d in details)
+        if incomplete and any(d["state"] in ("current", "updates_available", "partial") for d in details)
         else "unknown"
         if incomplete
         else "updates_available"
         if items
         else "current"
     )
+    probed = 0 if block else len(checked)
     return {
         "state": state,
         "items": items,
         "scopes": details,
         "scopesTotal": len(scopes),
-        "scopesChecked": len(checked),
-        "scopesUncovered": max(0, len(scopes) - len(checked)),
+        "scopesChecked": probed,
+        "scopesUncovered": len(scopes) - probed,
     }
 
 
@@ -243,9 +372,12 @@ def collect(
 ) -> dict[str, Any]:
     source_before = source_snapshot(cwd)
     scopes = tracked_mise_scopes(cwd) if mise_scopes is None else mise_scopes
+    mise_block = _mise_lookup_block(cwd, probe)
     checks = {
         "arch": normalize_arch(probe(["checkupdates", "--nocolor"], cwd=cwd, timeout=70)),
-        "mise": check_mise_scopes(cwd, scopes, probe=probe),
+        "mise": check_mise_scopes(cwd, scopes, probe=probe, block=mise_block),
+        "globalCargoHack": check_global_cargo_hack(cwd, probe, block=mise_block),
+        "uvBrowserUse": check_uv_browser_use(cwd, probe),
         "podman": normalize_podman(
             probe(["podman", "auto-update", "--dry-run", "--format", "json"], cwd=cwd, timeout=55)
         ),

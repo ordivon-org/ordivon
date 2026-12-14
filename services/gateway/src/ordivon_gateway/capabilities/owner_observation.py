@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from ..contracts import status_arguments
 from ..logic.owner_protocol import OwnerToolCaller, _configured
 
 OwnerStatusResult = tuple[dict[str, Any] | None, str | None]
@@ -26,13 +27,18 @@ class OwnerStatusObserver:
         self, owner_id: str, tool_name: str, arguments: dict[str, Any]
     ) -> OwnerStatusResult:
         """Observe status once, retaining a distinct timeout/error UNKNOWN."""
-        started = asyncio.get_running_loop().time()
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        deadline = started + self._timeout_seconds
         try:
-            async with asyncio.timeout(self._timeout_seconds):
+            async with asyncio.timeout_at(deadline):
                 result = await self._caller.call_tool(owner_id, tool_name, arguments)
+            # Synchronous decoding can finish after the deadline before its timer runs.
+            if loop.time() >= deadline:
+                raise TimeoutError
             return result, None
         except TimeoutError:
-            elapsed_ms = int((asyncio.get_running_loop().time() - started) * 1000)
+            elapsed_ms = int((loop.time() - started) * 1000)
             return (
                 None,
                 f"TimeoutError: observation {owner_id}/{tool_name} timed out "
@@ -50,6 +56,8 @@ class OwnerStatusObserver:
             value: OwnerStatusResult = (None, None)
             self.runtime_cache[owner_id] = value
             return value
-        value = await self.observe(owner_id, "runtime.describe", {"schemaVersion": 1})
+        value = await self.observe(
+            owner_id, "runtime.describe", status_arguments("runtime.describe")
+        )
         self.runtime_cache[owner_id] = value
         return value

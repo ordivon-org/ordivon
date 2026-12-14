@@ -33,7 +33,10 @@
 
 (push 1)
 (assert newAccept)
-(assert (not finiteAdmission))
+; Independent bad state: weakening finiteAdmission must produce a witness.
+(assert (or (fp.isNaN target) (fp.isInfinite target)
+            (fp.isNaN tolerance) (fp.isInfinite tolerance)
+            (fp.isNaN peakLimit) (fp.isInfinite peakLimit)))
 (check-sat)
 (pop 1)
 

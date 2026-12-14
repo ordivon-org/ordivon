@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from enum import StrEnum
 from fractions import Fraction
-from typing import Any
+from typing import Any, TypedDict
 
 
 @dataclass(frozen=True, slots=True)
@@ -12,6 +13,24 @@ class Cue:
     start_tick: int
     end_tick: int
     text: str
+
+
+class DeliveryIssueCode(StrEnum):
+    COLLAPSED_INTERVAL = "collapsed_interval"
+    AFTER_MEDIA_DURATION = "after_media_duration"
+    EMPTY_TEXT = "empty_text"
+    NOT_LOCKED = "not_locked"
+    DISALLOWED_KIND = "disallowed_kind"
+
+
+class DeliveryIssue(TypedDict):
+    code: DeliveryIssueCode
+    cueId: str
+    message: str
+
+
+class CueIntervalCollapsed(ValueError):
+    pass
 
 
 def _validated_cues(document: dict[str, Any]) -> tuple[int, list[Cue]]:
@@ -75,29 +94,33 @@ def validate_timed_text_delivery(
         raise ValueError("media duration must be non-negative")
     media_duration_ticks = duration * ticks_per_second
 
-    errors: list[str] = []
+    issues: list[DeliveryIssue] = []
+
+    def report(code: DeliveryIssueCode, cue: Cue, message: str) -> None:
+        issues.append({"code": code, "cueId": cue.cue_id, "message": message})
+
     raw_cues = document.get("cues", [])
     for cue, raw in zip(cues, raw_cues, strict=True):
         try:
             _delivery_interval_milliseconds(cue, ticks_per_second)
-        except ValueError as error:
-            errors.append(str(error))
+        except CueIntervalCollapsed as error:
+            report(DeliveryIssueCode.COLLAPSED_INTERVAL, cue, str(error))
         if cue.end_tick > media_duration_ticks:
-            errors.append(
+            report(DeliveryIssueCode.AFTER_MEDIA_DURATION, cue,
                 f"cue {cue.cue_id} ends at tick {cue.end_tick} after media duration {media_duration_ticks}"
             )
         if require_nonempty_text and not cue.text.strip():
-            errors.append(f"cue {cue.cue_id} has empty delivery text")
+            report(DeliveryIssueCode.EMPTY_TEXT, cue, f"cue {cue.cue_id} has empty delivery text")
         if require_locked and raw.get("status") != "locked":
-            errors.append(f"cue {cue.cue_id} is not locked for delivery")
+            report(DeliveryIssueCode.NOT_LOCKED, cue, f"cue {cue.cue_id} is not locked for delivery")
         kind = raw.get("kind")
         if allowed_kinds and kind not in allowed_kinds:
-            errors.append(
+            report(DeliveryIssueCode.DISALLOWED_KIND, cue,
                 f"cue {cue.cue_id} kind {kind!r} is not in allowed delivery kinds {allowed_kinds!r}"
             )
 
     return {
-        "ok": not errors,
+        "ok": not issues,
         "language": document.get("language"),
         "ticksPerSecond": ticks_per_second,
         "cueCount": len(cues),
@@ -106,7 +129,8 @@ def validate_timed_text_delivery(
         "mediaDurationTicks": str(media_duration_ticks),
         "mechanicalCoverage": "evaluated",
         "semanticCaptionCoverage": "not-evaluated",
-        "errors": errors,
+        "issues": issues,
+        "errors": [issue["message"] for issue in issues],
     }
 
 
@@ -120,7 +144,7 @@ def _delivery_interval_milliseconds(cue: Cue, ticks_per_second: int) -> tuple[in
     start = _milliseconds(cue.start_tick, ticks_per_second)
     end = _milliseconds(cue.end_tick, ticks_per_second)
     if end <= start:
-        raise ValueError(
+        raise CueIntervalCollapsed(
             f"cue {cue.cue_id} interval collapses at millisecond delivery precision; "
             "retain the source ticks and choose a representable cue interval"
         )

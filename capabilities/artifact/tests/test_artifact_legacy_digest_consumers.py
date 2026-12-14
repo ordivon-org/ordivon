@@ -52,8 +52,10 @@ def legacy_digest(value) -> str:
 @pytest.mark.parametrize("script,entrypoint", CONSUMERS.items())
 @pytest.mark.parametrize("payload", PAYLOADS)
 def test_all_native_consumers_emit_existing_digest_not_an_unqualified_jcs_switch(
-    script: str, entrypoint: str, payload: dict
+    script: str, entrypoint: str, payload: dict, monkeypatch: pytest.MonkeyPatch
 ):
+    # Pure digest consumers must not resolve a message-parser runtime.
+    monkeypatch.setenv("ARTIFACT_NODE", "/nonexistent/artifact-node")
     digest = consumer(script, entrypoint)(payload)
     assert digest == legacy_digest(payload)
     assert len(digest) == 64

@@ -10,6 +10,10 @@ from types import ModuleType
 from typing import Any
 
 from anc_canonical import validate_json_value
+from runtime_reattachment import LossMode
+
+from runtime_stdout import PagePolicy
+
 
 APPLICATION_REVISION = "finance-current-state-application-v2"
 CONSUMER_CLASSES = frozenset({"ordinary", "audit", "dogfood", "test"})
@@ -277,15 +281,22 @@ def run_finance_current_state_application(
     request_prefix: str,
     consumer_episode_ref: str,
     consumer_class: str,
+    page_policy: PagePolicy | None = None,
+    on_response_loss: LossMode = "lookup",
 ) -> dict[str, Any]:
+    options = {} if page_policy is None else {"page_policy": page_policy}
     composition_receipt = composition.run_finance_readonly_observation(
         client,
         finance_workspace_id=finance_workspace_id,
         finance_state_root=finance_state_root,
         finance_app_python=finance_app_python,
         request_prefix=request_prefix,
+        on_response_loss=on_response_loss,
+        **options,
     )
-    status = str(composition_receipt.get("status"))
+    status = composition_receipt.get("status")
+    if status not in ("completed", "blocked_network_authority", "blocked_owner_error"):
+        status = "blocked_composition_status"
     base = {
         "schemaVersion": 1,
         "kind": "ordivon.application.finance-current-state-receipt",
@@ -307,7 +318,7 @@ def run_finance_current_state_application(
             "toolAuthorityExpanded": False,
         },
     }
-    if not status.startswith("completed"):
+    if status != "completed":
         return base
 
     env = composition._finance_env(finance_state_root, finance_app_python)
@@ -320,7 +331,13 @@ def run_finance_current_state_application(
         arguments={},
         client_request_id=f"{request_prefix}-finance-context-current",
         env=env,
+        on_response_loss=on_response_loss,
+        **options,
     )
+    if current.stdout is not None:
+        if current.submission is not None:
+            base["currentContextSubmission"] = current.submission.as_dict()
+        base["currentContextStdoutEvidence"] = current.stdout.evidence()
     if current.envelope.get("ok") is not True:
         base["status"] = "blocked_current_context"
         return base
@@ -350,12 +367,15 @@ def run_finance_current_state_application(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--finance-workspace", required=True)
-    parser.add_argument("--finance-state-root", required=True)
+    parser.add_argument("--finance-workspace")
+    parser.add_argument("--finance-state-root")
     parser.add_argument("--finance-app-python")
-    parser.add_argument("--request-prefix", required=True)
-    parser.add_argument("--consumer-episode-ref", required=True)
-    parser.add_argument("--consumer-class", choices=sorted(CONSUMER_CLASSES), required=True)
+    intent = parser.add_mutually_exclusive_group(required=True)
+    intent.add_argument("--request-prefix")
+    intent.add_argument("--resume-stdout")
+    parser.add_argument("--on-response-loss", choices=("lookup", "stop"), default="lookup")
+    parser.add_argument("--consumer-episode-ref")
+    parser.add_argument("--consumer-class", choices=sorted(CONSUMER_CLASSES))
     parser.add_argument("--runtime-endpoint", default="http://127.0.0.1:8897/mcp")
     parser.add_argument(
         "--runtime-environment-file", default="/etc/ordivon/ordivon-runtime.env"
@@ -367,9 +387,20 @@ def main() -> int:
         "--composition-script",
         default=str(Path(__file__).with_name("finance_readonly_observation.py")),
     )
+    PagePolicy.add_arguments(parser)
     args = parser.parse_args()
 
     composition = _load_composition(Path(args.composition_script))
+    try:
+        policy = PagePolicy.from_args(args)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.resume_stdout is not None:
+        return composition.resume_cli(args, policy)
+    if policy.max_reattachments:
+        parser.error("--stdout-max-reattachments requires --resume-stdout")
+    if not (args.finance_workspace and args.finance_state_root and args.consumer_class and args.consumer_episode_ref):
+        parser.error("missing application binding")
     raw_client = composition._runtime_client(
         Path(args.runtime_scripts), Path(args.runtime_environment_file), args.runtime_endpoint
     )
@@ -377,23 +408,30 @@ def main() -> int:
         args.consumer_episode_ref, args.consumer_class
     )
     client = ProvenanceRuntimeClient(raw_client, references)
-    project_environment = None
-    if args.finance_app_python is None:
-        project_environment = composition._prepare_finance_project_environment(
+    try:
+        project_environment = None
+        if args.finance_app_python is None:
+            project_environment = composition._prepare_finance_project_environment(
+                client,
+                finance_workspace_id=args.finance_workspace,
+                client_request_id=f"{args.request_prefix}-finance-project-environment",
+                on_response_loss=args.on_response_loss,
+            )
+        receipt = run_finance_current_state_application(
             client,
+            composition,
             finance_workspace_id=args.finance_workspace,
-            client_request_id=f"{args.request_prefix}-finance-project-environment",
+            finance_state_root=args.finance_state_root,
+            finance_app_python=args.finance_app_python,
+            request_prefix=args.request_prefix,
+            consumer_episode_ref=args.consumer_episode_ref,
+            consumer_class=args.consumer_class,
+            page_policy=policy,
+            on_response_loss=args.on_response_loss,
         )
-    receipt = run_finance_current_state_application(
-        client,
-        composition,
-        finance_workspace_id=args.finance_workspace,
-        finance_state_root=args.finance_state_root,
-        finance_app_python=args.finance_app_python,
-        request_prefix=args.request_prefix,
-        consumer_episode_ref=args.consumer_episode_ref,
-        consumer_class=args.consumer_class,
-    )
+    except (composition.ReattachmentError, composition.StdoutEvidenceError) as error:
+        print(json.dumps(error.as_dict(), sort_keys=True), file=sys.stderr)
+        return 2
     if project_environment is not None:
         receipt["projectEnvironmentPreparation"] = project_environment
     print(json.dumps(receipt, indent=2, sort_keys=True))

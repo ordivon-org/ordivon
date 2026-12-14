@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 
 import pytest
+from test_interface_contract_r2 import direct_observation, expectation
 
 from ordivon_composition import (
     CircuitContractError,
@@ -21,35 +22,27 @@ def _circuit_ref(label: str = "circuit") -> dict:
 
 def _observation(*, digest: str | None = None, circuit_ref: dict | None = None) -> dict:
     return {
-        "schemaVersion": 1,
-        "kind": "ordivon.interface-contract-observation",
+        **direct_observation(
+            digest=digest or _digest("required"),
+            interface_id="interface:test",
+            circuit_ref=circuit_ref or _circuit_ref(),
+        ),
         "observationId": "observation:test",
-        "circuitRef": copy.deepcopy(circuit_ref or _circuit_ref()),
         "producerOwnerId": "owner:test",
-        "sourceKind": "direct-owner-observation",
         "sourceRef": "evidence:test",
         "sourceDigest": _digest("source"),
-        "interfaceRef": {
-            "id": "interface:test",
-            "digest": digest or _digest("required"),
-        },
-        "projectedAuthorityVersionRef": None,
-        "liveAuthorityVersionRef": None,
         "nonClaims": ["Point-in-time observation only."],
     }
 
 
 def _expectation(*, circuit_ref: dict | None = None) -> dict:
     return {
-        "schemaVersion": 1,
-        "kind": "ordivon.interface-contract-expectation",
+        **expectation(),
         "expectationId": "expectation:test",
-        "consumerId": "consumer:test",
         "circuitRef": copy.deepcopy(circuit_ref or _circuit_ref()),
         "interfaceId": "interface:test",
         "requiredDigest": _digest("required"),
         "acceptedSourceKinds": ["direct-owner-observation", "retained-projection"],
-        "acceptedAlternates": [],
         "supportScope": "test seam only",
         "nonClaims": ["Compatibility is not domain acceptance."],
     }

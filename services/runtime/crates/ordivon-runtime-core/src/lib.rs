@@ -35,11 +35,12 @@ pub use universal::{
     read_workspace_text_compact, workspace_changes_page, workspace_diff_compact,
     CompactWorkspaceDiffResult, CompactWorkspaceOpenResult, CompactWorkspaceReadResult,
     CompactWorkspaceSliceResult, GitWorkspaceCreateRequest, UniversalExecError,
-    UniversalExecErrorCode, UniversalExecutorConfig, WorkspaceChangeCursor, WorkspaceChangeEntry,
-    WorkspaceChangeKind, WorkspaceChangePageRequest, WorkspaceChangePageResult,
-    WorkspaceCloseRequest, WorkspaceCloseResult, WorkspaceClosureDisposition,
-    WorkspaceContentMetadata, WorkspaceContentReadResult, WorkspaceContentRequest,
-    WorkspaceDiffRequest, WorkspaceFileMetadata, WorkspaceFileReadResult, WorkspaceFileRequest,
+    UniversalExecErrorCode, UniversalExecutorConfig, WorkspaceAge24Fence, WorkspaceChangeCursor,
+    WorkspaceChangeEntry, WorkspaceChangeKind, WorkspaceChangePageRequest,
+    WorkspaceChangePageResult, WorkspaceCloseRequest, WorkspaceCloseResult,
+    WorkspaceClosureDisposition, WorkspaceContentMetadata, WorkspaceContentReadResult,
+    WorkspaceContentRequest, WorkspaceDiffRequest, WorkspaceFileMetadata, WorkspaceFileReadResult,
+    WorkspaceFileRequest, WorkspaceImageHeaderEvidence, WorkspaceImageMediaType,
     WorkspaceMutateRequest, WorkspaceMutateResult, WorkspaceMutation, WorkspaceMutationMode,
     WorkspaceMutationResult, WorkspaceReadRequest, WorkspaceReadSliceRequest, WorkspaceRenamedPath,
     ENVIRONMENT_VARIABLE_NAME_PATTERN, MAX_WORKSPACE_CHANGE_PAGE_ENTRIES, MAX_WORKSPACE_IO_BYTES,
@@ -54,6 +55,8 @@ pub use universal::run_job_runner;
 pub use runtime::inspect_incremental_cache;
 #[cfg(feature = "runtime-contract")]
 pub use runtime::observe_storage_pressure;
+#[cfg(feature = "runtime-contract")]
+pub use runtime::release_dispatch;
 
 #[cfg(feature = "runtime-contract")]
 pub use runtime::{
@@ -61,16 +64,16 @@ pub use runtime::{
     ArtifactContentReadResult, ArtifactContentRequest, ArtifactDescriptor, ArtifactReadRequest,
     ArtifactReadResult, AttemptState, AttemptTerminationIntent, CredentialAuthority,
     CredentialBindingRequest, EffectiveExecutionLimits, EffectiveStepTimeout, ExecutionBudget,
-    ExecutionProfile, ExecutionProposal, ExecutionProviderContract, ExecutionProviderSnapshot,
-    ExecutionStepProposal, ExecutionTarget, ForeignReference, HostDependencyBinding,
-    InputAuthority, InputBindingRequest, JobCancelRequest, JobDesiredState, JobObservation,
-    JobObserveRequest, JobObserveWaitUntil, JobResolution, JobRunProposal, ReservationState,
-    RuntimeCapabilities, RuntimeCapacity, RuntimeDeliveryDisposition, RuntimeError,
-    RuntimeErrorCode, RuntimeExecutionTargetCapability, RuntimeInspectionArtifactSummary,
-    RuntimeInspectionAttempt, RuntimeInspectionCondition, RuntimeInspectionEpisodes,
-    RuntimeInspectionEvent, RuntimeInspectionJob, RuntimeJobInspection, RuntimeJobListCursor,
-    RuntimeJobListRequest, RuntimeJobListResult, RuntimeJobSummary, RuntimeNodeIdentity,
-    RuntimeNodePlatform, RuntimeReleaseAdmission, RuntimeReleaseContract,
+    ExecutionBudgetProposal, ExecutionProfile, ExecutionProposal, ExecutionProviderContract,
+    ExecutionProviderSnapshot, ExecutionStepProposal, ExecutionTarget, ForeignReference,
+    HostDependencyBinding, InputAuthority, InputBindingRequest, JobCancelRequest, JobDesiredState,
+    JobObservation, JobObserveRequest, JobObserveWaitUntil, JobResolution, JobRunProposal,
+    ReservationState, RuntimeCapabilities, RuntimeCapacity, RuntimeDeliveryDisposition,
+    RuntimeError, RuntimeErrorCode, RuntimeExecutionTargetCapability,
+    RuntimeInspectionArtifactSummary, RuntimeInspectionAttempt, RuntimeInspectionCondition,
+    RuntimeInspectionEpisodes, RuntimeInspectionEvent, RuntimeInspectionJob, RuntimeJobInspection,
+    RuntimeJobListCursor, RuntimeJobListRequest, RuntimeJobListResult, RuntimeJobSummary,
+    RuntimeNodeIdentity, RuntimeNodePlatform, RuntimeReleaseAdmission, RuntimeReleaseContract,
     RuntimeReleaseDisposition, RuntimeReleaseGetRequest, RuntimeReleaseProjection,
     RuntimeReleaseRequest, RuntimeResult, RuntimeWorkspaceGetRequest, RuntimeWorkspaceIssue,
     RuntimeWorkspaceIssueStage, RuntimeWorkspaceListCursor, RuntimeWorkspaceListRequest,
@@ -128,7 +131,8 @@ pub use runtime::{
     any(target_os = "linux", windows)
 ))]
 pub use runtime::pg_runtime::{
-    PgRuntime, PgRuntimeConfig, WorkspaceClaimKeyRequest, WorkspaceClaimProjection,
+    normalize_executable_roots, ExecutableRootsPolicy, PgArtifactMatch, PgCloseBinding, PgRuntime,
+    PgRuntimeConfig, PgWorkspaceGetResult, WorkspaceClaimKeyRequest, WorkspaceClaimProjection,
     WorkspaceClaimReserveRequest,
 };
 
@@ -141,3 +145,6 @@ pub use runtime::{
     WindowsElevatedCommandProfile, WindowsElevatedExecutionProfile, WindowsExecutionConfig,
     WindowsPrivilegedBrokerConfig,
 };
+
+#[cfg(all(feature = "postgres-registry-admission", target_os = "linux"))]
+pub use runtime::pg_runtime::root_bundle;

@@ -85,6 +85,22 @@ def test_terminal_page_uses_actual_envelope_budget(populated_topic, surface):
     full = read(0, 4194304)
     assert not full["hasMore"]
     assert len(full[key]) >= 80
+    if surface == "topic":
+        count = len(full[key])
+        first_count = social.resume_topic(topic, limit=1)
+        assert first_count[key] == full[key][:1]
+        assert first_count["hasMore"] is True
+        assert first_count["nextAfterSequence"] == full[key][0]["sequence"]
+        rest_count = social.resume_topic(
+            topic, after_sequence=first_count["nextAfterSequence"], limit=count - 1
+        )
+        assert rest_count[key] == full[key][1:]
+        assert rest_count["hasMore"] is False
+        assert rest_count["nextAfterSequence"] == full[key][-1]["sequence"]
+        empty = social.resume_topic(topic, after_sequence=rest_count["nextAfterSequence"])
+        assert empty[key] == []
+        assert empty["hasMore"] is False
+        assert empty["nextAfterSequence"] == rest_count["nextAfterSequence"]
     budget = len(canonical_bytes(full)) - 1
     assert budget >= minimum
     exact = read(0, budget + 1)

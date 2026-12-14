@@ -1,0 +1,590 @@
+{
+  "schemaVersion": 1,
+  "kind": "ordivon.project-lego-plan",
+  "truthRole": "planning-projection-not-project-truth",
+  "project": {
+    "id": "ordivon-capital",
+    "purpose": "First-level Recursive LEGO R2.1 SOURCE semantics for distinct descriptive, governance, reconciliation and durable accounting responsibilities. No trading or provider grant.",
+    "sourceEvidence": [
+      "README.md",
+      "src/ordivon_capital/risk/portfolio_risk.py",
+      "src/ordivon_capital/governance/policy_decision.py",
+      "src/ordivon_capital/trading/execution_reconciliation.py",
+      "src/ordivon_capital/accounting/durable.py",
+      "tests/test_factor_lego_consumer_contract.py",
+      "src/ordivon_capital/markets/crypto_public_streaming.py",
+      "src/ordivon_capital/risk/paper_close_risk.py",
+      "src/ordivon_capital/portfolio/portfolio_counterfactuals.py",
+      "src/ordivon_capital/research/prospective_validation.py",
+      "src/ordivon_capital/portfolio/strategic_contribution.py",
+      "src/ordivon_capital/research/experiment_protocol.py"
+    ]
+  },
+  "nodes": [
+    {
+      "id": "CA01",
+      "label": "PublicMarketSnapshotQualification",
+      "kind": "public_observation",
+      "responsibility": "Evaluate one market public-stream/snapshot observation without access to private accounts or trading effects",
+      "authority": "Capital domain's bounded source contract, not provider execution truth",
+      "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_capital/markets/crypto_public_streaming.py"
+      },
+      "inputs": [
+        "public market stream snapshot with explicit sequence/time/source fields"
+      ],
+      "outputs": [
+        "bounded public stream standing or explicit invalid/unknown result"
+      ],
+      "behavioralContract": "Missing/invalid fields and incorrect source readiness cannot imply a live tradable market; public visibility is not private account or authorization evidence.",
+      "acceptance": [
+        "Owner native public-stream tests reject malformed snapshots and measure source metadata."
+      ],
+      "evidence": [
+        "src/ordivon_capital/markets/crypto_public_streaming.py",
+        "tests/test_crypto_public_streaming.py"
+      ],
+      "dependencies": [],
+      "sharedRefs": [],
+      "consumerEvidence": [
+        {
+          "path": "tests/test_crypto_public_streaming.py",
+          "standing": "NATIVE_TEST_STATIC_CONSUMER_ONLY"
+        }
+      ],
+      "mustNotOwn": [
+        "exchange/broker side effects",
+        "investment alpha or profit guarantees",
+        "account execution grant",
+        "provider installed currentness",
+        "private account observation"
+      ],
+      "sourceQualification": "DOMAIN_SOURCE_AND_OWNER_TEST_ONLY",
+      "formalQualification": "ABSTRACT_AND_REAL_PROVIDER_REFINEMENT_UNKNOWN",
+      "effectBoundary": "NON_LIVE_SOURCE_ONLY"
+    },
+    {
+      "id": "CA02",
+      "label": "FactorProxyDependenceMeasurement",
+      "kind": "measurement_contract",
+      "responsibility": "Measure factor-proxy dependence from caller-supplied exact historical observations without claiming causal alpha",
+      "authority": "Capital domain's bounded source contract, not provider execution truth",
+      "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_capital/risk/portfolio_risk.py"
+      },
+      "inputs": [
+        "explicit paired asset/proxy histories and observation assumptions"
+      ],
+      "outputs": [
+        "scoped proxy-dependence/factor observatory evidence with qualifications"
+      ],
+      "behavioralContract": "Correlation/proxy exposure is not a forecast, causal factor or execution signal; missing observations remain incomplete.",
+      "acceptance": [
+        "Factor consumer contract and portfolio risk tests differentiate measurement from trading or inferred signals."
+      ],
+      "evidence": [
+        "src/ordivon_capital/risk/portfolio_risk.py",
+        "tests/test_factor_lego_consumer_contract.py"
+      ],
+      "dependencies": [],
+      "sharedRefs": [],
+      "consumerEvidence": [
+        {
+          "path": "tests/test_factor_lego_consumer_contract.py",
+          "standing": "NATIVE_TEST_STATIC_CONSUMER_ONLY"
+        }
+      ],
+      "mustNotOwn": [
+        "exchange/broker side effects",
+        "investment alpha or profit guarantees",
+        "account execution grant",
+        "provider installed currentness"
+      ],
+      "sourceQualification": "DOMAIN_SOURCE_AND_OWNER_TEST_ONLY",
+      "formalQualification": "ABSTRACT_AND_REAL_PROVIDER_REFINEMENT_UNKNOWN",
+      "effectBoundary": "NON_LIVE_SOURCE_ONLY"
+    },
+    {
+      "id": "CA03",
+      "label": "PortfolioExposureLedger",
+      "kind": "risk_state_projection",
+      "responsibility": "Compose native Account durable paper buy/sell closes, source-bound Markets marks and existing Risk/Governance without another engine",
+      "authority": "Capital domain's bounded source contract, not provider execution truth",
+      "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_capital/risk/paper_close_risk.py"
+      },
+      "inputs": [
+        "caller position/factor observations with owner risk-budget registration",
+        "operator-bound ETF close snapshot and offline Account receipt OR direct paper PostgreSQL account/session readback",
+        "Account receipt or PostgreSQL read-only account/session SELECT, admitted Markets ETF snapshot, existing owner risk budget"
+      ],
+      "outputs": [
+        "native exposure and Governance risk limit evaluation",
+        "reconciled net equity, cash, payables, sale receivables, position value and persistence readback standing",
+        "native exposure, Governance limit evaluation, cash/payable/sale receivable/NAV, persistence-readback status"
+      ],
+      "behavioralContract": "NAV exactly equals settled cash minus purchase payables plus sale receivables plus marked holdings; sale receivable is not free cash; SQL read path checks stored request digest and receipt identity; UNSET budget remains INCOMPLETE.; No new state; Accounting retains PostgreSQL and Risk is pure given verified receipt; matched operator source and instrument/price session, stored request digest and data types valid, sale receivables have explicit maturity; NAV=cash-payables+sale_receivables+marked holdings; unencumbered cash excludes receivables; native Risk/Governance only; no fill inference from adjusted historical NAV; unavailable real provider/source evidence never promotes authority; Offline mode reads local files; Account SQL read uses read-only PostgreSQL transaction; no financial writes; integer-cent conservation exact; provider data and risk tolerance UNKNOWN",
+      "acceptance": [
+        "Owner tests construct exposure ledger from explicit loadings and reject incomplete risk inputs.",
+        "Native tests compose real PostgreSQL paper close with Markets source admission, Risk exposure and Governance incomplete budget; negative cases alter NAV, payable, shares, source identity and settlement maturity",
+        "Disposable PostgreSQL writes buy and sell, read-only readback confirms request SHA, rejects tampered DB row and excludes unsettled sale receivables from free cash."
+      ],
+      "evidence": [
+        "src/ordivon_capital/risk/portfolio_risk.py",
+        "tests/test_portfolio_risk.py",
+        "src/ordivon_capital/risk/paper_close_risk.py",
+        "tests/test_paper_close_risk.py",
+        "src/ordivon_capital/accounting/postgres_paper_close.py",
+        "docs/FINANCE_HUMAN_GUIDE_R1.md"
+      ],
+      "dependencies": [],
+      "sharedRefs": [
+        "docs/FINANCE_PAPER_INVESTMENT_R1.md"
+      ],
+      "consumerEvidence": [
+        {
+          "path": "tests/test_portfolio_risk.py",
+          "standing": "NATIVE_TEST_STATIC_CONSUMER_ONLY"
+        },
+        {
+          "path": "tests/test_paper_close_risk.py",
+          "standing": "NATIVE_TEST_STATIC_CONSUMER_ONLY"
+        }
+      ],
+      "mustNotOwn": [
+        "exchange/broker side effects",
+        "investment alpha or profit guarantees",
+        "account execution grant",
+        "provider installed currentness"
+      ],
+      "sourceQualification": "DOMAIN_SOURCE_AND_OWNER_TEST_ONLY",
+      "formalQualification": "ABSTRACT_AND_REAL_PROVIDER_REFINEMENT_UNKNOWN",
+      "effectBoundary": "NON_LIVE_SOURCE_ONLY"
+    },
+    {
+      "id": "CA04",
+      "label": "PortfolioCounterfactualComposition",
+      "kind": "simulation_projection",
+      "responsibility": "Calculate what-if portfolio position changes and evaluate the named constraint gate over an existing exposure ledger",
+      "authority": "Capital domain's bounded source contract, not provider execution truth",
+      "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_capital/portfolio/portfolio_counterfactuals.py"
+      },
+      "inputs": [
+        "qualified exposure ledger and proposed hypothetical portfolio delta"
+      ],
+      "outputs": [
+        "counterfactual states and applicable constraint-gate results"
+      ],
+      "behavioralContract": "What-if alternatives are descriptive, not broker instructions, trade rankings or authorization; use explicit deltas and state.",
+      "acceptance": [
+        "Native portfolio counterfactual tests consume exposure-ledger results and reject invalid conditions."
+      ],
+      "evidence": [
+        "src/ordivon_capital/portfolio/portfolio_counterfactuals.py",
+        "tests/test_portfolio_counterfactuals.py"
+      ],
+      "dependencies": [
+        "CA03",
+        "CA05"
+      ],
+      "sharedRefs": [],
+      "consumerEvidence": [
+        {
+          "path": "tests/test_portfolio_counterfactuals.py",
+          "standing": "NATIVE_TEST_STATIC_CONSUMER_ONLY"
+        }
+      ],
+      "mustNotOwn": [
+        "exchange/broker side effects",
+        "investment alpha or profit guarantees",
+        "account execution grant",
+        "provider installed currentness"
+      ],
+      "sourceQualification": "DOMAIN_SOURCE_AND_OWNER_TEST_ONLY",
+      "formalQualification": "ABSTRACT_AND_REAL_PROVIDER_REFINEMENT_UNKNOWN",
+      "effectBoundary": "NON_LIVE_SOURCE_ONLY"
+    },
+    {
+      "id": "CA05",
+      "label": "NonLiveExecutionPolicyAdmission",
+      "kind": "policy_decision",
+      "responsibility": "Evaluate whether one configured Capital execution lane is non-live or otherwise source-policy admissible before permitting any later provider effect",
+      "authority": "Capital domain's bounded source contract, not provider execution truth",
+      "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_capital/governance/policy_decision.py"
+      },
+      "inputs": [
+        "current lane, source policy, explicit account and permission facts"
+      ],
+      "outputs": [
+        "bounded allow/reject policy decision with reason"
+      ],
+      "behavioralContract": "Unknown/unqualified live-account facts never mean permission; external-write and non-live gates must reject forbidden permission, role or account mode.",
+      "acceptance": [
+        "Native execution-policy tests falsify forbidden live/effect-policy paths and preserve no-order guarantee."
+      ],
+      "evidence": [
+        "src/ordivon_capital/governance/policy_decision.py",
+        "tests/test_execution_policy.py"
+      ],
+      "dependencies": [],
+      "sharedRefs": [],
+      "consumerEvidence": [
+        {
+          "path": "tests/test_execution_policy.py",
+          "standing": "NATIVE_TEST_STATIC_CONSUMER_ONLY"
+        }
+      ],
+      "mustNotOwn": [
+        "exchange/broker side effects",
+        "investment alpha or profit guarantees",
+        "account execution grant",
+        "provider installed currentness"
+      ],
+      "sourceQualification": "DOMAIN_SOURCE_AND_OWNER_TEST_ONLY",
+      "formalQualification": "ABSTRACT_AND_REAL_PROVIDER_REFINEMENT_UNKNOWN",
+      "effectBoundary": "NON_LIVE_SOURCE_ONLY"
+    },
+    {
+      "id": "CA06",
+      "label": "AmbiguousExecutionReconciliation",
+      "kind": "provider_observation_interpreter",
+      "responsibility": "Reconcile one prior order intent with provider-observed order/fill standing, leaving outcome UNKNOWN when authoritative evidence is incomplete",
+      "authority": "Capital domain's bounded source contract, not provider execution truth",
+      "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_capital/trading/execution_reconciliation.py"
+      },
+      "inputs": [
+        "exact client order/intent identity, provider account snapshot and fill evidence"
+      ],
+      "outputs": [
+        "bounded FIX-like standing, fill accounting and safe reservation resolution recommendation"
+      ],
+      "behavioralContract": "Missing order snapshot cannot imply no effect; blind retry/void is not authorized without terminal fully reconciled fills or authoritative negative lookup.",
+      "acceptance": [
+        "Owner native execution-reconciliation tests exercise absent, ambiguous and partial-fill cases with synthetic provider results."
+      ],
+      "evidence": [
+        "src/ordivon_capital/trading/execution_reconciliation.py",
+        "tests/test_execution_reconciliation.py"
+      ],
+      "dependencies": [],
+      "sharedRefs": [],
+      "consumerEvidence": [
+        {
+          "path": "tests/test_execution_reconciliation.py",
+          "standing": "NATIVE_TEST_STATIC_CONSUMER_ONLY"
+        }
+      ],
+      "mustNotOwn": [
+        "exchange/broker side effects",
+        "investment alpha or profit guarantees",
+        "account execution grant",
+        "provider installed currentness"
+      ],
+      "sourceQualification": "DOMAIN_SOURCE_AND_OWNER_TEST_ONLY",
+      "formalQualification": "ABSTRACT_AND_REAL_PROVIDER_REFINEMENT_UNKNOWN",
+      "effectBoundary": "NON_LIVE_SOURCE_ONLY"
+    },
+    {
+      "id": "CA07",
+      "label": "DurableCapitalReservationLedger",
+      "kind": "durable_accounting_contract",
+      "responsibility": "Represent durable capital reservation instruction and reconcile historically committed transfer effects across accounting backends",
+      "authority": "Capital domain's bounded source contract, not provider execution truth",
+      "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_capital/accounting/durable.py"
+      },
+      "inputs": [
+        "typed account namespace, reservation binding, durable transfers and observations"
+      ],
+      "outputs": [
+        "type-safe accounting instruction and reconciliation standing with exact operation identity"
+      ],
+      "behavioralContract": "Unknown commit state cannot become available funds; source SQLite and PostgreSQL backends are implementations, not a license to claim live writer switchover.",
+      "acceptance": [
+        "Native accounting substrate/durable tests protect stable identities and replay of synthetic reservations."
+      ],
+      "evidence": [
+        "src/ordivon_capital/accounting/durable.py",
+        "tests/test_accounting_durable.py"
+      ],
+      "dependencies": [],
+      "sharedRefs": [],
+      "consumerEvidence": [
+        {
+          "path": "tests/test_accounting_durable.py",
+          "standing": "NATIVE_TEST_STATIC_CONSUMER_ONLY"
+        }
+      ],
+      "mustNotOwn": [
+        "exchange/broker side effects",
+        "investment alpha or profit guarantees",
+        "account execution grant",
+        "provider installed currentness",
+        "cross-environment PG writer cutover"
+      ],
+      "sourceQualification": "DOMAIN_SOURCE_AND_OWNER_TEST_ONLY",
+      "formalQualification": "ABSTRACT_AND_REAL_PROVIDER_REFINEMENT_UNKNOWN",
+      "effectBoundary": "NON_LIVE_SOURCE_ONLY"
+    },
+    {
+      "id": "CA08",
+      "label": "ProspectiveStrategyEvidenceValidation",
+      "kind": "research_validation",
+      "responsibility": "Check whether prospective research results obey the named decision date and post-decision session boundary",
+      "authority": "Capital domain's bounded source contract, not provider execution truth",
+      "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_capital/research/prospective_validation.py"
+      },
+      "inputs": [
+        "decision instant/timezone, observed post-decision sessions, prospective result evidence"
+      ],
+      "outputs": [
+        "bounded prospective validation standing with explicit missing time periods"
+      ],
+      "behavioralContract": "Historical/backfilled data cannot impersonate true prospective evidence; verification says nothing about live future edge.",
+      "acceptance": [
+        "Native prospective-validation tests reject wrong session/time boundaries."
+      ],
+      "evidence": [
+        "src/ordivon_capital/research/prospective_validation.py",
+        "tests/test_prospective_validation.py"
+      ],
+      "dependencies": [],
+      "sharedRefs": [],
+      "consumerEvidence": [
+        {
+          "path": "tests/test_prospective_validation.py",
+          "standing": "NATIVE_TEST_STATIC_CONSUMER_ONLY"
+        }
+      ],
+      "mustNotOwn": [
+        "exchange/broker side effects",
+        "investment alpha or profit guarantees",
+        "account execution grant",
+        "provider installed currentness",
+        "strategy performance endorsement"
+      ],
+      "sourceQualification": "DOMAIN_SOURCE_AND_OWNER_TEST_ONLY",
+      "formalQualification": "ABSTRACT_AND_REAL_PROVIDER_REFINEMENT_UNKNOWN",
+      "effectBoundary": "NON_LIVE_SOURCE_ONLY"
+    },
+    {
+      "id": "CA09",
+      "label": "StrategicContributionOnlyAllocation",
+      "kind": "read_only_portfolio_composition",
+      "responsibility": "Project exact contribution-only allocation from explicit user targets and protected cash reserves",
+      "authority": "Finance Portfolio source and caller-supplied policy; Risk, Governance and Trading retain independent authority",
+      "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_capital/portfolio/strategic_contribution.py"
+      },
+      "inputs": [
+        "USD integer cents cash, reserve, contribution, holdings and target weights in integer basis points",
+        "strict caller USD minor-unit holdings/reserve/contribution and exact target bps"
+      ],
+      "outputs": [
+        "deterministic read-only allocation proposal, projected holdings and explicit unverified/risk-unknown standings",
+        "exact integer projected holdings and unverified research-only receipt"
+      ],
+      "behavioralContract": "Conservation, no-selling, protected reserve and exact normalized target weights; no trade order, advice, inferred return or execution rights; read-only projection; no mutable state; valid asset identities, reserve funded, contribution <= unprotected cash, weights sum to 10000; allocated contribution exact, no holdings decrease, cash after >= protected reserve; int64 money bounds; integer apportionment; no risk/financial-write authorization; NONE; not applicable to arithmetic; market returns UNKNOWN",
+      "acceptance": [
+        "Existing Finance native suite, exact integer conservation/property matrix, and real stdin CLI consumer with negative invalid-document cases"
+      ],
+      "evidence": [
+        "src/ordivon_capital/portfolio/strategic_contribution.py",
+        "tests/test_strategic_contribution.py",
+        "examples/strategic_contribution_r1.json",
+        "scripts/run-strategic-contribution-brief"
+      ],
+      "dependencies": [],
+      "sharedRefs": [
+        "docs/FINANCE_INVESTMENT_FIRST_R1.md"
+      ],
+      "consumerEvidence": [
+        {
+          "path": "scripts/run-strategic-contribution-brief",
+          "standing": "NATIVE_REAL_READ_ONLY_CLI_CONSUMER"
+        },
+        {
+          "path": "tests/test_strategic_contribution.py",
+          "standing": "NATIVE_TEST_AND_INVARIANT_MATRIX"
+        }
+      ],
+      "mustNotOwn": [
+        "market prices or valuation",
+        "security selection",
+        "cost/tax forecasting",
+        "risk approval",
+        "broker orders",
+        "external financial effects"
+      ],
+      "sourceQualification": "DOMAIN_SOURCE_CONSUMER_VERIFIED",
+      "formalQualification": "INTEGER_CONSERVATION_INVARIANTS_TESTED_NO_UNIVERSAL_PROOF",
+      "effectBoundary": "NO_EXTERNAL_EFFECT"
+    },
+    {
+      "id": "CA10",
+      "label": "FrozenExperimentProtocolReview",
+      "kind": "research_evidence_contract",
+      "responsibility": "Freeze a research policy before holdout, bind later candidate source-replay to that frozen policy identity, and classify prospective evidence without financial execution",
+      "authority": "Finance Research source-only evidence declaration; external providers and independent verifiers remain authoritative",
+      "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_capital/research/experiment_protocol.py"
+      },
+      "inputs": [
+        "pre-holdout point-in-time research plan with candidate policy fingerprint, data snapshot identities, prospective partitions and trial count",
+        "source-replay candidate manifest plus post-freeze source and holdout bytes, reported evaluation time",
+        "precommitted research plan, canonical pre-holdout candidate policy (weight, benchmark expense, hypothesis, freeze instant, trial count, currency, cost coverage), later frozen receipt and externally supplied candidate source/holdout byte streams"
+      ],
+      "outputs": [
+        "canonical frozen plan receipt",
+        "candidate policy content identity",
+        "composed source-replayed economic summary with explicit UNKNOWN, REJECTED or review-required provenance state",
+        "sha256-bound policy fingerprint, frozen plan receipt, native source-replayed candidate result and compositional review with UNKNOWN/REJECTED; no trading or capital rights"
+      ],
+      "behavioralContract": "Candidate weights, benchmark expense, hypothesis, trial family and freeze time must match the frozen policy digest. Later input/return bytes are recomputed by existing Finance Research candidate evaluator. Missing external source and independent reproduction attestations remain UNKNOWN, no allocation/order authority.; Unit, pure Python source; external durable artifact identity belongs to Runtime; declared source vintage available at freeze; disjoint UTC train/validation/holdout; configDigest exactly equals canonical candidate policy fingerprint; holdout source/manifest references are postfreeze evidence, not frozen training data; source model recomputes candidate returns from committed bytes and fixed policy; altered weights/trials/false recomputed returns rejected; incomplete holdout or independent reproduction UNKNOWN; no source evaluator can promote a financial order; no duplicate return arithmetic, no own storage, broker, credential, model authority or additional Agent; declarations never elevate source/provider authenticity, effect rights or independent replication standing; NONE; exact source identity SHA-256 and Decimal context only; future returns, market authenticity, external time attestation and independent significance UNKNOWN",
+      "acceptance": [
+        "Native source tests vary data release time, holdout overlap, independent reproduction and experiment-family multiplicity.",
+        "Native combined CLI consumer verifies precommit fingerprint against replayed candidate, rejects weight/trial mutation and recommitted false returns, and retains UNKNOWN for incomplete holdout or unattested independent reproduction."
+      ],
+      "evidence": [
+        "src/ordivon_capital/research/experiment_protocol.py",
+        "tests/test_experiment_protocol.py",
+        "scripts/finance_lego.py",
+        "scripts/run-finance-lego",
+        "tests/test_finance_research_composition.py"
+      ],
+      "dependencies": [
+        "CA08"
+      ],
+      "sharedRefs": [
+        "docs/FINANCE_R2_RESEARCH_BOUNDARY.md"
+      ],
+      "consumerEvidence": [
+        {
+          "path": "scripts/run-finance-lego",
+          "standing": "NATIVE_READ_ONLY_CLI_CONSUMER"
+        },
+        {
+          "path": "tests/test_experiment_protocol.py",
+          "standing": "NATIVE_TEST_STATIC_CONSUMER_ONLY"
+        },
+        {
+          "path": "tests/test_finance_research_composition.py",
+          "standing": "NATIVE_CROSS_LEGO_SOURCE_REPLAY_CONSUMER"
+        }
+      ],
+      "mustNotOwn": [
+        "provider data authenticity",
+        "profitable edge",
+        "trading permissions",
+        "actual third-party independent attestations"
+      ],
+      "sourceQualification": "DOMAIN_SOURCE_CONSUMER_VERIFIED",
+      "formalQualification": "ABSTRACT_AND_REAL_PROVIDER_REFINEMENT_UNKNOWN",
+      "effectBoundary": "NON_LIVE_SOURCE_ONLY"
+    }
+  ],
+  "edges": [
+    {
+      "from": "CA03",
+      "to": "CA04",
+      "type": "DEPENDENCY",
+      "label": "counterfactuals consume explicit exposure ledger"
+    },
+    {
+      "from": "CA05",
+      "to": "CA04",
+      "type": "DEPENDENCY",
+      "label": "constraint gate calls Capital policy decision"
+    }
+  ],
+  "slices": [
+    {
+      "id": "CAS1",
+      "label": "PublicMarketsAndDescriptivePortfolioAnalysis",
+      "nodeIds": [
+        "CA01",
+        "CA02",
+        "CA03",
+        "CA04",
+        "CA08"
+      ],
+      "status": "IMPLEMENTED",
+      "acceptance": [
+        "Native source-bound tests verify no inference from observations to trading authority; consumer behavior outside current test set remains UNKNOWN."
+      ]
+    },
+    {
+      "id": "CAS2",
+      "label": "ExecutionSafetyAndAccounting",
+      "nodeIds": [
+        "CA05",
+        "CA06",
+        "CA07"
+      ],
+      "status": "IMPLEMENTED",
+      "acceptance": [
+        "Policy/reconciliation/accounting implementations have separate native tests, but provider account acceptance and Windows/Linux installed state are not claimed."
+      ]
+    },
+    {
+      "id": "CAS3",
+      "label": "InvestmentFirstStrategicAllocation",
+      "nodeIds": [
+        "CA09"
+      ],
+      "status": "IMPLEMENTED",
+      "acceptance": [
+        "Read-only investment allocation CLI and conservation tests are source-realized; live effect authority stays NONE."
+      ]
+    }
+  ],
+  "gaps": [
+    "Actual live/restricted provider account state and effect authority are not read or modified by this phase.",
+    "Source/consumer paths are native syntactic evidence only; no full dynamic consumer closure, installed currentness or model-to-code formal proof.",
+    "Remaining Capital interfaces may require deeper independent decomposition; 8 first-level source candidates are not exhaustive or a global LEGO count."
+  ]
+}

@@ -43,13 +43,6 @@ class ProviderCallLifecycle:
     records_completions: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
-        configure = getattr(self.bridge, "configure_provider_call", None)
-        if callable(configure):
-            configure(
-                adapter_id=self.adapter.adapter_id,
-                requested_model_id=self.adapter.model_id,
-            )
-
         begin = getattr(self.bridge, "begin_provider_call", None)
         self._begin = begin if callable(begin) else None
         admit = getattr(self.bridge, "admit_provider_call", None)
@@ -62,9 +55,28 @@ class ProviderCallLifecycle:
         self.records_completions = self._complete is not None
         retry = getattr(self.bridge, "retry_provider_call", None)
         self._retry = retry if callable(retry) else None
-        self.durable = self._begin is not None and bool(
-            getattr(self.bridge, "durable_provider_calls_enabled", True)
+        self.durable = bool(
+            getattr(self.bridge, "durable_provider_calls_enabled", self._begin is not None)
         )
+        if self.durable:
+            missing = [
+                name for name, hook in (
+                    ("begin", self._begin), ("admit", self._admit),
+                    ("complete", self._complete), ("fail", self._fail),
+                    ("retry", self._retry),
+                ) if hook is None
+            ]
+            if missing:
+                raise ProviderLifecycleError(
+                    "incomplete durable Provider lifecycle: " + ", ".join(missing)
+                )
+
+        configure = getattr(self.bridge, "configure_provider_call", None)
+        if callable(configure):
+            configure(
+                adapter_id=self.adapter.adapter_id,
+                requested_model_id=self.adapter.model_id,
+            )
 
     def request_digest(self, request: AgentTurnRequest) -> str | None:
         if not self.durable:

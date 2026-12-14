@@ -24,6 +24,15 @@ pub struct WorkspaceOpenRequest {
     pub workspace_id: String,
     pub source_repo: String,
     pub source_revision: String,
+    #[serde(default)]
+    pub initial_claim: Option<WorkspaceOpenInitialClaim>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceOpenInitialClaim {
+    pub client_request_id: String,
+    pub run_ref: String,
 }
 
 impl WorkspaceOpenRequest {
@@ -119,6 +128,8 @@ pub struct JobGetRequest {
     #[schemars(range(min = 1, max = 1), extend("const" = 1))]
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
+    #[schemars(length(min = ordivon_runtime_core::LOGICAL_ID_MIN_LENGTH, max = ordivon_runtime_core::LOGICAL_ID_MAX_LENGTH), extend("pattern" = ordivon_runtime_core::LOGICAL_ID_PATTERN))]
+    #[schemars(extend("not" = {"type":"string","pattern":r"\n"}))]
     pub job_id: String,
     #[serde(default = "default_task_get_event_limit")]
     #[schemars(range(min = 1, max = MAX_INSPECTION_EVENT_LIMIT))]
@@ -164,7 +175,6 @@ pub struct RuntimeDescribeResult {
     pub input_authorities: Vec<String>,
     pub credential_authorities: Vec<String>,
     pub credential_materialization_bindings: Vec<String>,
-    pub input_ingress_authorities: Vec<String>,
     pub targets: Vec<RuntimeExecutionTargetCapability>,
     pub structured_release_configured: bool,
 }
@@ -174,7 +184,6 @@ impl RuntimeDescribeResult {
         capabilities: RuntimeCapabilities,
         global_execution_limit: u32,
         structured_release_configured: bool,
-        input_ingress_authorities: Vec<String>,
         credential_materialization_bindings: Vec<String>,
     ) -> Self {
         Self {
@@ -188,7 +197,6 @@ impl RuntimeDescribeResult {
             input_authorities: capabilities.input_authorities,
             credential_authorities: capabilities.credential_authorities,
             credential_materialization_bindings,
-            input_ingress_authorities,
             targets: capabilities.targets,
             structured_release_configured,
         }
@@ -250,65 +258,6 @@ pub struct RuntimeReleaseGetToolRequest {
     pub schema_version: u32,
     #[schemars(length(min = CLIENT_REQUEST_ID_MIN_LENGTH, max = CLIENT_REQUEST_ID_MAX_LENGTH), extend("pattern" = CLIENT_REQUEST_ID_PATTERN))]
     pub client_request_id: String,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct InputIngressFilePayload {
-    #[serde(rename = "download_url")]
-    #[schemars(rename = "download_url")]
-    pub download_url: String,
-    #[serde(rename = "file_id")]
-    #[schemars(rename = "file_id")]
-    pub file_id: String,
-    #[serde(default, rename = "file_name", skip_serializing_if = "Option::is_none")]
-    #[schemars(rename = "file_name")]
-    pub file_name: Option<String>,
-    #[serde(default, rename = "mime_type", skip_serializing_if = "Option::is_none")]
-    #[schemars(rename = "mime_type")]
-    pub mime_type: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct InputIngressToolRequest {
-    #[schemars(range(min = 1, max = 1), extend("const" = 1))]
-    #[serde(default = "default_schema_version")]
-    pub schema_version: u32,
-    #[schemars(length(min = CLIENT_REQUEST_ID_MIN_LENGTH, max = CLIENT_REQUEST_ID_MAX_LENGTH), extend("pattern" = CLIENT_REQUEST_ID_PATTERN))]
-    pub client_request_id: String,
-    pub authority: String,
-    pub relative_object: String,
-    pub expected_sha256: String,
-    #[schemars(range(min = 1))]
-    pub expected_size_bytes: u64,
-    pub file: InputIngressFilePayload,
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct InputIngressToolResult {
-    pub schema_version: u32,
-    pub kind: String,
-    pub authority: String,
-    pub relative_object: String,
-    pub expected_sha256: String,
-    pub expected_size_bytes: u64,
-    pub host_file_reference_digest: String,
-    pub source_identity_standing: String,
-    pub workstation_receipt: serde_json::Value,
-    pub non_claims: Vec<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct InputIngressExecutionConfig {
-    pub staging_root: PathBuf,
-    pub workstation_tool: PathBuf,
-    pub workstation_config: PathBuf,
-    pub workstation_carrier: String,
-    pub authorities: Vec<String>,
-    pub download_hosts: Vec<String>,
-    pub max_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -538,8 +487,8 @@ pub struct WorkspaceExecBoundExecution {
     pub stderr_limit_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<ExecutionStepProposal>,
-    #[serde(default, skip_serializing_if = "ExecutionBudget::is_empty")]
-    pub budget: ExecutionBudget,
+    #[serde(default, skip_serializing_if = "ExecutionBudgetProposal::is_empty")]
+    pub budget: ExecutionBudgetProposal,
     #[serde(default)]
     pub execution_target: ExecutionTarget,
     #[serde(default)]
@@ -622,8 +571,8 @@ pub struct WorkspaceExecPlanInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub stderr_limit_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "ExecutionBudget::is_empty")]
-    pub budget: ExecutionBudget,
+    #[serde(default, skip_serializing_if = "ExecutionBudgetProposal::is_empty")]
+    pub budget: ExecutionBudgetProposal,
     #[serde(default)]
     pub execution_profile: ExecutionProfile,
     #[serde(default)]
