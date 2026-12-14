@@ -55,5 +55,86 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertIsNone(state.realizedPlusFundingLessFeesMinor)
 
     def test_missing_pg_status_is_explicit(self):
-        with patch.dict(agent.os.environ, {}, clear=True):
-            self.assertEqual(agent.finance_usdm_recovery().phase, "UNCONFIGURED")
+        for env in ({}, {"ORDIVON_CAPITAL_USDM_PG_DSN": " \t"}):
+            with (
+                self.subTest(env=env),
+                patch.dict(agent.os.environ, env, clear=True),
+                patch.object(agent.subprocess, "check_output") as read,
+            ):
+                read.return_value = b'{"phase":"EMPTY"}'
+                view = agent.finance_usdm_recovery()
+                self.assertEqual((view.phase, view.resume), ("UNCONFIGURED", "CONFIGURE_PG"))
+                read.assert_not_called()
+
+    def test_nonzero_status_never_promotes_stdout_to_ready(self):
+        with (
+            patch.dict(agent.os.environ, {"ORDIVON_CAPITAL_USDM_PG_DSN": "fixture"}, clear=True),
+            patch.object(agent.subprocess, "check_output") as read,
+        ):
+            read.side_effect = agent.subprocess.CalledProcessError(
+                3, "status", output=b'{"phase":"READY","ownerPresent":true}'
+            )
+            view = agent.finance_usdm_recovery()
+            self.assertEqual((view.phase, view.resume), ("UNAVAILABLE", "CHECK_PG"))
+            self.assertFalse(view.ownerPresent)
+
+    def test_paper_service_reads_require_loaded_and_successful_systemd_observations(self):
+        from subprocess import CompletedProcess
+
+        def observe(cmd, **kwargs):
+            if cmd[0] == "/usr/bin/bash":
+                return CompletedProcess(
+                    cmd,
+                    0,
+                    b'{"stream":"finance-eth-spot-hourly-v1","status":"VERIFIED",'
+                    b'"nextAction":"REPLAY_THEN_REFRESH_POLICY"}',
+                )
+            self.assertEqual(cmd[0], "systemctl")
+            unit = cmd[2]
+            seen.append(unit)
+            self.assertEqual(cmd[1], "show")
+            return CompletedProcess(
+                cmd, code, f"Id={unit}\nLoadState={load}\nActiveState={state}\n"
+            )
+
+        with (
+            patch.dict(agent.os.environ, {}, clear=True),
+            patch.object(agent.Path, "is_file", return_value=True),
+            patch.object(agent.subprocess, "run", side_effect=observe),
+        ):
+            for code, load, state, expected in (
+                (0, "loaded", "active", True),
+                (0, "loaded", "inactive", False),
+                (0, "loaded", "failed", False),
+                (1, "loaded", "active", None),
+                (0, "loaded", "unknown", None),
+                (0, "not-found", "inactive", None),
+            ):
+                with self.subTest(code=code, load=load, state=state):
+                    seen = []
+                    spot = agent.finance_paper_recovery()
+                    equity = agent.finance_equity_perp_paper_recovery("QQQUSDT")
+                    self.assertEqual(
+                        seen,
+                        [
+                            "ordivon-capital-paper.service",
+                            "ordivon-capital-equity-perp-paper@QQQUSDT.service",
+                        ],
+                    )
+                    self.assertEqual((spot.status, equity.status), ("VERIFIED", "VERIFIED"))
+                    self.assertEqual(
+                        (spot.deployedServiceActive, equity.service_active), (expected, expected)
+                    )
+
+                    result = agent.unit_status(seen[0])
+                    self.assertEqual(result.exit_code, code)
+                    self.assertEqual(result.active, None if code else state)
+                    self.assertEqual(result.load, None if code else load)
+
+    def test_unbound_or_ambiguous_service_output_cannot_prove_activity(self):
+        with patch.object(agent.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            for row in ("Id=other.service", "Id=a.service\nActiveState=failed"):
+                with self.subTest(row=row):
+                    run.return_value.stdout = f"{row}\nLoadState=loaded\nActiveState=active\n"
+                    self.assertIsNone(agent.unit_status("a.service").is_active)

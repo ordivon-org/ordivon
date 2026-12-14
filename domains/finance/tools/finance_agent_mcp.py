@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Annotated, Literal, get_args
 
 from finance_agent_catalog import finance_list_instruments
-from finance_catalog_ops import finance_catalog_status
+from finance_catalog_ops import finance_catalog_status, unit_status
 from finance_effect_policy import EffectPolicy, effect_policy, finance_clock_refresh
 from finance_equity_perp_mcp import (
     UsdmRecovery,
@@ -40,7 +40,7 @@ server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=Tru
 @server.tool(annotations=catalog_read)
 def finance_usdm_recovery() -> UsdmRecovery:
     """Read the last committed Binance USD-M observation and restart cursor. READY refers only to reconciliation."""
-    if not os.getenv("ORDIVON_CAPITAL_USDM_PG_DSN"):
+    if not os.getenv("ORDIVON_CAPITAL_USDM_PG_DSN", "").strip():
         return UsdmRecovery(phase="UNCONFIGURED", resume="CONFIGURE_PG")
     try:
         raw = subprocess.check_output(
@@ -562,21 +562,7 @@ def finance_paper_recovery() -> Recovery:
             and view.stream == "finance-eth-spot-hourly-v1"
             and Path("/etc/ordivon-capital-paper/service.conf").is_file()
         ):
-            try:
-                service = subprocess.run(
-                    ["systemctl", "is-active", "ordivon-capital-paper.service"],
-                    capture_output=True,
-                    text=True,
-                    timeout=3,
-                )
-                state = service.stdout.strip()
-                view.deployedServiceActive = (
-                    True
-                    if state == "active"
-                    else (False if state in {"failed", "inactive"} else None)
-                )
-            except OSError, subprocess.SubprocessError:
-                pass
+            view.deployedServiceActive = unit_status("ordivon-capital-paper.service").is_active
         return view
     except OSError, subprocess.SubprocessError, ValueError:
         return Recovery(
