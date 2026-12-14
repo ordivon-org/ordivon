@@ -34,9 +34,19 @@ class AffectedOwnersTests(unittest.TestCase):
             repo = Path(folder)
             registry = repo / "tools/repo"
             registry.mkdir(parents=True)
-            for file in ("affected_owners.py", "owners.toml", "selector_source_contract.py",
+            for file in ("affected_owners.py", "selector_source_contract.py",
                          "ci_mise_source_witness.py"):
                 shutil.copyfile(MODULE_PATH.with_name(file), registry / file)
+            # Keep the registered-root and source-region exclusions independent
+            # of which actual projects have migrated to native selection.
+            manifest = registry / "owners.toml"
+            manifest.write_text(
+                'schema_version = 1\ntruth_role = "repository-mechanics-only-not-domain-authority"\n'
+                '[[owners]]\nname = "legacy"\nroot = "apps/legacy/"\n'
+                'verify_task = "legacy:verify"\nqueue_verify_task = "legacy:queue"\n'
+                '[[source_regions]]\nname = "fixture"\npaths = ["apps/fixture/"]\n',
+                encoding="utf-8",
+            )
             mapping = repo / "docs/architecture/structure-r2-transition-r1.json"
             mapping.parent.mkdir(parents=True)
             mapping.write_text('{"mappings":[]}', encoding="utf-8")
@@ -71,9 +81,10 @@ class AffectedOwnersTests(unittest.TestCase):
             tasks = [f"//{project}:verify" for project in roots]
             self.assertEqual(select("--base", base, "--head", head), tasks)
             self.assertEqual(select("--changed-file", "packages/demo/src/lib.rs"), tasks[1:])
-            self.assertEqual(select("--all"), [o.queue_task for o in MODULE.OWNERS] + tasks)
+            self.assertEqual(select("--all"), ["legacy:queue"] + tasks)
             # Worktree and newer trees must not change an earlier selection.
-            for project in ("packages/demo", "tools/formal", "apps/web", "packages/deep/nested",
+            for project in ("packages/demo", "tools/formal", "apps/legacy", "apps/fixture",
+                            "packages/deep/nested",
                             "services/outside", "packages/no#alias", "packages/a b"):
                 (repo / project).mkdir(parents=True, exist_ok=True)
                 (repo / project / "mise.toml").write_text('[tasks.verify]\nrun = "true"\n')
@@ -85,14 +96,16 @@ class AffectedOwnersTests(unittest.TestCase):
                 (project / "mise.toml").write_text(body)
             (repo / "packages/link").mkdir()
             (repo / "packages/link/mise.toml").symlink_to("../demo/mise.toml")
-            self.assertEqual(select("--all"), [o.queue_task for o in MODULE.OWNERS] + tasks)
+            self.assertEqual(select("--all"), ["legacy:queue"] + tasks)
             git("add", "apps", "tools/formal", "services", "packages")
             git("commit", "-qm", "alias and non-projects")
             self.assertEqual(select("--base", base, "--head", head), tasks)
-            self.assertEqual(select("--all"), [o.queue_task for o in MODULE.OWNERS] + tasks[1:])
+            self.assertEqual(select("--all"), ["legacy:queue"] + tasks[1:])
+            self.assertEqual(select("--changed-file", "apps/legacy/mise.toml"), ["legacy:queue"])
             with self.assertRaisesRegex(ValueError, "unregistered"):
                 MODULE.require_registered_execution_paths(
-                    ["apps/demo/old"], owners=MODULE.verification_projects(repo),
+                    ["apps/demo/old"],
+                    owners=MODULE.verification_projects(repo, owners=MODULE.load_owners(manifest)),
                 )
 
     def test_declared_owner_selection_and_composition_matrix(self) -> None:
@@ -115,6 +128,20 @@ class AffectedOwnersTests(unittest.TestCase):
                 self.assertEqual(projection(i, j), [expected[k] for k in sorted({i, j})])
         self.assertEqual(projection(*reversed(range(len(rows)))), expected)
 
+    def test_native_projects_select_their_own_verifier_and_queue_task(self) -> None:
+        for root, relative in (
+            ("apps/web", "src/app.ts"),
+            ("capabilities/distribution", "mise.toml"),
+            ("capabilities/media", "src/ordivon_studio/agent_surface.py"),
+            ("domains/game", "mise.toml"),
+            ("platform/security", "README.md"),
+        ):
+            with self.subTest(root=root):
+                path = f"{root}/{relative}"
+                self.assertEqual(self.names(path), [f"//{root}"])
+                self.assertEqual(self.tasks(path), [f"//{root}:verify"])
+                self.assertEqual(self.queue_tasks(path), [f"//{root}:verify"])
+
     def test_existing_consumer_task_contract_matrix(self) -> None:
         for path, task, queue in (
             ("catalogs/authorities/README.md", "authority-catalog:verify", "authority-catalog:verify"),
@@ -123,9 +150,6 @@ class AffectedOwnersTests(unittest.TestCase):
             ("services/gateway/src/ordivon_gateway/service.py", "gateway:verify", "gateway:verify"),
             ("capabilities/artifact/README.md", "artifact:verify", "artifact:queue"),
             ("extensions/ordivon-control-plane/plugin.json", "control-plugin:verify", None),
-            ("apps/web/src/app.ts", "web:verify", None),
-            ("capabilities/distribution/mise.toml", "//capabilities/distribution:verify", "//capabilities/distribution:verify"),
-            ("domains/game/mise.toml", "//domains/game:verify", "//domains/game:verify"),
             ("capabilities/preservation/SOURCE_BOUNDARY.json", "preservation:verify", None),
             ("platform/network/config/sing-box/direct.json", "network:ci", None),
             ("platform/workstation/tests/test_service_profiles.py", "workstation:ci", None),

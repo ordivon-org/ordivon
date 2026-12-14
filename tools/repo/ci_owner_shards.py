@@ -33,27 +33,25 @@ HISTORICAL_SECONDS = {
 DEFAULT_SECONDS = 12
 
 
-def measured_delegates(tasks: list[str]) -> dict[str, str]:
-    """Only a bare, single-target root delegation can carry a placement hint."""
-    if not any(task.startswith("//") for task in tasks):
-        return {}
+def root_delegates() -> dict[str, str]:
+    """Unambiguous single-target root wrappers, without any other behavior."""
     with (Path(__file__).resolve().parents[2] / "mise.toml").open("rb") as stream:
         declared = tomllib.load(stream)["tasks"]
     delegates = {}
-    for name in HISTORICAL_SECONDS:
-        match declared.get(name):
-            case {"depends": [str(target)]} as row if len(row) == 1 and target in tasks:
+    for name, row in declared.items():
+        match row:
+            case {"depends": [str(target)]} if len(row) == 1 and target.startswith("//"):
                 delegates[name] = target
-    return delegates
+    counts = Counter(delegates.values())
+    return {name: target for name, target in delegates.items() if counts[target] == 1}
 
 
 def placement_seconds(tasks: list[str]) -> dict[str, int]:
-    delegates = measured_delegates(tasks)
     weights = {task: HISTORICAL_SECONDS.get(task, DEFAULT_SECONDS) for task in tasks}
-    counts = Counter(delegates.values())
-    for name, target in delegates.items():
-        if target not in HISTORICAL_SECONDS and counts[target] == 1:
-            weights[target] = HISTORICAL_SECONDS[name]
+    if any(task.startswith("//") for task in tasks):
+        for name, target in root_delegates().items():
+            if target in weights and name in HISTORICAL_SECONDS and target not in HISTORICAL_SECONDS:
+                weights[target] = HISTORICAL_SECONDS[name]
     return weights
 
 

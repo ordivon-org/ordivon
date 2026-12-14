@@ -1528,22 +1528,29 @@ class ConvergencePlanTests(unittest.TestCase):
         plan = MODULE.build_plan(
             changed_files=["capabilities/media/src/ordivon_studio/agent_surface.py"]
         )
-        self.assertEqual(plan["directOwners"], ["media"])
+        self.assertEqual(plan["directOwners"], ["//capabilities/media"])
         self.assertEqual(
             plan["verificationOwners"],
-            ["artifact", "authority-catalog", "media", "workstation"],
+            ["//capabilities/media", "artifact", "authority-catalog", "workstation"],
         )
         self.assertEqual(plan["taskLocalTestConsumers"], ["workstation"])
-        self.assertEqual(len(plan["scopeIds"]), 1)
-        self.assertIn("artifact:verify", plan["verifyTasks"])
-        self.assertIn("artifact:queue", plan["queueVerifyTasks"])
+        self.assertEqual(plan["scopeIds"], ["owner-component://capabilities/media+artifact+authority-catalog"])
+        self.assertEqual(plan["verifyTasks"], [
+            "//capabilities/media:verify", "artifact:verify", "authority-catalog:verify",
+            "workstation:ci", "formal:verify",
+        ])
+        self.assertEqual(plan["queueVerifyTasks"], [
+            "//capabilities/media:verify", "artifact:queue", "authority-catalog:verify",
+            "workstation:ci", "formal:verify",
+        ])
 
     def test_workstation_environment_fixtures_are_directed_test_consumers(self) -> None:
         """Test-only Game/Media path readings do not create product SCCs."""
         graph = MODULE.load_dependency_graph()
         self.assertIn("//domains/game", graph)
         self.assertNotIn("//domains/game", graph["workstation"])
-        self.assertNotIn("media", graph["workstation"])
+        self.assertIn("//capabilities/media", graph)
+        self.assertNotIn("//capabilities/media", graph["workstation"])
         game = MODULE.build_plan(changed_files=["domains/game/package.json"])
         self.assertEqual(game["verificationOwners"], ["//domains/game", "workstation"])
         self.assertEqual(game["queueVerifyTasks"], ["//domains/game:verify", "workstation:ci"])
@@ -1574,28 +1581,36 @@ class ConvergencePlanTests(unittest.TestCase):
         surface = MODULE.build_plan(changed_files=[
             "services/gateway/enforcement-surface.json"
         ])
-        self.assertEqual(surface["verificationOwners"], ["gateway", "security"])
-        self.assertEqual(surface["taskLocalTestConsumers"], ["security"])
+        self.assertEqual(surface["directOwners"], ["gateway"])
+        self.assertEqual(surface["verificationOwners"], ["//platform/security", "gateway"])
+        self.assertEqual(surface["taskLocalTestConsumers"], ["//platform/security"])
+        self.assertEqual(surface["queueVerifyTasks"], ["//platform/security:verify", "gateway:verify"])
 
         # Harness is a genuine Gateway TEST consumer; its changed source
         # must still select Gateway and Runtime original test dependents.
         harness = MODULE.build_plan(changed_files=[
             "services/harness/src/ordivon_harness/agent_run.py"
         ])
+        self.assertEqual(harness["directOwners"], ["harness"])
         self.assertEqual(
             harness["verificationOwners"],
-            ["gateway", "harness", "runtime", "security", "web"],
+            ["//apps/web", "//platform/security", "gateway", "harness", "runtime"],
         )
-        self.assertIn("gateway", harness["taskLocalTestConsumers"])
+        self.assertEqual(harness["taskLocalTestConsumers"], ["gateway", "runtime"])
+        self.assertEqual(harness["queueVerifyTasks"], [
+            "//apps/web:verify", "//platform/security:verify", "gateway:verify",
+            "harness:queue", "runtime:verify",
+        ])
 
         security = MODULE.build_plan(changed_files=[
             "platform/security/services/gateway-authzen/README.md"
         ])
+        self.assertEqual(security["directOwners"], ["//platform/security"])
         self.assertEqual(
             security["verificationOwners"],
-            ["gateway", "harness", "security", "web"],
+            ["//apps/web", "//platform/security", "gateway", "harness"],
         )
-        self.assertIn("gateway", security["taskLocalTestConsumers"])
+        self.assertEqual(security["taskLocalTestConsumers"], ["gateway"])
 
     def test_gateway_harness_test_import_exception_cannot_hide_foreign_import(self) -> None:
         policy = MODULE.DEPENDENCY_PATH.read_text(encoding="utf-8")
@@ -1616,15 +1631,30 @@ class ConvergencePlanTests(unittest.TestCase):
 
     def test_security_change_expands_to_actual_gateway_harness_web_consumers(self) -> None:
         plan = MODULE.build_plan(changed_files=["platform/security/README.md"])
-        # The native Gateway PG acceptance now imports real Harness API in
-        # exactly one declared test-only dependency seam. This is a genuine
-        # downstream test consumer, not an invented authority/production edge.
+        self.assertEqual(plan["directOwners"], ["//platform/security"])
         self.assertEqual(
             plan["verificationOwners"],
-            ["gateway", "harness", "security", "web"],
+            ["//apps/web", "//platform/security", "gateway", "harness"],
         )
-        self.assertIn("harness:verify", plan["verifyTasks"])
-        self.assertIn("harness:queue", plan["queueVerifyTasks"])
+        self.assertEqual(plan["taskLocalTestConsumers"], ["gateway"])
+        self.assertEqual(plan["verifyTasks"], [
+            "//apps/web:verify", "//platform/security:verify", "gateway:verify", "harness:verify",
+        ])
+        self.assertEqual(plan["queueVerifyTasks"], [
+            "//apps/web:verify", "//platform/security:verify", "gateway:verify", "harness:queue",
+        ])
+
+    def test_web_selects_security_and_harness_without_a_transitive_test_edge(self) -> None:
+        plan = MODULE.build_plan(changed_files=["apps/web/src/security-agent-verifier.ts"])
+        self.assertEqual(plan["directOwners"], ["//apps/web"])
+        self.assertEqual(plan["verificationOwners"], ["//apps/web", "//platform/security", "harness"])
+        self.assertEqual(plan["taskLocalTestConsumers"], [])
+        self.assertEqual(plan["verifyTasks"], [
+            "//apps/web:verify", "//platform/security:verify", "harness:verify",
+        ])
+        self.assertEqual(plan["queueVerifyTasks"], [
+            "//apps/web:verify", "//platform/security:verify", "harness:queue",
+        ])
 
     def test_cross_cutting_change_requires_all_owner_verification(self) -> None:
         plan = MODULE.build_plan(

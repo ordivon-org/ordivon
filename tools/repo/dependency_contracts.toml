@@ -14,7 +14,7 @@ scan_mode = "active-source-and-manifest-dependency-seams"
 
 [[seams]]
 from_owner = "harness"
-to_owner = "security"
+to_owner = "//platform/security"
 source_glob = "services/harness/scripts/agent_automation_release.py"
 allowed_fragment = "platform/security"
 kind = "PUBLIC_OWNER_LOCATOR"
@@ -22,7 +22,7 @@ contract_ref = "docs/migration/acceptance/HARNESS_SECURITY_OWNER_CONSUMER_CUTOVE
 
 [[seams]]
 from_owner = "harness"
-to_owner = "security"
+to_owner = "//platform/security"
 source_glob = "services/harness/scripts/browser_security_*.py"
 allowed_fragment = "platform/security"
 kind = "PUBLIC_OWNER_LOCATOR"
@@ -30,7 +30,7 @@ contract_ref = "docs/migration/acceptance/HARNESS_SECURITY_OWNER_CONSUMER_CUTOVE
 
 [[seams]]
 from_owner = "harness"
-to_owner = "security"
+to_owner = "//platform/security"
 source_glob = "services/harness/scripts/browserless_image_promotion.py"
 allowed_fragment = "platform/security"
 kind = "PUBLIC_OWNER_LOCATOR"
@@ -38,38 +38,38 @@ contract_ref = "docs/migration/acceptance/HARNESS_SECURITY_OWNER_CONSUMER_CUTOVE
 
 [[seams]]
 from_owner = "harness"
-to_owner = "security"
+to_owner = "//platform/security"
 source_glob = "services/harness/tests/test_security_owner_locator.py"
 allowed_fragment = "platform/security"
 kind = "TEST_ONLY_OWNER_LOCATOR"
 contract_ref = "docs/migration/acceptance/HARNESS_SECURITY_OWNER_CONSUMER_CUTOVER_ACCEPTANCE_20260921.md"
 
 [[seams]]
-from_owner = "web"
-to_owner = "security"
+from_owner = "//apps/web"
+to_owner = "//platform/security"
 source_glob = "apps/web/src/security-agent-verifier.ts"
 allowed_fragment = "platform/security/contracts/agent-request-verifier-v1/"
 kind = "PUBLIC_SOURCE_CONTRACT"
 contract_ref = "platform/security/contracts/agent-request-verifier-v1/README.md"
 
 [[seams]]
-from_owner = "web"
-to_owner = "security"
+from_owner = "//apps/web"
+to_owner = "//platform/security"
 source_glob = "apps/web/src/agent-authority.ts"
 allowed_fragment = "platform/security/contracts/agent-admission-v1/"
 kind = "PUBLIC_SOURCE_CONTRACT"
 contract_ref = "platform/security/contracts/agent-admission-v1/README.md"
 
 [[seams]]
-from_owner = "web"
-to_owner = "security"
+from_owner = "//apps/web"
+to_owner = "//platform/security"
 source_glob = "apps/web/agent-native-e2e.sh"
 allowed_fragment = "platform/security"
 kind = "E2E_OWNER_LOCATOR"
 contract_ref = "apps/web/README.md"
 
 [[seams]]
-from_owner = "media"
+from_owner = "//capabilities/media"
 to_owner = "artifact"
 source_glob = "capabilities/media/src/ordivon_studio/agent_surface.py"
 allowed_fragment = "capabilities/artifact"
@@ -77,7 +77,7 @@ kind = "READ_ONLY_OWNER_PROJECTION"
 contract_ref = "capabilities/media/docs/creative-capability-core.md"
 
 [[seams]]
-from_owner = "media"
+from_owner = "//capabilities/media"
 to_owner = "artifact"
 source_glob = "capabilities/media/tests/test_creative_index.py"
 allowed_fragment = "capabilities/artifact"
@@ -110,23 +110,23 @@ contract_ref = "platform/workstation/README.md"
 
 [[seams]]
 from_owner = "workstation"
-to_owner = "media"
+to_owner = "//capabilities/media"
 source_glob = "platform/workstation/tests/test_workstation_consequences.py"
 allowed_fragment = "capabilities/media"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 contract_ref = "platform/workstation/README.md"
 
 [[seams]]
-from_owner = "web"
-to_owner = "security"
+from_owner = "//apps/web"
+to_owner = "//platform/security"
 source_glob = "apps/web/package.json"
 allowed_fragment = "platform/security/contracts/agent-request-verifier-v1"
 kind = "PUBLIC_PACKAGE_DEPENDENCY"
 contract_ref = "platform/security/contracts/agent-request-verifier-v1/README.md"
 
 [[seams]]
-from_owner = "web"
-to_owner = "security"
+from_owner = "//apps/web"
+to_owner = "//platform/security"
 source_glob = "apps/web/test/verification-entry.test.ts"
 allowed_fragment = "platform/security/contracts/agent-request-verifier-v1"
 kind = "TEST_ONLY_ENVIRONMENT_BINDING"
@@ -243,7 +243,7 @@ contract_ref = "catalogs/capabilities/ele/README.md"
 
 [[seams]]
 from_owner = "capability-catalog"
-to_owner = "media"
+to_owner = "//capabilities/media"
 source_glob = "catalogs/capabilities/ele/studies.py"
 allowed_fragment = "capabilities/media/research/"
 kind = "RESEARCH_SOURCE_PROJECTION"
@@ -386,7 +386,7 @@ contract_ref = "packages/composition/docs/FINANCE_CONTRACTUAL_EXECUTION_SPEC_R1.
 # surface as a test-only source contract. This grants no runtime API, policy
 # authority or private Python dependency to Security.
 [[seams]]
-from_owner = "security"
+from_owner = "//platform/security"
 to_owner = "gateway"
 source_glob = "platform/security/services/gateway-authzen/tests/test_gateway_host_delegation.py"
 allowed_fragment = "services/gateway/enforcement-surface.json"
@@ -401,7 +401,7 @@ contract_ref = "services/gateway/enforcement-surface.json"
 # cross-Owner policy authority, or move credentials between service units.
 [[seams]]
 from_owner = "gateway"
-to_owner = "security"
+to_owner = "//platform/security"
 source_glob = "services/gateway/tests/test_host_read_authorization.py"
 allowed_fragment = "platform/security/services/gateway-authzen"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
@@ -412,7 +412,7 @@ contract_ref = "platform/security/services/gateway-authzen/README.md"
 # existing pinned native toolchain, not a mutable default mise shim.
 [[seams]]
 from_owner = "gateway"
-to_owner = "security"
+to_owner = "//platform/security"
 source_glob = "services/gateway/tests/test_host_read_authorization.py"
 allowed_fragment = "platform/security/mise.toml"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
@@ -474,7 +474,7 @@ contract_ref = "services/harness/tests/original_pg_issuer_native_fixture.py"
 # Media's native equipment-binding compatibility test invokes precisely one
 # Workstation provider source, not a production owner dependency.
 [[seams]]
-from_owner = "media"
+from_owner = "//capabilities/media"
 to_owner = "workstation"
 source_glob = "capabilities/media/tests/test_equipment_binding_admission.py"
 allowed_fragment = "platform/workstation/workstation/equipment_binding.py"

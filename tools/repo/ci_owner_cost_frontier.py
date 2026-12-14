@@ -10,9 +10,8 @@ import argparse
 import json
 from pathlib import Path
 
-from ci_owner_shards import (
-    HISTORICAL_SECONDS, MAX_SHARDS, measured_delegates, partition, validate_current,
-)
+import affected_owners
+from ci_owner_shards import MAX_SHARDS, partition, root_delegates, validate_current
 from ci_owner_task_observation import _unique_object
 
 
@@ -38,10 +37,14 @@ def cost_frontier(
         raise ValueError("fixed overhead must be a nonnegative integer")
     if not isinstance(task_milliseconds, dict):
         raise ValueError("explicit task costs required")
-    # Keep measured labels in archived scenarios, including their tie order.
-    # A delegated check cannot be counted twice under its old and current names.
-    validate_current([task for task in tasks if task not in HISTORICAL_SECONDS])
-    if set(tasks).intersection(measured_delegates(tasks)):
+    # Resolve retired root labels for identity checks only. Keep the observed
+    # labels, explicit costs and tie order in the historical scenario.
+    registered = {owner.queue_task for owner in affected_owners.OWNERS}
+    retired = {t for t in tasks if not t.startswith("//")} - registered - {"formal:verify"}
+    delegates = root_delegates() if retired else {}
+    current = [delegates.get(t, t) if t in retired else t for t in tasks]
+    validate_current(current)
+    if len(current) != len(set(current)):
         raise ValueError("duplicate measured verification task")
     baseline = partition(tasks, 1, task_weights=task_milliseconds)
     n = sum(len(row["tasks"]) for row in baseline["include"])

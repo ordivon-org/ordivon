@@ -145,11 +145,9 @@ def main() -> int:
                 input=input, stderr=subprocess.PIPE, timeout=15,
             )
 
-        ids = list(dict.fromkeys(
-            identities[relative]
-            for task in tasks
-            if (relative := by_task[task] + "/mise.toml") in identities
-        ))
+        # Batch the complete bounded pathspec, including Formal and Gateway's
+        # Security dependency even when neither is an independent queue task.
+        ids = list(dict.fromkeys(identities.values()))
         blobs: dict[bytes, bytes] = {}
         batch_budget = 4 * 1024 * 1024
         # Avoid increasing peak raw payload for unusually large manifests:
