@@ -1610,6 +1610,7 @@ exit 0
             for rejected in ([native[0], native[0]], [f"//packages/{name}-missing:verify"],
                              ["//services/host:verify"], ["//capabilities/artifact:verify"],
                              ["//platform/workstation:verify"], ["host:queue"], ["network:ci"],
+                             ["chaoxing:verify"], ["chaoxing:verify", "chaoxing-autosign:verify"],
                              ["game:verify"], ["runtime:verify"],
                              ["finance:verify"], ["finance:verify", "//domains/finance:verify"]):
                 for script in (install, verify):
@@ -1866,14 +1867,16 @@ exit 0
         import yaml
 
         self.assertFalse((ROOT / "meta").exists())
-        manifest = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        owners = {o["name"]: o for o in manifest["owners"]}
-        self.assertNotIn("next", owners)
+        from tools.repo.affected_owners import verification_projects
+
+        projects = {p.name: p for p in verification_projects(ROOT)}
+        self.assertNotIn("next", projects)
         self.assert_native_project("catalogs/authorities", "verify", "verify")
         self.assert_native_project("studies/experimental-episodes/episode-store", "verify", "verify")
-        self.assertEqual(
-            owners["capability-catalog"]["root"], "catalogs/capabilities/"
-        )
+        capability = projects["capability-catalog"]
+        self.assertEqual(capability.root, "catalogs/capabilities/")
+        self.assertEqual(capability.task, "capability-catalog:verify")
+        self.assertEqual(capability.queue_task, capability.task)
         top = tomllib.loads((ROOT / "mise.toml").read_text())
         self.assertNotIn("next:verify", top["tasks"])
         self.assertEqual(
@@ -1957,7 +1960,7 @@ exit 0
         )
         root_codeql = ROOT / ".github/workflows/codeql.yml"
         self.assertTrue(root_codeql.is_file(), "live root-loaded CodeQL is missing")
-        from tools.repo.check_github_governance import validate_monorepo_codeql
+        from tools.repo.github_governance.codeql import validate_monorepo_codeql
         validate_monorepo_codeql(root_codeql.read_text(encoding="utf-8"))
         from tools.repo.affected_owners import verification_projects
 
@@ -2049,7 +2052,7 @@ exit 0
         self.assertFalse((ROOT / legacy).exists(),
                          "old nested CI is not an active GitHub Actions workflow")
         registered = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        self.assertNotIn("capabilities/distribution/", [o["root"] for o in registered["owners"]])
+        self.assertNotIn("capabilities/distribution/", [o["root"] for o in registered.get("owners", [])])
         root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
         self.assertEqual(root_tasks["distribution:verify"]["depends"], ["//capabilities/distribution:verify"])
         native = tomllib.loads(
@@ -2955,6 +2958,33 @@ exit 0
                     relocated.write_text(source, encoding="utf-8")
                     with self.assertRaisesRegex(AssertionError, "CODEOWNERS"):
                         governance.main()
+
+    def test_governance_checks_both_mise_sources_even_without_manifest_rows(self) -> None:
+        from unittest.mock import patch
+        self.enterContext(patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]))
+        from tools.repo import check_github_governance as governance
+
+        with patch.object(governance, "verification_projects", return_value=()):
+            with self.assertRaisesRegex(AssertionError, "no verification projects"):
+                governance.main()
+
+        original = Path.read_text
+        for source, old, new, expected in (
+            ("mise.toml", 'dir = "apps/chaoxing-autosign"', 'dir = "apps/web"', "chaoxing-autosign:verify"),
+            ("mise.toml", '[tasks."gateway:verify"]', '[tasks."gateway:missing"]', "gateway:verify"),
+            ("services/harness/mise.toml", "[tasks.queue]", "[tasks.missing]", "//services/harness:queue"),
+            ("services/host/mise.toml", "[tasks.verify]", "[tasks.missing]", "//services/host:verify"),
+        ):
+            def read(path, *args, **kwargs):
+                text = original(path, *args, **kwargs)
+                if path == ROOT / source:
+                    self.assertEqual(text.count(old), 1)
+                    return text.replace(old, new)
+                return text
+
+            with self.subTest(source=source, task=expected), patch.object(Path, "read_text", read):
+                with self.assertRaisesRegex(AssertionError, expected):
+                    governance.main()
 
     def test_artifact_native_verification_replaces_nondiscovered_nested_ci(self) -> None:
         """Use root GitHub CI plus Artifact's pinned native queue, not nested CI.

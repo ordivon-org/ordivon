@@ -50,9 +50,9 @@ def parse_owners(text: str) -> tuple[Owner, ...]:
         raise ValueError("owner manifest schema_version must be integer 1")
     if data.get("truth_role") != "repository-mechanics-only-not-domain-authority":
         raise ValueError("owner manifest truth_role must remain repository-mechanics-only")
-    rows = data.get("owners")
-    if not isinstance(rows, list) or not rows:
-        raise ValueError("owner manifest must contain at least one [[owners]] row")
+    rows = data.get("owners", [])
+    if not isinstance(rows, list):
+        raise ValueError("owner manifest must contain an owners list")
 
     owners: list[Owner] = []
     for index, row in enumerate(rows):
@@ -133,15 +133,11 @@ def _normalize(path: str) -> str:
     return PurePosixPath(value).as_posix()
 
 
-OWNERS: tuple[Owner, ...] = load_owners()
-
-
 def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> tuple[tuple[str, Owner], ...]:
     """Route deleted former source locators through the existing Structure R2 map.
 
-    The current Owner manifest still owns verification; historical source
-    names are not new owners. Only an exact deployed move whose origin is
-    absent and whose target matches a current Owner can qualify old paths.
+    Only an exact deployed move with an absent origin and a matching
+    current verification project can qualify a historical path.
     """
     if __package__:
         from .selector_source_contract import deployed_source_moves
@@ -246,20 +242,22 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
         )
 
     files = {}
+    directories = set()
     policy = "tools/repo/owners.toml"
-    for row in git("ls-tree", "-rz", "--full-tree", commit).split(b"\0"):
+    for row in git("ls-tree", "-rzt", "--full-tree", commit).split(b"\0"):
+        if row.startswith(b"040000 tree "):
+            directory = os.fsdecode(row.split(b"\t", 1)[1])
+            parent, _, leaf = directory.rpartition("/")
+            if (parent + "/" in _PROJECT_PARENTS and "..." not in leaf
+                    and re.fullmatch(r"[a-zA-Z0-9_.-]+", leaf)):
+                directories.add(directory)
+            continue
         if row.endswith((b"mise.toml", b"tools/repo/owners.toml")):
             meta, path = row.split(b"\t", 1)
             mode, kind, oid = meta.split()
             if kind == b"blob" and mode in (b"100644", b"100755"):
                 files[os.fsdecode(path)] = oid
-    candidates = {
-        path.removesuffix("mise.toml"): oid for path, oid in files.items()
-        if path.endswith("/mise.toml") and not path.startswith(roots)
-        and (directory := PurePosixPath(path).parent).parent.as_posix() + "/" in _PROJECT_PARENTS
-        and re.fullmatch(r"[a-zA-Z0-9_.-]+", directory.name) and "..." not in path
-    }
-    if not candidates or "mise.toml" not in files:
+    if "mise.toml" not in files:
         return ()
     if __package__:
         from .ci_mise_source_witness import load_git_blobs
@@ -277,10 +275,15 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
     configured = monorepo["config_roots"]
     regions = tomllib.loads(blobs[files[policy]].decode()).get("source_regions", []) if policy in files else []
     excluded = (*roots, *(path for region in regions for path in region["paths"]))
+    # One directory domain for child configs and root tasks with a literal
+    # dir. Git tree membership excludes links, gitlinks and untracked paths.
+    eligible = {
+        d for d in directories
+        if (d in configured or d.rpartition("/")[0] + "/*" in configured)
+        and not any(path.startswith(d + "/") or (d + "/").startswith(path) for path in excluded)
+    }
     projects = {
-        root: oid for root, oid in candidates.items()
-        if not any(path.startswith(root) or root.startswith(path) for path in excluded)
-        and (root[:-1] in configured or root[:-1].rpartition("/")[0] + "/*" in configured)
+        d + "/": files[d + "/mise.toml"] for d in eligible if d + "/mise.toml" in files
     }
     load_git_blobs(git, list(projects.values()), blobs)
     declared = config.get("tasks", {})
@@ -288,11 +291,21 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
         declared = {}
     wrappers = {target: name for name, target in root_delegates(declared).items()}
     result = []
+    for task, row in declared.items():
+        match row:
+            case {"dir": str(directory), "run": _} if directory in eligible:
+                label, _, role = task.rpartition(":")
+                if role != "verify" or not re.fullmatch(r"[a-zA-Z0-9_.-]+", label):
+                    continue
+                root = directory + "/"
+                if root in projects:
+                    raise ValueError("conflicting project and explicit root verify task")
+                result.append(Owner(label, root, task, task))
     for root, oid in sorted(projects.items()):
         tasks = tomllib.loads(blobs[oid].decode()).get("tasks")
         if isinstance(tasks, dict) and (project := _project_verifier(root, tasks, wrappers, declared)):
             result.append(project)
-    return tuple(result)
+    return _unique_projects(tuple(result))
 
 
 def verification_manifest(repo: Path, revision: str, manifest: dict) -> dict:
@@ -306,16 +319,11 @@ def verification_manifest(repo: Path, revision: str, manifest: dict) -> dict:
 
 
 def verification_projects(
-    repo: Path = SOURCE_REPO_ROOT, revision: str = "HEAD", *, owners: tuple[Owner, ...] = OWNERS,
+    repo: Path = SOURCE_REPO_ROOT, revision: str = "HEAD", *, owners: tuple[Owner, ...] = (),
 ) -> tuple[Owner, ...]:
+    """Use Mise for execution. Historical inventories can supply their own rows."""
     extra = _native_verifiers(repo, revision, tuple(o.root for o in owners))
     return _unique_projects((*owners, *extra)) if extra else owners
-
-
-def projects_for_tasks(
-    tasks: Iterable[str], repo: Path = SOURCE_REPO_ROOT, revision: str = "HEAD",
-) -> tuple[Owner, ...]:
-    return verification_projects(repo, revision) if any(t.startswith("//") for t in tasks) else OWNERS
 
 
 def require_registered_execution_paths(

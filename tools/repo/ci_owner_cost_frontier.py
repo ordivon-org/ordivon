@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 
 import affected_owners
-from ci_owner_shards import MAX_SHARDS, partition, root_delegates, validate_current
+from ci_owner_shards import MAX_SHARDS, partition, root_tasks, validate_current
 from ci_owner_task_observation import _unique_object
 
 
@@ -39,10 +39,23 @@ def cost_frontier(
         raise ValueError("explicit task costs required")
     # Resolve retired root labels for identity checks only. Keep the observed
     # labels, explicit costs and tie order in the historical scenario.
-    registered = {owner.queue_task for owner in affected_owners.OWNERS}
-    retired = {t for t in tasks if not t.startswith("//")} - registered - {"formal:verify"}
-    delegates = root_delegates() if retired else {}
-    current = [delegates.get(t, t) if t in retired else t for t in tasks]
+    labels = {t for t in tasks if not t.startswith("//")} - {"formal:verify"}
+    declared = root_tasks() if labels else {}
+    delegates = affected_owners.root_delegates(declared)
+    for name, row in declared.items():
+        if not isinstance(row, dict) or "alias" not in row:
+            continue
+        aliases = row["alias"]
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
+            raise ValueError("invalid root Mise aliases")
+        for alias in aliases:
+            if alias in labels:
+                if alias in declared or alias in delegates:
+                    raise ValueError("ambiguous measured verification task")
+                delegates[alias] = name
+    current = [delegates.get(t, t) if t in labels else t for t in tasks]
     validate_current(current)
     if len(current) != len(set(current)):
         raise ValueError("duplicate measured verification task")

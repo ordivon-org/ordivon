@@ -26,24 +26,28 @@ SPEC.loader.exec_module(MODULE)
 
 def _seed_subject_projects(repo: Path):
     # The subject needs its own committed endpoints for the real seam policy.
-    roots = ["packages/*"]
-    delegates = MODULE.affected_owners.root_delegates(
-        tomllib.loads(MODULE.ROOT_TASKS_PATH.read_text(encoding="utf-8"))["tasks"]
-    )
+    config = tomllib.loads(MODULE.ROOT_TASKS_PATH.read_text(encoding="utf-8"))
+    roots = config["monorepo"]["config_roots"]
+    delegates = MODULE.affected_owners.root_delegates(config["tasks"])
     selected = set()
+    runners = []
     for project in MODULE.affected_owners.verification_projects():
+        root = project.root.rstrip("/")
+        directory = repo / root
+        directory.mkdir(parents=True, exist_ok=True)
         if project.task.startswith("//"):
-            roots.append(project.root.rstrip("/"))
-            source = repo / project.root / "mise.toml"
-            source.parent.mkdir(parents=True, exist_ok=True)
+            source = directory / "mise.toml"
             tasks = sorted({project.task, project.queue_task})
             selected.update(tasks)
             source.write_text("".join(
                 f'[tasks.{task.rsplit(":", 1)[1]}]\nrun = "false"\n' for task in tasks
             ), encoding="utf-8")
+        else:
+            (directory / "input.txt").touch()
+            runners.append(f'[tasks."{project.task}"]\ndir = "{root}"\nrun = "false"\n')
     (repo / "mise.toml").write_text(
         f'monorepo_root = true\n[monorepo]\nconfig_roots = {json.dumps(roots)}\n'
-        '[tasks.check]\nrun = "true"\n' + "".join(
+        '[tasks.check]\nrun = "true"\n' + "".join(runners) + "".join(
             f'[tasks."{alias}"]\ndepends = ["{task}"]\n'
             for alias, task in delegates.items() if task in selected
         ),
@@ -127,6 +131,68 @@ class NativeProjectQueueTests(unittest.TestCase):
                 MODULE.build_plan(base=deleted, head=deleted)
             previous = MODULE.build_plan(base=self.base, head=self.base)
             self.assertEqual(previous["queueVerifyTasks"], [])
+
+    def test_historical_root_name_is_observable_but_cannot_supply_a_queue_runner(self):
+        from contextlib import chdir
+        from source_history_legos import source_owners
+
+        owner = "chaoxing-autosign"
+        old_task, new_task = "chaoxing:verify", owner + ":verify"
+        root = "apps/" + owner
+        policy = self.repo / "tools/repo/owners.toml"
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        header = 'schema_version=1\ntruth_role="repository-mechanics-only-not-domain-authority"\n'
+        policy.write_text(
+            header + f'[[owners]]\nname="{owner}"\nroot="{root}/"\nverify_task="{old_task}"\n'
+        )
+        current = self.root.read_text()
+        self.root.write_text(current.replace(
+            f'[tasks."{new_task}"]\ndir = "{root}"', f'[tasks."{old_task}"]'
+        ))
+        previous = self.snapshot("legacy root task")
+        (self.repo / root / "input.txt").write_text("changed")
+        historical = self.snapshot("change in historical project")
+        self.root.write_text(current)
+        policy.write_text(header)
+        migrated = self.snapshot("bind root task to the project directory")
+
+        observed, = (p for p in source_owners(self.repo, historical) if p.name == owner)
+        self.assertEqual((observed.root, observed.queue_task), (root + "/", old_task))
+        live, = (p for p in source_owners(self.repo, migrated) if p.name == owner)
+        self.assertEqual((live.root, live.queue_task), (observed.root, new_task))
+        with chdir(self.repo):
+            with self.assertRaisesRegex(ValueError, "unregistered owner path"):
+                MODULE.build_plan(base=previous, head=historical)
+            plan = MODULE.build_plan(base=historical, head=migrated)
+        self.assertIn(owner, plan["verificationOwners"])
+        self.assertEqual(plan["queueVerifyTasks"].count(new_task), 1)
+        self.assertNotIn(old_task, plan["queueVerifyTasks"])
+
+    def test_root_runner_requires_committed_source_and_exact_directory(self):
+        task = "gateway:verify"
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": self.base}):
+            MODULE.validate_queue_task_selection(["gateway"], [task])
+            rows = MODULE._mise_tasks(self.repo, "ls", "--all", "--hidden")
+            row, = (r for r in rows if r["name"] == "//:" + task)
+            self.assertEqual(row["dir"], str(self.repo / "services/gateway"))
+            row["dir"] = str(self.repo / "packages/data")
+            with mock.patch.object(MODULE, "_mise_tasks", return_value=rows):
+                with self.assertRaisesRegex(ValueError, "root mise runner"):
+                    MODULE.validate_queue_task_selection(["gateway"], [task])
+            with self.root.open("a", encoding="utf-8") as stream:
+                stream.write("# uncommitted change\n")
+            with self.assertRaisesRegex(ValueError, "differs from Git"):
+                MODULE.validate_queue_task_selection(["gateway"], [task])
+
+    def test_root_runner_requires_a_real_project_directory(self):
+        directory = self.repo / "services/gateway"
+        moved = directory.rename(directory.with_name("another"))
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": self.base}):
+            for state in ("absent", "redirected"):
+                if state == "redirected":
+                    directory.symlink_to(moved, target_is_directory=True)
+                with self.subTest(state=state), self.assertRaisesRegex(ValueError, "working directory"):
+                    MODULE.validate_queue_task_selection(["gateway"], ["gateway:verify"])
 
     def test_host_queue_cannot_be_replaced_by_full_verify(self):
         project = "//services/host"
@@ -877,10 +943,11 @@ class ConvergencePlanTests(unittest.TestCase):
             git_paths = subprocess.check_output(
                 ["git", "ls-files", "-z", "--", owner.root],
                 cwd=repo, timeout=20,
-            ).split(b"\\0")
+            ).split(b"\0")
             candidates = [os.fsdecode(path) for path in git_paths if path]
             self.assertTrue(candidates, f"no real tracked source for {owner.name}")
             source = candidates[0]
+            self.assertTrue((repo / source).is_file(), source)
             actual_paths[owner.name] = source
             plan = MODULE.build_plan(changed_files=[source])
             plans[owner.name] = plan
@@ -2000,7 +2067,10 @@ class ConvergencePlanTests(unittest.TestCase):
         root = MODULE_PATH.parents[2]
         original = tomllib.loads((root / "mise.toml").read_text(encoding="utf-8"))
         declared = original["tasks"]
-        expected = {o.queue_task for o in MODULE.affected_owners.OWNERS}
+        expected = {
+            o.queue_task for o in MODULE.affected_owners.verification_projects()
+            if not o.queue_task.startswith("//")
+        }
         expected.add("formal:verify")
         self.assertTrue(expected.issubset(declared.keys()))
         for name in expected:
@@ -2010,46 +2080,30 @@ class ConvergencePlanTests(unittest.TestCase):
         root_source = "services/gateway/src/ordivon_gateway/mcp_server.py"
         formal_source = "tools/formal/RecursiveLegoRefinement.lean"
 
-        def declared_task_manifest(task_names: list[str]) -> str:
-            return "[tasks]\n" + "".join(
-                f'[tasks."{task_name}"]\\nrun = "echo native task"\\n'
-                for task_name in task_names
-            ).replace("\\n", "\n")
-
-        with tempfile.TemporaryDirectory() as directory:
-            mock_file = Path(directory) / "mise.toml"
-            for missing, changed in (
-                ("gateway:verify", [root_source]),
-                ("formal:verify", [formal_source]),
+        rows = MODULE._mise_tasks(root, "ls", "--all", "--hidden")
+        for missing, changed in (
+            ("gateway:verify", [root_source]),
+            ("formal:verify", [formal_source]),
+        ):
+            plan = MODULE.build_plan(changed_files=changed)
+            self.assertIn(missing, plan["queueVerifyTasks"])
+            selected = plan["verificationOwners"], plan["queueVerifyTasks"], changed
+            MODULE.validate_queue_task_selection(*selected)
+            # Preserve every other native runner and all committed declarations.
+            remaining = [row for row in rows if row["name"] not in (missing, "//:" + missing)]
+            self.assertEqual(len(remaining), len(rows) - 1)
+            with (
+                self.subTest(missing=missing),
+                mock.patch.object(MODULE, "_mise_tasks", return_value=remaining),
             ):
-                plan = MODULE.build_plan(changed_files=changed)
-                self.assertIn(missing, plan["queueVerifyTasks"])
-                with self.subTest(missing=missing):
-                    # Preserve every other CURRENT canonical consumer task,
-                    # so a failure must be caused by the missing root runner.
-                    still_available = [
-                        task for task in plan["queueVerifyTasks"] if task != missing
-                    ]
-                    mock_file.write_text(
-                        declared_task_manifest(still_available), encoding="utf-8"
-                    )
-                    with _standalone_runner(mock_file):
-                        with self.assertRaisesRegex(ValueError, "root mise runner"):
-                            MODULE.validate_queue_task_selection(
-                                plan["verificationOwners"],
-                                plan["queueVerifyTasks"],
-                                changed,
-                            )
-            for changed in ([root_source], [formal_source]):
-                plan = MODULE.build_plan(changed_files=changed)
-                mock_file.write_text(
-                    declared_task_manifest(plan["queueVerifyTasks"]),
-                    encoding="utf-8",
-                )
-                with _standalone_runner(mock_file):
-                    MODULE.validate_queue_task_selection(
-                        plan["verificationOwners"], plan["queueVerifyTasks"], changed
-                    )
+                with self.assertRaisesRegex(ValueError, "root mise runner"):
+                    MODULE.validate_queue_task_selection(*selected)
+
+    def test_root_alias_does_not_replace_the_canonical_queue_task(self):
+        owner = "chaoxing-autosign"
+        MODULE.validate_queue_task_selection([owner], [owner + ":verify"])
+        with self.assertRaisesRegex(ValueError, "canonical owner tasks"):
+            MODULE.validate_queue_task_selection([owner], ["chaoxing:verify"])
 
     def test_selected_queue_task_matches_native_mise_admission(self) -> None:
         """A truthy TOML field is not an executable task contract in real mise."""

@@ -138,28 +138,36 @@ def test_mise_discovers_project_tasks_without_an_owner_or_root_alias(
 
 
 def _assert_native_owner_routes(root: Path) -> None:
-    """Mise owns task resolution. Only check registration and direct source identity."""
+    """Resolve the effective projects against a single native Mise listing."""
     import subprocess
 
-    from tools.repo.affected_owners import load_owners
+    from tools.repo.affected_owners import load_owners, verification_projects
 
     rows = json.loads(subprocess.check_output(
         ["mise", "--cd", str(root), "tasks", "ls", "--all", "--json"], timeout=30,
     ))
     tasks = {row["name"]: row for row in rows}
-    for owner in load_owners(root / "tools/repo/owners.toml"):
-        directory = root / owner.root
-        assert directory.is_dir() and directory.resolve() == directory, owner.root
-        for name in {owner.task, owner.queue_task}:
-            entry = tasks.get("//:" + name)
-            assert entry and Path(entry["source"]) == root / "mise.toml", name
-            if entry["run"]:
-                continue  # Root-owned inline runner. Never interpret its shell.
-            sources = {Path(tasks[ref]["source"]) for ref in entry["depends"] if ref in tasks}
-            assert directory / "mise.toml" in sources, (name, owner.root, entry["depends"])
+    assert len(tasks) == len(rows)
+    declared = load_owners(root / "tools/repo/owners.toml")
+    projects = verification_projects(root, owners=declared)
+    assert projects
+    for project in projects:
+        directory = root / project.root
+        assert directory.is_dir() and directory.resolve() == directory, project.root
+        for name in {project.task, project.queue_task}:
+            local = name.startswith("//")
+            entry = tasks.get(name if local else "//:" + name)
+            assert entry and Path(entry["source"]) == (directory if local else root) / "mise.toml", name
+            if project not in declared:
+                assert Path(entry["dir"]) == directory, name
+                if name == "chaoxing-autosign:verify":
+                    assert "chaoxing:verify" in entry["aliases"]
+            elif not entry["run"]:
+                sources = {Path(tasks[ref]["source"]) for ref in entry["depends"] if ref in tasks}
+                assert directory / "mise.toml" in sources, (name, project.root, entry["depends"])
 
 
-def test_registered_owner_routes_match_native_mise() -> None:
+def test_project_routes_match_native_mise() -> None:
     _assert_native_owner_routes(ROOT)
 
 
@@ -1213,10 +1221,13 @@ def _copy_verification_fixture(source: Path, paths: tuple[str, ...]) -> None:
     """Give the candidate its own Git-bound registry and direct Mise projects."""
     from tools.repo.affected_owners import verification_projects
 
-    direct = (
-        project.root + "mise.toml"
-        for project in verification_projects(ROOT) if project.task.startswith("//")
-    )
+    projects = verification_projects(ROOT)
+    direct = [project.root + "mise.toml" for project in projects if project.task.startswith("//")]
+    for project in projects:
+        if not project.task.startswith("//"):
+            directory = source / project.root
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "fixture.txt").touch()
     for relative in ("tools/repo/owners.toml", "mise.toml", *direct, *paths):
         target = source / relative
         target.parent.mkdir(parents=True, exist_ok=True)

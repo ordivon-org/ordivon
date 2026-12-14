@@ -270,6 +270,9 @@ class ShardQueueTests(unittest.TestCase):
             (["//services/harness:verify"], None),
             (["//platform/workstation:verify"], None),
             (["harness:queue", "//services/harness:queue"], None),
+            (["chaoxing-autosign:verify"], []),
+            (["chaoxing:verify"], None),
+            (["chaoxing:verify", "chaoxing-autosign:verify"], None),
             ([], []),
         ):
             with self.subTest(selected=selected), tempfile.TemporaryDirectory() as td:
@@ -626,6 +629,40 @@ class ShardQueueTests(unittest.TestCase):
                 ci_owner_shards.tomllib, "load", return_value={"tasks": declared}
             ), self.assertRaises(ValueError):
                 cost_frontier(["web:verify"], {"web:verify": 1}, 0)
+
+    def test_root_mise_alias_is_a_historical_label_only(self) -> None:
+        from unittest.mock import patch
+        from ci_owner_cost_frontier import cost_frontier
+        from ci_owner_task_observation import observe_task_cohort
+
+        legacy, current = "chaoxing:verify", "chaoxing-autosign:verify"
+        self.assertEqual(ci_owner_shards.shard_queue([current])["include"][0]["tasks"], [current])
+        for rejected in ([legacy], [legacy, current], [current, legacy]):
+            with self.subTest(tasks=rejected), self.assertRaises(ValueError):
+                ci_owner_shards.shard_queue(rejected)
+        for label in (legacy, current):
+            run, job, plan, log = task_group_fixture()
+            plan["tasks"][0] = label
+            scenario = observe_task_cohort(
+                run, [job], {"include": [plan]}, {job["id"]: log.replace(b"data:verify", label.encode())},
+            )["scenario"]
+            result = cost_frontier(scenario["tasks"], scenario["taskMilliseconds"], scenario["fixedMilliseconds"])
+            self.assertEqual(result["taskMilliseconds"], {label: 1250, "web:verify": 2750})
+            self.assertEqual(result["candidates"][0]["matrix"]["include"][0]["tasks"], ["web:verify", label])
+        with self.assertRaisesRegex(ValueError, "duplicate measured"):
+            cost_frontier([legacy, current], {legacy: 1, current: 2}, 0)
+        for declared in (
+            {current: {}},
+            {current: {"alias": {legacy: "not a Mise alias"}}},
+            {current: {"alias": [legacy, 1]}},
+            {current: {"alias": legacy}, "gateway:verify": {"alias": [legacy]}},
+            {current: {"alias": legacy}, legacy: {"run": "true"}},
+            {"unknown:verify": {"alias": legacy}},
+        ):
+            with self.subTest(declared=declared), patch.object(
+                ci_owner_shards.tomllib, "load", return_value={"tasks": declared}
+            ), self.assertRaises(ValueError):
+                cost_frontier([legacy], {legacy: 1}, 0)
 
     def test_game_delegation_inherits_only_placement_cost(self) -> None:
         from ci_owner_cost_frontier import cost_frontier

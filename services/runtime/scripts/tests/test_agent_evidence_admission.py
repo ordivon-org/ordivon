@@ -368,10 +368,15 @@ class NativeProjectAdmissionTests(unittest.TestCase):
         # Commit the real entry points and root delegations as inert subject
         # data. The selector reads Git objects and never executes these tasks.
         selector = module.affected_owners
-        manifests = ["mise.toml", *(
-            project.root + "mise.toml" for project in selector.verification_projects()
-            if project.task.startswith("//")
-        )]
+        manifests = ["mise.toml"]
+        for entry in selector.verification_projects():
+            if entry.task.startswith("//"):
+                manifests.append(entry.root + "mise.toml")
+            else:
+                # Root runners require a real Git tree, not a child manifest.
+                directory = repo / entry.root
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / "input.txt").touch()
         for relative in manifests:
             target = repo / relative
             target.parent.mkdir(parents=True, exist_ok=True)

@@ -32,11 +32,13 @@ HISTORICAL_SECONDS = {
 DEFAULT_SECONDS = 12
 
 
-def root_delegates() -> dict[str, str]:
-    """Unambiguous single-target root wrappers, without any other behavior."""
+def root_tasks() -> dict:
     with (Path(__file__).resolve().parents[2] / "mise.toml").open("rb") as stream:
-        declared = tomllib.load(stream)["tasks"]
-    return affected_owners.root_delegates(declared)
+        return tomllib.load(stream)["tasks"]
+
+
+def root_delegates() -> dict[str, str]:
+    return affected_owners.root_delegates(root_tasks())
 
 
 def placement_seconds(tasks: list[str]) -> dict[str, int]:
@@ -51,7 +53,7 @@ def placement_seconds(tasks: list[str]) -> dict[str, int]:
 def validate_current(tasks: list[str]) -> None:
     if not isinstance(tasks, list) or not all(isinstance(task, str) for task in tasks):
         raise ValueError("invalid selected verification task")
-    canonical = {project.queue_task for project in affected_owners.projects_for_tasks(tasks)}
+    canonical = {project.queue_task for project in affected_owners.verification_projects()}
     if set(tasks) - canonical - {"formal:verify"}:
         raise ValueError("unknown selected verification task")
 

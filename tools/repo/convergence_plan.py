@@ -367,14 +367,19 @@ def _validate_task_bindings(tasks: list[str], projects: dict[str, Path]) -> None
         raise ValueError("invalid native mise task validation inventory")
     for name in tasks:
         directory = projects.get(name)
-        # Mise qualifies root keys only in a monorepo. A legacy root task
-        # may legitimately set a different working directory (e.g. Gateway).
-        keys = (name,) if directory else (name, "//:" + name)
+        # Mise reports a lexical dir even for missing or redirected trees.
+        if directory is not None and (not directory.is_dir() or directory.resolve() != directory):
+            raise ValueError(f"native project working directory mismatch: {name}")
+        # Root-declared projects bind the work directory, but their runner
+        # still comes from the root manifest, not a child configuration.
+        child = name.startswith("//")
+        source = projects[name] if child else repo
+        keys = (name,) if child else (name, "//:" + name)
         matches = [row for row in rows if row.get("name") in keys]
         if (len(matches) != 1 or matches[0].get("global") is not False
-                or matches[0].get("source") != str((directory or repo) / "mise.toml")
+                or matches[0].get("source") != str(source / "mise.toml")
                 or (directory and matches[0].get("dir") != str(directory))):
-            if directory:
+            if child:
                 raise ValueError(f"native project task binding mismatch: {name}")
             raise ValueError(f"selected queue task has no root mise runner: {name}")
         # A Windows-only declaration may validate on Linux with no Linux runner.
@@ -434,11 +439,11 @@ def validate_queue_task_selection(
     if not requested_tasks:
         return
     repo = ROOT_TASKS_PATH.parent
-    direct = {
-        p.queue_task: repo / p.root for p in projects
-        if p.name in selected_owners and p.queue_task.startswith("//")
+    directories = {
+        p.queue_task: repo / p.root for p in projects if p.name in selected_owners
     }
-    _validate_task_bindings(requested_tasks, direct)
+    _validate_task_bindings(requested_tasks, directories)
+    direct = {name: path for name, path in directories.items() if name.startswith("//")}
 
     # Native validation in the root alone never enters monorepo children.
     def validate(directory: Path) -> None:

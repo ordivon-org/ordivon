@@ -17,19 +17,23 @@ import convergence_plan
 # Never derive a generator or expected consumer list from the very graph
 # construction whose omission we want to detect.
 HERE = Path(__file__).resolve().parent
-OWNERS = tomllib.loads((HERE / "owners.toml").read_text(encoding="utf-8"))["owners"]
 SEAMS = tomllib.loads((HERE / "dependency_contracts.toml").read_text(encoding="utf-8"))["seams"]
 SOURCE_CONTRACTS = tuple(
     seam for seam in SEAMS if seam["kind"] == "TEST_ONLY_SOURCE_CONTRACT"
 )
-ROOTS = {owner["name"]: owner["root"] for owner in OWNERS}
-TASKS_BY_OWNER = {
-    owner["name"]: owner.get("queue_verify_task", owner["verify_task"])
-    for owner in OWNERS
-}
+ROOTS: dict[str, str] = {}
+TASKS_BY_OWNER: dict[str, str] = {}
+# Root runners declare the project directory and canonical task together.
+# An alias is a convenience for people, never an extra queue obligation.
+ROOT_TASKS = tomllib.loads((HERE.parents[1] / "mise.toml").read_text())["tasks"]
+for key, row in ROOT_TASKS.items():
+    project, _, role = key.partition(":")
+    if role == "verify" and isinstance(row, dict) and "dir" in row and "run" in row:
+        assert project not in ROOTS, project
+        ROOTS[project] = row["dir"] + "/"
+        TASKS_BY_OWNER[project] = key
 # A path-qualified dependency supplies its own expected project identity.
 # Derive the oracle from both ends of the edge, independently of discovery.
-ROOT_TASKS = tomllib.loads((HERE.parents[1] / "mise.toml").read_text())["tasks"]
 for project in sorted({seam[end] for seam in SEAMS for end in ("from_owner", "to_owner")
                        if seam[end].startswith("//")}):
     ROOTS[project] = project[2:] + "/"
@@ -74,7 +78,8 @@ SOURCE_CASES = tuple(
 
 @pytest.mark.parametrize(("project", "root"), sorted(ROOTS.items()))
 def test_declared_project_has_its_own_queue_route(project, root):
-    plan = convergence_plan.build_plan(changed_files=[root + "mise.toml"])
+    path = root + ("mise.toml" if project.startswith("//") else "verification-probe.py")
+    plan = convergence_plan.build_plan(changed_files=[path])
     assert plan["directOwners"] == [project]
     assert plan["queueVerifyTasks"].count(TASKS_BY_OWNER[project]) == 1
 

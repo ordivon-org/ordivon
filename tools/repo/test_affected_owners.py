@@ -6,8 +6,22 @@ import json
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
+
+_MANIFEST_HEADER = 'schema_version = 1\ntruth_role = "repository-mechanics-only-not-domain-authority"\n'
+_LEGACY_MANIFEST = _MANIFEST_HEADER + """
+[[owners]]
+name = "legacy"
+root = "apps/legacy/"
+verify_task = "legacy:verify"
+queue_verify_task = "legacy:queue"
+[[owners]]
+name = "other"
+root = "services/other/"
+verify_task = "other:verify"
+"""
 
 MODULE_PATH = Path(__file__).with_name("affected_owners.py")
 SPEC = importlib.util.spec_from_file_location("affected_owners", MODULE_PATH)
@@ -47,8 +61,7 @@ class AffectedOwnersTests(unittest.TestCase):
             for file in ("affected_owners.py", "selector_source_contract.py",
                          "ci_mise_source_witness.py"):
                 shutil.copyfile(MODULE_PATH.with_name(file), registry / file)
-            # Keep the registered-root and source-region exclusions independent
-            # of which actual projects have migrated to native selection.
+            # A historical row may describe a former route but cannot select it.
             manifest = registry / "owners.toml"
             manifest.write_text(
                 'schema_version = 1\ntruth_role = "repository-mechanics-only-not-domain-authority"\n'
@@ -91,7 +104,7 @@ class AffectedOwnersTests(unittest.TestCase):
             tasks = [f"//{project}:verify" for project in roots]
             self.assertEqual(select("--base", base, "--head", head), tasks)
             self.assertEqual(select("--changed-file", "packages/demo/src/lib.rs"), tasks[1:])
-            self.assertEqual(select("--all"), ["legacy:queue"] + tasks)
+            self.assertEqual(select("--all"), tasks)
             # Worktree and newer trees must not change an earlier selection.
             for project in ("packages/demo", "tools/formal", "apps/legacy", "apps/fixture",
                             "packages/deep/nested",
@@ -106,12 +119,12 @@ class AffectedOwnersTests(unittest.TestCase):
                 (project / "mise.toml").write_text(body)
             (repo / "packages/link").mkdir()
             (repo / "packages/link/mise.toml").symlink_to("../demo/mise.toml")
-            self.assertEqual(select("--all"), ["legacy:queue"] + tasks)
+            self.assertEqual(select("--all"), tasks)
             git("add", "apps", "tools/formal", "services", "packages")
             git("commit", "-qm", "alias and non-projects")
             self.assertEqual(select("--base", base, "--head", head), tasks)
-            self.assertEqual(select("--all"), ["legacy:queue"] + tasks[1:])
-            self.assertEqual(select("--changed-file", "apps/legacy/mise.toml"), ["legacy:queue"])
+            self.assertEqual(select("--all"), ["//apps/legacy:verify"] + tasks[1:])
+            self.assertEqual(select("--changed-file", "apps/legacy/mise.toml"), ["//apps/legacy:verify"])
             with self.assertRaisesRegex(ValueError, "unregistered"):
                 MODULE.require_registered_execution_paths(
                     ["apps/demo/old"],
@@ -120,16 +133,20 @@ class AffectedOwnersTests(unittest.TestCase):
 
     def test_declared_owner_selection_and_composition_matrix(self) -> None:
         import itertools
-        import tomllib
 
-        # Read the public manifest independently of the implementation's parser.
-        rows = tomllib.loads(MODULE.MANIFEST_PATH.read_text(encoding="utf-8"))["owners"]
+        # The source inventory and the queue must agree on every effective
+        # project, including when the historical owners list is empty.
+        repo = MODULE_PATH.resolve().parents[2]
+        policy = tomllib.loads(MODULE.MANIFEST_PATH.read_text(encoding="utf-8"))
+        rows = MODULE.verification_manifest(repo, "HEAD", policy)["owners"]
+        projects = MODULE.verification_projects(repo)
+        self.assertTrue(rows)
         paths = [row["root"] + "README.md" for row in rows]
         expected = [(row["name"], row["verify_task"],
                      row.get("queue_verify_task", row["verify_task"])) for row in rows]
         def projection(*indices):
             return [(o.name, o.task, o.queue_task)
-                    for o in MODULE.owners_for_paths([paths[i] for i in indices])]
+                    for o in MODULE.owners_for_paths([paths[i] for i in indices], owners=projects)]
         for i, value in enumerate(expected):
             with self.subTest(owner=value[0]):
                 self.assertEqual(projection(i), [value])
@@ -166,6 +183,60 @@ class AffectedOwnersTests(unittest.TestCase):
             "//platform/workstation:verify",
             [o.queue_task for o in MODULE.verification_projects()],
         )
+
+    def test_root_task_directories_are_qualified_from_one_git_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            policy = repo / "tools/repo/owners.toml"
+            policy.parent.mkdir(parents=True)
+            policy.write_text(_MANIFEST_HEADER + 'owners = []\n[[source_regions]]\npaths = ["services/data/"]\n')
+            for directory in ("services/one", "services/two", "services/data", "services/group/nested",
+                              "apps/unconfigured", "tools/other"):
+                path = repo / directory
+                path.mkdir(parents=True)
+                (path / "source").touch()
+            (repo / "services/link").symlink_to("one", target_is_directory=True)
+            config = repo / "mise.toml"
+            header = 'monorepo_root = true\n[monorepo]\nconfig_roots = ["services/*", "tools/*"]\n'
+            task = '[tasks."one:verify"]\ndir = "services/one"\nrun = "exit 97"\n'
+
+            def git(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", "-C", folder, "-c", "user.name=Test", "-c",
+                     "user.email=test@example.invalid", *args], text=True,
+                ).strip()
+
+            def commit(body: str) -> str:
+                config.write_text(header + body)
+                git("add", ".")
+                git("commit", "-qm", "root task")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            original = commit(task)
+            one = MODULE.Owner("one", "services/one/", "one:verify", "one:verify")
+            two = MODULE.Owner("one", "services/two/", "one:verify", "one:verify")
+            newer = commit(task.replace("services/one", "services/two"))
+            config.write_text(header)
+            self.assertEqual(MODULE.verification_projects(repo, original, owners=()), (one,))
+            self.assertEqual(MODULE.verification_projects(repo, newer, owners=()), (two,))
+            self.assertEqual(MODULE.verification_projects(repo, original, owners=(one,)), (one,))
+            for wrong in ("services/missing", "services/link", "services/one/", "services/*", "services/data",
+                          "services/group/nested", "services/one/../two", "apps/unconfigured", "tools/other",
+                          "/services/one", ["services/one"], False):
+                with self.subTest(wrong=wrong):
+                    cut = commit(task.replace('"services/one"', json.dumps(wrong)))
+                    self.assertEqual(MODULE.verification_projects(repo, cut, owners=()), ())
+            duplicate = commit(task + task.replace("one:verify", "other:verify"))
+            with self.assertRaisesRegex(ValueError, "duplicate root"):
+                MODULE.verification_projects(repo, duplicate, owners=())
+            (repo / "services/one/mise.toml").write_text('[tasks.verify]\nrun = "exit 97"\n')
+            overlap = commit(task)
+            with self.assertRaisesRegex(ValueError, "conflicting project"):
+                MODULE.verification_manifest(repo, overlap, {})
+            standalone = commit("")
+            self.assertEqual([o.task for o in MODULE.verification_projects(repo, standalone, owners=())],
+                             ["//services/one:verify"])
 
     def test_git_delegates_select_only_exact_compatible_roles(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -352,11 +423,17 @@ class AffectedOwnersTests(unittest.TestCase):
             "services/harness/README.md",
         )))
 
-    def test_chaoxing_is_an_independent_registered_app_owner(self) -> None:
-        self.assertEqual(
-            self.tasks("apps/chaoxing-autosign/chaoxing_mvp/ledger.py"),
-            ["chaoxing:verify"],
-        )
+    def test_chaoxing_uses_canonical_name_and_retains_the_mise_alias(self) -> None:
+        project, = MODULE.owners_for_paths(["apps/chaoxing-autosign/chaoxing_mvp/ledger.py"])
+        task = "chaoxing-autosign:verify"
+        self.assertEqual((project.name, project.task, project.queue_task), ("chaoxing-autosign", task, task))
+        root = tomllib.loads(subprocess.check_output(
+            ["git", "--no-replace-objects", "show", "HEAD:mise.toml"],
+            cwd=MODULE.SOURCE_REPO_ROOT, text=True,
+        ))["tasks"]
+        self.assertEqual(root[task]["alias"], "chaoxing:verify")
+        self.assertNotIn("mise run " + task, root["repo:ci"]["run"])
+        self.assertNotIn("mise run chaoxing:verify", root["repo:ci"]["run"])
         MODULE.require_registered_execution_paths(
             ["apps/chaoxing-autosign/chaoxing_mvp/ledger.py"]
         )
@@ -638,10 +715,12 @@ class AffectedOwnersTests(unittest.TestCase):
         self.assertEqual(self.names("README.md"), [])
 
     def test_all_owner_names_roots_and_tasks_are_unique(self) -> None:
-        names = [owner.name for owner in MODULE.OWNERS]
-        roots = [owner.root for owner in MODULE.OWNERS]
-        tasks = [owner.task for owner in MODULE.OWNERS]
-        queue_tasks = [owner.queue_task for owner in MODULE.OWNERS]
+        projects = MODULE.verification_projects()
+        self.assertTrue(projects)
+        names = [owner.name for owner in projects]
+        roots = [owner.root for owner in projects]
+        tasks = [owner.task for owner in projects]
+        queue_tasks = [owner.queue_task for owner in projects]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(len(roots), len(set(roots)))
         self.assertEqual(len(tasks), len(set(tasks)))
@@ -650,10 +729,18 @@ class AffectedOwnersTests(unittest.TestCase):
     def test_manifest_text_and_file_share_typed_contract(self) -> None:
         text = MODULE.MANIFEST_PATH.read_text(encoding="utf-8")
         self.assertEqual(MODULE.parse_owners(text), MODULE.load_owners())
-        first, second = MODULE.OWNERS[:2]
-        invalid = text.replace(f'root = "{first.root}"', f'root = "{second.root}"', 1)
+        self.assertEqual(MODULE.parse_owners(_MANIFEST_HEADER + "owners = []"), ())
+        self.assertEqual(MODULE.parse_owners(_MANIFEST_HEADER), ())
+        for field in ("owners = false", "owners = {}"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "owners list"):
+                MODULE.parse_owners(_MANIFEST_HEADER + field)
+        invalid = _LEGACY_MANIFEST.replace('root = "apps/legacy/"', 'root = "services/other/"', 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "owners.toml"
+            path.write_text(_LEGACY_MANIFEST, encoding="utf-8")
+            legacy = MODULE.load_owners(path)
+            self.assertEqual(legacy, MODULE.parse_owners(_LEGACY_MANIFEST))
+            self.assertEqual([o.queue_task for o in legacy], ["legacy:queue", "other:verify"])
             path.write_text(invalid, encoding="utf-8")
             for read in (lambda: MODULE.parse_owners(invalid),
                          lambda: MODULE.load_owners(path)):
@@ -684,11 +771,11 @@ class AffectedOwnersTests(unittest.TestCase):
         )
         region_text = text + "\n[[source_regions]]" + row + 'paths = ["services/zero-prose-fixture/"]\n'
         region = MODULE.parse_owners(region_text)
-        self.assertEqual(region, MODULE.OWNERS)
+        self.assertEqual(region, MODULE.load_owners())
         self.assertEqual(MODULE.owners_for_paths([path], owners=region), ())
         with self.assertRaisesRegex(ValueError, "unregistered owner path"):
             MODULE.require_registered_execution_paths([path], owners=region)
-        registered = MODULE.parse_owners(text + "\n[[owners]]" + row)
+        registered = MODULE.parse_owners(_MANIFEST_HEADER + "[[owners]]" + row)
         MODULE.require_registered_execution_paths([path], owners=registered)
         self.assertEqual(
             [o.name for o in MODULE.owners_for_paths([path], owners=registered)],
@@ -715,9 +802,7 @@ verify_task = "y:verify"
                 MODULE.load_owners(path)
 
     def test_manifest_rejects_parent_traversal_root(self) -> None:
-        content = MODULE.MANIFEST_PATH.read_text(encoding="utf-8").replace(
-            f'root = "{MODULE.OWNERS[0].root}"', 'root = "catalogs/../authorities/"', 1
-        )
+        content = _LEGACY_MANIFEST.replace("apps/legacy/", "apps/../legacy/", 1)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "owners.toml"
             path.write_text(content, encoding="utf-8")

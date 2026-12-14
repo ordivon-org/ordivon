@@ -7,7 +7,7 @@ import tomllib
 from pathlib import Path
 
 import yaml
-from affected_owners import load_owners
+from affected_owners import verification_projects
 from github_governance.codeowners import active_rooted_codeowners
 from github_governance.codeql import validate_monorepo_codeql
 from github_governance.dependency_coverage import configured_dirs, update_for
@@ -234,16 +234,13 @@ def main() -> int:
         runtime_release,
     )
     assert len(refs) == 1, "Runtime must use one SHA-pinned SBOM action"
-    owners = load_owners()
+    projects = verification_projects(ROOT)
+    assert projects, "no verification projects discovered"
     # GitHub does not load CODEOWNERS files of 3 MB or more, even if every
     # textual rule is valid. Verify source bytes rather than false lexical
     # completeness over a file GitHub would ignore.
     assert CODEOWNERS.stat().st_size < 3_000_000, "CODEOWNERS exceeds GitHub 3 MB limit"
     codeowners = active_rooted_codeowners(CODEOWNERS.read_text(encoding="utf-8"))
-    for owner in owners:
-        assert (ROOT / owner.root).is_dir(), (
-            f"owner root does not exist: {owner.name}={owner.root}"
-        )
     # The validated catch-all already covers every root; only explicit
     # overrides add routing information. Keep orphan overrides invalid.
     for root in codeowners:
@@ -259,13 +256,28 @@ def main() -> int:
     assert '[tasks."repo:secrets:verify"]' in mise
     assert "gitleaks git --no-banner --redact=100 --timeout 120 ." in mise
     assert "gitleaks dir --no-banner --redact=100 --timeout 120 ." in mise
-    for owner in owners:
-        assert owner.task in mise_config.get("tasks", {}), (
-            f"owner verify task is not exposed by root mise: {owner.name}={owner.task}"
+    for project in projects:
+        directory = ROOT / project.root
+        assert directory.is_dir() and directory.resolve() == directory, (
+            f"project root does not exist or is indirect: {project.name}={project.root}"
         )
-        assert owner.queue_task in mise_config.get("tasks", {}), (
-            f"owner queue task is not exposed by root mise: {owner.name}={owner.queue_task}"
-        )
+        if project.name.startswith("//"):
+            manifest = directory / "mise.toml"
+            assert manifest.is_file() and not manifest.is_symlink(), f"missing native manifest: {project.root}"
+            tasks = tomllib.loads(manifest.read_text(encoding="utf-8")).get("tasks", {})
+            prefix = f"//{project.root.rstrip('/')}:"
+            for task in dict.fromkeys((project.task, project.queue_task)):
+                assert task.startswith(prefix) and isinstance(tasks, dict) and isinstance(
+                    tasks.get(task.removeprefix(prefix)), (str, list, dict)
+                ), (
+                    f"missing native project task: {task}"
+                )
+        else:
+            for task in dict.fromkeys((project.task, project.queue_task)):
+                row = mise_config.get("tasks", {}).get(task)
+                assert isinstance(row, dict) and row.get("dir") == project.root.rstrip("/") and "run" in row, (
+                    f"misbound root project task: {task}"
+                )
 
     print(
         "github governance: valid "

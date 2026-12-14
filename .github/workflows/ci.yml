@@ -799,7 +799,7 @@ jobs:
               raise SystemExit("invalid Owner shard task identities")
           if len(tasks) != len(set(tasks)):
               raise SystemExit("duplicate Owner shard task")
-          allowed = {project.queue_task for project in affected_owners.projects_for_tasks(tasks)}
+          allowed = {project.queue_task for project in affected_owners.verification_projects()}
           if set(tasks) - allowed:
               raise SystemExit("unknown verification task in shard")
           Path(sys.argv[1]).write_text(
