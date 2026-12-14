@@ -86,6 +86,7 @@ uv run python scripts/check_wheel.py "$wheel"
 # GitHub merge-group gate. Node-local provider/equipment realization remains
 # outside queue admission; queue keeps the complete hermetic/source-level suite.
 [tasks.queue]
+alias = "ci:verify"
 run = """
 set -euo pipefail
 uv sync --locked --group build

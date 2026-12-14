@@ -369,6 +369,30 @@ def _mise_tasks(directory: Path, *args: str) -> object:
         raise ValueError("selected queue tasks require structured native mise validation") from exc
 
 
+def _project_ci_lookup(name: str, rows: list[dict]) -> str | None:
+    """Match the selector's local TOML marker against the native namespace."""
+    project, _, role = name.rpartition(":")
+    alias = affected_owners.CI_ALIAS
+    lookup = f"{project}:{alias}"
+    targets = []
+    for row in rows:
+        task = row.get("name")
+        if not isinstance(task, str) or not task.startswith(project + ":"):
+            continue
+        aliases = row.get("aliases")
+        # Native validate permits a real task to shadow an alias. An alias
+        # declared inside a script is also outside the Git TOML contract.
+        if (task == lookup or not isinstance(aliases, list)
+                or not all(isinstance(a, str) for a in aliases)
+                or (alias in aliases and row.get("file") is not None)):
+            raise ValueError(f"native project alias conflict: {lookup}")
+        targets.extend(task for a in aliases if a == alias)
+    marked = role in ("queue", "ci")
+    if targets != ([name] if marked else []):
+        raise ValueError(f"native project alias binding mismatch: {lookup}")
+    return lookup if marked else None
+
+
 def _validate_task_bindings(
     tasks: list[str], projects: dict[str, affected_owners.Owner],
 ) -> Callable[[], None] | None:
@@ -412,12 +436,14 @@ def _validate_task_bindings(
         elif not row.get("run") and not row.get("depends"):
             raise ValueError(f"native mise task validation found no local execution: {name}")
         if project:
-            selected.append(row)
-    for row in selected:
-        info = _mise_tasks(repo, "info", row["name"])
-        fields = ("name", "source", "config_sources", "dir", "file", "run", "depends")
+            selected.append((row["name"], row))
+            if child and (lookup := _project_ci_lookup(name, rows)):
+                selected.append((lookup, row))
+    fields = ("name", "aliases", "source", "config_sources", "dir", "file", "run", "depends")
+    for lookup, row in selected:
+        info = _mise_tasks(repo, "info", lookup)
         if not isinstance(info, dict) or any(k not in info or info[k] != row.get(k) for k in fields):
-            raise ValueError(f"native project task info mismatch: {row['name']}")
+            raise ValueError(f"native project task info mismatch: {lookup}")
     return recheck
 
 

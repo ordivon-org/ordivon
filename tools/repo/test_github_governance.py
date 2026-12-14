@@ -3289,14 +3289,12 @@ class ParallelRootVerificationTests(unittest.TestCase):
                     shutil.copy2(ROOT / "tools/repo" / name, registry / name)
             (repo / "mise.toml").write_text(
                 'monorepo_root = true\n[monorepo]\nconfig_roots = ["domains/*", "services/*"]\n'
-                '[tasks."harness:verify"]\ndepends = ["//services/harness:verify"]\n'
-                '[tasks."harness:queue"]\ndepends = ["//services/harness:queue"]\n'
             )
             for path in ("domains/finance", "services/runtime", "services/harness"):
                 (repo / path).mkdir(parents=True)
                 manifest = '[tasks.verify]\nrun = "true"\n'
                 if path == "services/harness":
-                    manifest += '[tasks.queue]\nrun = "true"\n'
+                    manifest += '[tasks.queue]\nalias = "ci:verify"\nrun = "true"\n'
                 (repo / path / "mise.toml").write_text(manifest)
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             subprocess.run(["git", "-C", str(repo), "add", "."], check=True)

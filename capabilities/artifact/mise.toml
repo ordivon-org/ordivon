@@ -21,6 +21,7 @@ uv run python -m pytest -m "not integration"
 # GitHub merge-group gate. Full verify retains node-local binding acceptance;
 # this profile removes only tests whose contract is exact workstation materialization.
 [tasks.queue]
+alias = "ci:verify"
 run = """
 set -euo pipefail
 export UV_PYTHON="$(command -v python)"

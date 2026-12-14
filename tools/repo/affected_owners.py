@@ -53,12 +53,19 @@ def load_owners(path: Path = MANIFEST_PATH) -> tuple[Owner, ...]:
     return parse_owners(path.read_text(encoding="utf-8"))
 
 
+def _manifest_version(data: dict) -> int:
+    version = data.get("schema_version")
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("owner manifest schema_version must be integer 1 or 2")
+    if version == 2 and data.get("owners", []) != []:
+        raise ValueError("owner manifest schema_version 2 cannot register owners")
+    return version
+
+
 def parse_owners(text: str) -> tuple[Owner, ...]:
     """One typed manifest contract, independent of the source transport."""
     data = tomllib.loads(text)
-    version = data.get("schema_version")
-    if type(version) is not int or version != 1:
-        raise ValueError("owner manifest schema_version must be integer 1")
+    _manifest_version(data)
     if data.get("truth_role") != "repository-mechanics-only-not-domain-authority":
         raise ValueError("owner manifest truth_role must remain repository-mechanics-only")
     rows = data.get("owners", [])
@@ -211,9 +218,52 @@ FORMAL_ROOT = "tools/formal/"
 FORMAL_SCOPE = FORMAL_ROOT + "source-files.json"
 
 
+CI_ALIAS = "ci:verify"
+
+
+def _ci_role(tasks: dict, path: str) -> str | None:
+    """Read one local Mise alias from the committed declaration, never a task body."""
+    if CI_ALIAS in tasks:
+        raise ValueError(f"{path}: task shadows reserved alias {CI_ALIAS}")
+    role = None
+    for name, row in tasks.items():
+        if not isinstance(row, dict) or "alias" not in row:
+            continue
+        aliases = row["alias"]
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
+            raise ValueError(f"{path}: invalid Mise alias on {name}")
+        if CI_ALIAS not in aliases:
+            continue
+        if name not in {"ci", "queue"}:
+            raise ValueError(f"{path}: {CI_ALIAS} must name ci or queue")
+        if role is not None or aliases.count(CI_ALIAS) != 1:
+            raise ValueError(f"{path}: ambiguous {CI_ALIAS}")
+        role = name
+    return role
+
+
 def _project_verifier(
+    root: str, tasks: dict[str, str], wrappers: dict[str, str], role: str | None,
+) -> Owner | None:
+    # Root shortcuts are evidence for retired locations, never routing inputs.
+    if role == "queue" and "verify" not in tasks:
+        raise ValueError(f"{root}: {CI_ALIAS} queue requires a local verify task")
+    primary = "ci" if role == "ci" else "verify"
+    if primary not in tasks:
+        return None
+    queue = role or primary
+    name = "//" + root[:-1]
+    task = f"{name}:{primary}"
+    return Owner(name, root, task, f"{name}:{queue}", task_source=tasks[primary],
+                 queue_source=tasks[queue], delegated_by=wrappers.get(task))
+
+
+def _legacy_project_verifier(
     root: str, tasks: dict[str, str], wrappers: dict[str, str], declared: dict,
 ) -> Owner | None:
+    """Reproduce the paired root-wrapper interpretation of version 1 Git trees."""
     name = "//" + root[:-1]
     verify, queue, ci = name + ":verify", name + ":queue", name + ":ci"
 
@@ -295,7 +345,9 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
     if not isinstance(monorepo, dict) or not isinstance(monorepo.get("config_roots"), list):
         return ()
     configured = monorepo["config_roots"]
-    regions = tomllib.loads(blobs[files[policy]].decode()).get("source_regions", []) if policy in files else []
+    manifest = tomllib.loads(blobs[files[policy]].decode()) if policy in files else None
+    legacy = manifest is not None and _manifest_version(manifest) == 1
+    regions = manifest.get("source_regions", []) if manifest else []
     excluded = {FORMAL_ROOT, *roots, *(path for region in regions for path in region["paths"])}
 
     def eligible_directory(directory: str) -> bool:
@@ -320,6 +372,7 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
     # Native Mise versions disagree on precedence between same-name TOML
     # and file tasks. Resolve one Git source per role, never by load order.
     projects: dict[str, dict[str, str]] = {}
+    ci_roles: dict[str, str] = {}
 
     def bind(root: str, role: str, path: str) -> None:
         tasks = projects.setdefault(root, {})
@@ -331,6 +384,10 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
         root = path.rpartition("/")[0] + "/"
         tasks = tomllib.loads(blobs[files[path]].decode()).get("tasks", {})
         if isinstance(tasks, dict):
+            if not legacy and (marker := _ci_role(tasks, path)):
+                if root in ci_roles:
+                    raise ValueError(f"{root}: ambiguous {CI_ALIAS} across manifests")
+                ci_roles[root] = marker
             for role in PROJECT_ROLES:
                 if isinstance(tasks.get(role), (str, list, dict)):
                     bind(root, role, path)
@@ -363,7 +420,11 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
                 # directory regardless of which manifest supplies the runner.
                 result.append(Owner("//" + directory, root, task, task))
     for root, tasks in sorted(projects.items()):
-        if project := _project_verifier(root, tasks, wrappers, declared):
+        project = (
+            _legacy_project_verifier(root, tasks, wrappers, declared)
+            if legacy else _project_verifier(root, tasks, wrappers, ci_roles.get(root))
+        )
+        if project is not None:
             result.append(project)
     return _unique_projects(tuple(result))
 
