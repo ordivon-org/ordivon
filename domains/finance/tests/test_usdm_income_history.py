@@ -111,8 +111,13 @@ def test_duplicate_id_conflict_is_not_a_last_write_wins_merge():
 
 def test_pg_and_real_status_do_not_publish_a_partial_transfer_window(disposable_pg_dsn):
     venue = OfflineObserver()
-    env = {**os.environ, "ORDIVON_CAPITAL_USDM_PG_DSN": disposable_pg_dsn}
-    entry = Path(__file__).resolve().parents[1] / "tools/usdm_account_session.py"
+    root = Path(__file__).resolve().parents[1]
+    entry = root / "tools/usdm_account_session.py"
+    env = {
+        **os.environ,
+        "ORDIVON_CAPITAL_USDM_PG_DSN": disposable_pg_dsn,
+        "PYTHONPATH": str(root / "src"),
+    }
     with Session(disposable_pg_dsn, "binance-primary", venue) as session:
         assert session.recover()["phase"] == "READY"
         before = venue.ts
