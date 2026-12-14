@@ -1,0 +1,25 @@
+{
+  "$schema": "https://aka.ms/dsc/schemas/v3/bundled/config/document.json",
+  "parameters": {
+    "proxySettings": {
+      "type": "string",
+      "description": "Exact Chrome ProxySettings JSON supplied from the qualified Network consumer authority."
+    }
+  },
+  "resources": [
+    {
+      "name": "ChromeUserProxyPolicy",
+      "type": "Microsoft.Windows/Registry",
+      "properties": {
+        "keyPath": "HKCU\\Software\\Policies\\Google\\Chrome",
+        "valueName": "ProxySettings",
+        "valueData": {
+          "String": "[parameters('proxySettings')]"
+        }
+      },
+      "directives": {
+        "securityContext": "restricted"
+      }
+    }
+  ]
+}
