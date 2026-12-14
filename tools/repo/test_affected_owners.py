@@ -864,7 +864,14 @@ class AffectedOwnersTests(unittest.TestCase):
         # The root repo:ci always checks the repository source tools.
         # Composition additionally *executes* the source-history producer.
         source = "tools/repo/source_history_legos.py"
-        self.assertEqual(self.names("tools/repo/source_content_facets.py"), ["//packages/composition"])
+        # ELE reads Git batch sizes and bodies; it never invokes the history producer.
+        reader = "tools/repo/source_content_facets.py"
+        self.assertCountEqual(self.names(reader), ["//packages/composition", "//catalogs/capabilities"])
+        self.assertCountEqual(
+            self.queue_tasks(reader), ["//packages/composition:verify", "capability-catalog:verify"],
+        )
+        self.assertEqual(self.queue_tasks(reader + ".bak"), [])
+        self.assertEqual(self.queue_tasks("tools/repo/test_source_content_facets.py"), [])
         self.assertEqual(self.names(source), ["//packages/composition"])
         self.assertEqual(self.queue_tasks(source), ["//packages/composition:verify"])
         self.assertEqual(
