@@ -37,6 +37,7 @@ pub(super) fn projection_runtime(
         ))
         .unwrap();
     PgRuntime::new(PgRuntimeConfig {
+        contained_payload_path: Default::default(),
         #[cfg(windows)]
         windows: crate::WindowsExecutionConfig {
             launcher_path: runner.to_owned(),

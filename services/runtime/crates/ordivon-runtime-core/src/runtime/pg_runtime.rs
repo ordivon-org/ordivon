@@ -29,6 +29,65 @@ pub(crate) enum ScheduleCut {
     Woke(bool),
 }
 
+/// Operator-selected default for the Linux contained payload environment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContainedPayloadPath(String);
+
+impl Default for ContainedPayloadPath {
+    fn default() -> Self {
+        Self("/usr/bin:/bin".into())
+    }
+}
+
+impl ContainedPayloadPath {
+    #[cfg(unix)]
+    pub fn from_operator(value: String) -> RuntimeResult<Self> {
+        super::admission_validation::validate_unix_execution_path(value, "ORDIVON_PG_PAYLOAD_PATH")
+            .map(Self)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn apply_default(&self, environment: &mut std::collections::BTreeMap<String, String>) {
+        environment
+            .entry("PATH".into())
+            .or_insert_with(|| self.0.clone());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod contained_payload_path_tests {
+    use super::*;
+
+    #[test]
+    fn operator_path_preserves_default_and_rejects_invalid_values() {
+        assert_eq!(ContainedPayloadPath::default().as_str(), "/usr/bin:/bin");
+        for invalid in [
+            "",
+            "relative",
+            ":/bin",
+            "/bin:",
+            "/bin::/usr/bin",
+            "/bin:relative",
+            "/bin\0",
+        ] {
+            let error = ContainedPayloadPath::from_operator(invalid.into()).unwrap_err();
+            assert_eq!(error.code, RuntimeErrorCode::InvalidRequest);
+            assert_eq!(error.field.as_deref(), Some("ORDIVON_PG_PAYLOAD_PATH"));
+        }
+        let path = ContainedPayloadPath::from_operator("/bin:/usr/bin".into()).unwrap();
+        assert_eq!(path.as_str(), "/bin:/usr/bin");
+        let mut environment = std::collections::BTreeMap::new();
+        path.apply_default(&mut environment);
+        assert_eq!(environment["PATH"], path.as_str());
+        environment.insert("PATH".into(), "/usr/bin:/bin".into());
+        path.apply_default(&mut environment);
+        assert_eq!(environment["PATH"], "/usr/bin:/bin");
+    }
+}
+
 #[derive(Clone)]
 pub struct PgRuntimeConfig {
     #[cfg(windows)]
@@ -48,6 +107,7 @@ pub struct PgRuntimeConfig {
     /// ordinary scheduler's later dispatch, not ordinary admissions.
     pub harness_dispatch_issuer: Option<(String, String)>,
     pub executor: UniversalExecutorConfig,
+    pub contained_payload_path: ContainedPayloadPath,
     /// Existing physical carrier guards shared with Runtime::workspace.open.
     pub workspace_headroom: Vec<WorkspaceHeadroomConfig>,
 }

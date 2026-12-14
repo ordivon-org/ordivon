@@ -158,6 +158,7 @@ fn pg18_artifact_readers_reject_cross_job_attempt_origin() {
         &[&digest, &(bytes.len() as i64)],
     ).unwrap();
     let runtime = PgRuntime::new(PgRuntimeConfig {
+        contained_payload_path: Default::default(),
         dsn: format!("{dsn} user={role}"),
         schema: schema.clone(),
         source_sha256: source,

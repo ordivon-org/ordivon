@@ -33,6 +33,7 @@ struct Fixture {
     // Original other PostgreSQL18 fixtures preserve historical owner behavior.
     contained_nonroot_test: bool,
     ordinary_contained_only: bool,
+    contained_payload_path: Option<&'static str>,
 }
 impl Fixture {
     fn new() -> Self {
@@ -176,6 +177,7 @@ impl Fixture {
             harness_schema_override: None,
             contained_nonroot_test: false,
             ordinary_contained_only: false,
+            contained_payload_path: None,
         }
     }
     fn install_workspace_activity(&mut self) {
@@ -273,6 +275,11 @@ impl Fixture {
             endpoint
                 .env("ORDIVON_PG_WORKSPACE_UID", "65534")
                 .env("ORDIVON_PG_WORKSPACE_GID", "65534");
+        }
+        if let Some(path) = self.contained_payload_path {
+            endpoint.env("ORDIVON_PG_PAYLOAD_PATH", path);
+        } else {
+            endpoint.env_remove("ORDIVON_PG_PAYLOAD_PATH");
         }
         if self.ordinary_contained_only {
             endpoint.env("ORDIVON_PG_ORDINARY_EXECUTION_PROFILE", "contained_local");
@@ -2768,6 +2775,7 @@ fn pg_workspace_open_fails_on_either_carrier_before_git_effect() {
     let repo = fixture.repo();
     let path = fixture.root.clone();
     let baseline = PgRuntimeConfig {
+        contained_payload_path: Default::default(),
         dsn: format!(
             "host={} user=runtime_app dbname=postgres",
             fixture.root.display()
@@ -2853,6 +2861,7 @@ fn pg_workspace_close_blocks_recent_completed_job_after_stale_reclaim_scan() {
     let repo = fixture.repo();
     let workspace_id = format!("ws-quiet-recheck-{}", Uuid::now_v7().simple());
     let runtime = PgRuntime::new(PgRuntimeConfig {
+        contained_payload_path: Default::default(),
         dsn: format!(
             "host={} user=runtime_app dbname=postgres",
             fixture.root.display()
@@ -4048,6 +4057,7 @@ fn pg_workspace_close_observes_admission_committed_while_waiting_for_global_lock
     let repo = fixture.repo();
     let workspace_id = format!("ws-r2-lock-{}", Uuid::now_v7().simple());
     let runtime = PgRuntime::new(PgRuntimeConfig {
+        contained_payload_path: Default::default(),
         dsn: format!(
             "host={} user=runtime_app dbname=postgres",
             fixture.root.display()
@@ -4248,6 +4258,7 @@ fn postgres_runtime_startup_requires_exact_qualified_writer() {
     use ordivon_runtime_core::{PgRuntime, PgRuntimeConfig, UniversalExecutorConfig};
     let mut fixture = Fixture::new();
     let config = PgRuntimeConfig {
+        contained_payload_path: Default::default(),
         dsn: format!(
             "host={} user=runtime_app dbname=postgres",
             fixture.root.display()
@@ -6346,6 +6357,7 @@ fn pg_startup_refuses_application_self_qualified_control_table() {
     // RED: the current fixture is both the stage-control owner and the app
     // principal. That principal can promote itself without an operator.
     let candidate = PgRuntime::new(PgRuntimeConfig {
+        contained_payload_path: Default::default(),
         dsn: format!(
             "host={} user=postgres dbname=postgres",
             fixture.root.display()
@@ -6407,6 +6419,7 @@ fn pg_runtime_refuses_privileged_session_hidden_behind_app_role() {
     assert_eq!(row.get::<_, String>(0), "postgres");
 
     let candidate = PgRuntime::new(PgRuntimeConfig {
+        contained_payload_path: Default::default(),
         dsn,
         schema: "fresh".into(),
         source_sha256: "a".repeat(64),
@@ -6560,6 +6573,7 @@ fn check_job_effects_without_background_scheduler(
     use ordivon_runtime_mcp::server::{ExecutionContext, PgRuntimeServer};
 
     let runtime = PgRuntime::new(PgRuntimeConfig {
+        contained_payload_path: Default::default(),
         dsn: format!(
             "host={} user=runtime_app dbname=postgres",
             fixture.root.display()
@@ -9216,6 +9230,74 @@ fn pg18_mcp_claim_release_route_holds_original_legacy_claim_across_finalizer_cut
     eprintln!(
         "R28_NATIVE_PG18_MCP_RAW_RELEASE_ROUTE_DENIED_OLD_CLAIM_PRESERVED_NEW_DEDICATED_HELD_PASS"
     );
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL18 and real systemd transient units"]
+fn fresh_pg_contained_payload_path_matches_native_description() {
+    let mut fixture = Fixture::new();
+    fixture.host_visible_test_runner = true;
+    fixture.ordinary_contained_only = true;
+    fixture.contained_nonroot_test = true;
+    fixture.contained_payload_path = Some("/bin:/usr/bin");
+    let repo = fixture.repo();
+    let endpoint = fixture.endpoint();
+    let described = call(&endpoint, "runtime.describe", json!({}));
+    assert_ne!(described["isError"], true, "{described}");
+    assert_eq!(
+        described["structuredContent"]["containedPayloadPath"],
+        "/bin:/usr/bin"
+    );
+    let opened = call(
+        &endpoint,
+        "workspace.open",
+        json!({
+            "workspaceId":"ws-payload-path", "sourceRepo":repo, "sourceRevision":"HEAD"
+        }),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+    for (name, env, expected) in [
+        ("default", json!({}), "/bin:/usr/bin"),
+        ("explicit", json!({"PATH":"/usr/bin:/bin"}), "/usr/bin:/bin"),
+    ] {
+        let mut result = call(
+            &endpoint,
+            "workspace.exec",
+            json!({
+                "clientRequestId":format!("payload-path-{name}"),
+                "execution":{"workspaceId":"ws-payload-path","executable":"/usr/bin/printenv",
+                    "args":["PATH"],"cwdRelative":".","executionProfile":"contained_local",
+                    "env":env,"timeoutMs":10000},
+                "waitMs":1000,"stdoutTailBytes":128
+            }),
+        );
+        assert_ne!(result["isError"], true, "{result}");
+        let job = result["structuredContent"]["jobId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for _ in 0..20 {
+            if result["structuredContent"]["executionTerminal"] == true {
+                break;
+            }
+            result = call(
+                &endpoint,
+                "job.observe",
+                json!({
+                    "jobId":job, "waitMs":1000, "stdoutTailBytes":128
+                }),
+            );
+            assert_ne!(result["isError"], true, "{result}");
+        }
+        assert_eq!(
+            result["structuredContent"]["executionDisposition"], "succeeded",
+            "{result}"
+        );
+        assert_eq!(
+            result["structuredContent"]["stdoutTail"],
+            format!("{expected}\n")
+        );
+    }
 }
 
 /// Real PG18, authenticated MCP and actual systemd Runner. This opt-in

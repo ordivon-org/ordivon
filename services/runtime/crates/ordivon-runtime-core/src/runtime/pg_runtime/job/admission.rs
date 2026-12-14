@@ -220,9 +220,12 @@ impl PgRuntime {
             && !preserve_harness_fenced_request
         {
             match std::env::var("ORDIVON_EXEC_PATH") {
-                Ok(value) => {
-                    Some(crate::runtime::admission_validation::validate_unix_execution_path(value)?)
-                }
+                Ok(value) => Some(
+                    crate::runtime::admission_validation::validate_unix_execution_path(
+                        value,
+                        "ORDIVON_EXEC_PATH",
+                    )?,
+                ),
                 Err(std::env::VarError::NotPresent) => None,
                 Err(std::env::VarError::NotUnicode(_)) => {
                     return Err(RuntimeError::invalid(
@@ -289,6 +292,7 @@ impl PgRuntime {
                         &self.config.executor,
                         &record.workspace_id,
                         Path::new(&record.workspace_path),
+                        &self.config.contained_payload_path,
                     )?
                 } else {
                     pg_workspace_tool_environment(
@@ -345,6 +349,7 @@ impl PgRuntime {
                     &self.config.executor,
                     &record.workspace_id,
                     Path::new(&record.workspace_path),
+                    &self.config.contained_payload_path,
                 )?
             } else {
                 pg_workspace_tool_environment(
