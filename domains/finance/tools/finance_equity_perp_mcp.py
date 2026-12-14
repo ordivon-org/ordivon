@@ -13,6 +13,8 @@ from typing import Annotated, Literal
 from finance_catalog_ops import unit_status
 from pydantic import BaseModel, Field
 
+from ordivon_capital.trading.usdm_protocol import IncomeHistoryIssue
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -92,6 +94,7 @@ class UsdmRecovery(BaseModel):
         "UNCONFIGURED", "UNAVAILABLE", "EMPTY", "DISCONNECTED", "RECONCILE", "READY", "OPEN"
     ]
     cursorMs: int | None = None
+    lastIncomeFailure: IncomeHistoryIssue | None = None
     ownerPresent: bool = False
     unknownOrders: int | None = None
     pendingFills: int | None = None

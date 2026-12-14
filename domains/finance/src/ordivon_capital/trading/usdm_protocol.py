@@ -3,10 +3,34 @@
 import re
 from dataclasses import dataclass
 from decimal import Decimal as D
+from typing import Literal, TypedDict
 
 SYMBOLS = frozenset({"QQQUSDT", "SPYUSDT", "UVXYUSDT"})
 OPEN = {"NEW", "PARTIALLY_FILLED", "PENDING_CANCEL"}
 TERMINAL = {"FILLED", "CANCELED", "EXPIRED", "EXPIRED_IN_MATCH", "REJECTED"}
+
+
+
+IncomeKind = Literal["FUNDING_FEE", "TRANSFER"]
+IncomeFailure = Literal[
+    "INCOME_WINDOW_SATURATED", "INCOME_REQUEST_LIMIT", "INCOME_ID_CONFLICT",
+    "INCOME_INVALID_RESPONSE", "INCOME_OUT_OF_RETENTION",
+]
+
+
+class IncomeHistoryIssue(TypedDict):
+    reason: IncomeFailure
+    kind: IncomeKind
+    startMs: int
+    endMs: int
+
+
+class IncomeHistoryError(ValueError):
+    """Coverage could not be established. Do not commit returned fragments."""
+
+    def __init__(self, reason: IncomeFailure, kind: IncomeKind, start: int, end: int):
+        self.issue = IncomeHistoryIssue(reason=reason, kind=kind, startMs=start, endMs=end)
+        super().__init__(f"{reason}: conflicting income identity" if reason == "INCOME_ID_CONFLICT" else reason)
 
 
 def require(condition, reason):
@@ -147,6 +171,16 @@ class Fill:
         )
 
 
+def _income_id(value: str) -> bool:
+    # IDs remain exact JSON strings in the ledger; use a canonical spelling
+    # so +/-0 and leading zero substitutions cannot create separate identities.
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"(?:0|-?[1-9][0-9]{0,18})", value) is not None
+        and -(2**63) <= int(value) < 2**63
+    )
+
+
 @dataclass(frozen=True)
 class Funding:
     symbol: str
@@ -156,7 +190,7 @@ class Funding:
 
     def __post_init__(self):
         require(
-            self.symbol in SYMBOLS and self.tid.isdigit() and type(self.ts) is int and self.ts > 0,
+            self.symbol in SYMBOLS and _income_id(self.tid) and type(self.ts) is int and self.ts > 0,
             "invalid funding identity",
         )
         object.__setattr__(self, "amount", canonical(self.amount))
@@ -173,7 +207,7 @@ class CapitalFlow:
 
     def __post_init__(self):
         require(
-            self.tid.isdigit() and int(self.tid) > 0 and type(self.ts) is int and self.ts > 0,
+            _income_id(self.tid) and type(self.ts) is int and self.ts > 0,
             "invalid capital identity",
         )
         object.__setattr__(self, "amount", canonical(self.amount))
