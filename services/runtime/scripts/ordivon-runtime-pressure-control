@@ -173,6 +173,11 @@ def pg_registry_signal(
                 counts = conn.execute("""
                     SELECT
                       (SELECT COUNT(*) FROM jobs) AS "jobsTotal",
+                      (SELECT COUNT(*) FROM jobs
+                        WHERE resolution IS NULL OR current_attempt_id IS NOT NULL)
+                        AS "unresolvedJobs",
+                      (SELECT COUNT(*) FROM workspace_consumer_claims
+                        WHERE state='held') AS "heldWorkspaceClaims",
                       (SELECT COUNT(*) FROM concurrency_reservations
                         WHERE state='active') AS "activeReservations",
                       (SELECT COUNT(*) FROM concurrency_reservations

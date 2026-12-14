@@ -167,3 +167,38 @@ def test_invalid_page_cannot_mask_or_add_a_registry_blocker(inspect_pg):
     report = inspect_pg(value)
     assert report["invalidEvidence"] == ["job.list.nextCursor"]
     assert report["blockers"] == {"heldReservations": 1} and not report["jobBlockers"]
+
+@pytest.mark.parametrize("field", ["unresolvedJobs", "heldWorkspaceClaims"])
+def test_global_pg_roots_block_even_without_principal_jobs(inspect_pg, field):
+    # A claim can exist with no Job, and a queued Job can have no reservation.
+    report = inspect_pg(observations(jobsTotal=1, **({"unresolvedJobs": 0, "heldWorkspaceClaims": 0} | {field: 1})))
+    assert report["standing"] == "BLOCKED"
+    assert report["blockers"][field] == 1
+    assert report["compactAuthorized"] is False
+    assert "admissionClosure" in report["gaps"]
+
+
+def test_global_root_observation_never_promotes_zero_to_maintenance_permission(inspect_pg):
+    report = inspect_pg(observations(unresolvedJobs=0, heldWorkspaceClaims=0))
+    assert report["standing"] == "INCOMPLETE"
+    assert report["compactAuthorized"] is False
+    assert "globalSettlementCensus" in report["gaps"]
+    assert "admissionClosure" in report["gaps"]
+    assert "globalPendingJobsAndClaims" not in report["gaps"]
+    previous = inspect_pg(observations(heldReservations=1))
+    assert previous["blockers"] == {"heldReservations": 1}
+    assert "globalPendingJobsAndClaims" in previous["gaps"]
+    assert previous["compactAuthorized"] is False
+
+
+@pytest.mark.parametrize("counts", [
+    {"unresolvedJobs": 1}, {"heldWorkspaceClaims": 1},
+    {"unresolvedJobs": True, "heldWorkspaceClaims": 0},
+    {"unresolvedJobs": 0, "heldWorkspaceClaims": -1},
+    {"unresolvedJobs": 1, "heldWorkspaceClaims": 0},
+])
+def test_partial_or_invalid_global_roots_are_not_zero(inspect_pg, counts):
+    report = inspect_pg(observations(**counts))
+    assert report["invalidEvidence"]
+    assert not report["pressure"]
+    assert report["compactAuthorized"] is False
