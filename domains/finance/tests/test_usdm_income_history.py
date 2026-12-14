@@ -167,3 +167,48 @@ def test_pg_identity_is_scoped_by_income_type_not_funding_symbol(disposable_pg_d
         with pytest.raises(ValueError, match="INCOME_ID_CONFLICT"):
             session.recover()
         assert session.db.execute("SELECT count(*) FROM ordivon_capital.usdm_facts").fetchone() == (2,)
+
+
+@pytest.mark.parametrize("tid", [-2**63, -1, 0, 2**63 - 1])
+def test_income_identity_is_the_exact_signed_int64(tid):
+    venue = OfflineObserver([
+        income(tid, NOW),
+        income(tid, NOW, kind="FUNDING_FEE", symbol="QQQUSDT"),
+    ])
+    assert [r.tid for r in venue.capital_flows(NOW, NOW)] == [str(tid)]
+    assert [r.tid for r in venue.funding(NOW, NOW)] == [str(tid)]
+
+
+@pytest.mark.parametrize("tid", [-2**63 - 1, 2**63, float(2**53), True])
+def test_income_never_reinterprets_a_lossy_or_non_int64_identity(tid):
+    with pytest.raises(ValueError, match="INCOME_INVALID_RESPONSE"):
+        OfflineObserver([income(tid, NOW)]).capital_flows(NOW, NOW)
+
+
+def test_same_scope_rejects_second_owner_before_any_alternate_funding_symbol_is_read(disposable_pg_dsn):
+    from concurrent.futures import ThreadPoolExecutor
+
+    first, second = OfflineObserver(), OfflineObserver()
+    with Session(disposable_pg_dsn, "binance-primary", first) as session:
+        assert session.recover()["phase"] == "READY"
+        first.ts += 1
+        first.cash = "99"
+        first.api.rows = [income(HIGH_ID, first.ts, kind="FUNDING_FEE", symbol="QQQUSDT", amount="-1")]
+        assert session.recover()["phase"] == "READY"
+        second.ts, second.cash = first.ts, first.cash
+        second.api.rows = [income(HIGH_ID, first.ts, kind="FUNDING_FEE", symbol="SPYUSDT", amount="-1")]
+
+        def competing_owner():
+            with Session(disposable_pg_dsn, "binance-primary", second) as opened:
+                opened.recover()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with pytest.raises(ValueError, match="session already owned"):
+                pool.submit(competing_owner).result(timeout=10)
+        assert second.api.windows == []
+        assert session.db.execute("SELECT count(*) FROM ordivon_capital.usdm_facts").fetchone() == (1,)
+
+    with Session(disposable_pg_dsn, "binance-primary", second) as replacement:
+        with pytest.raises(ValueError, match="INCOME_ID_CONFLICT"):
+            replacement.recover()
+        assert replacement.db.execute("SELECT count(*) FROM ordivon_capital.usdm_facts").fetchone() == (1,)

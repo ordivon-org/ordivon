@@ -220,7 +220,7 @@ class BinanceGateway:
                         tid, ts, asset = row["tran_id"], row["time"], row["asset"]
                         require(
                             row["income_type"] == kind and type(ts) is int and left <= ts <= stop
-                            and type(tid) is int and 0 < tid < 2**63 and isinstance(asset, str),
+                            and type(tid) is int and -(2**63) <= tid < 2**63 and isinstance(asset, str),
                             "invalid income identity",
                         )
                         symbol = row["symbol"] if kind == "FUNDING_FEE" else None

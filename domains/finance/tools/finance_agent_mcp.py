@@ -13,17 +13,18 @@ from typing import Annotated, Literal, get_args
 from finance_agent_catalog import finance_list_instruments
 from finance_catalog_ops import finance_catalog_status, unit_status
 from finance_effect_policy import EffectPolicy, effect_policy, finance_clock_refresh
-from finance_equity_perp_mcp import (
-    UsdmRecovery,
-    finance_equity_perp_paper_recovery,
-    registered_equity_perpetuals,
-)
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+
+from finance_equity_perp_mcp import (  # noqa: E402
+    UsdmRecovery,
+    finance_equity_perp_paper_recovery,
+    registered_equity_perpetuals,
+)
 
 server = MCPServer("ordivon-finance")
 catalog_read = ToolAnnotations(

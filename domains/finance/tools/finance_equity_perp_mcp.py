@@ -13,6 +13,8 @@ from typing import Annotated, Literal
 from finance_catalog_ops import unit_status
 from pydantic import BaseModel, Field
 
+from ordivon_capital.trading.usdm_protocol import IncomeHistoryIssue
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -87,19 +89,12 @@ def finance_equity_perp_paper_recovery(
     return row
 
 
-class IncomeFailureReadback(BaseModel):
-    reason: str
-    kind: Literal["FUNDING_FEE", "TRANSFER"]
-    startMs: int
-    endMs: int
-
-
 class UsdmRecovery(BaseModel):
     phase: Literal[
         "UNCONFIGURED", "UNAVAILABLE", "EMPTY", "DISCONNECTED", "RECONCILE", "READY", "OPEN"
     ]
     cursorMs: int | None = None
-    lastIncomeFailure: IncomeFailureReadback | None = None
+    lastIncomeFailure: IncomeHistoryIssue | None = None
     ownerPresent: bool = False
     unknownOrders: int | None = None
     pendingFills: int | None = None
