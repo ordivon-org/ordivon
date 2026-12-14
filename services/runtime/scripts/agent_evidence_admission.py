@@ -388,7 +388,7 @@ def main() -> int:
     source.add_argument("--commit", help="exact 40-hex Git commit and its own official CI")
     consumer = parser.add_mutually_exclusive_group(required=True)
     consumer.add_argument("--owner")
-    consumer.add_argument("--project", dest="owner", help="verification project name, e.g. //packages/probe")
+    consumer.add_argument("--project", dest="owner", help="verification project name or //<group>/<project>")
     parser.add_argument("--target", default="HEAD", help="exact local target revision (default HEAD)")
     args = parser.parse_args()
     try:

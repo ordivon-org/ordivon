@@ -1542,7 +1542,8 @@ exit 0
             for path in ("domains/game", "capabilities/distribution"):
                 self.assertEqual(previous.count("//" + path + ":verify"), 1)
                 self.assertNotIn(path.split("/")[1] + ":verify", previous)
-            roots = ["packages/ci-probe", "services/ci-probe"]
+            name = root.name
+            roots = ["packages/" + name, "services/" + name]
             native = ["//" + path + ":verify" for path in roots]
             for path in roots:
                 (repo / path).mkdir()
@@ -1571,7 +1572,7 @@ exit 0
             # is still incomplete for a full-scope event.
             omit = (
                 'python3() { if [[ "$1" == tools/repo/affected_owners.py && "$2" == --all ]]; '
-                'then command python3 "$@" | grep -v "^//services/ci-probe"; '
+                f'then command python3 "$@" | grep -v "^//{roots[1]}"; '
                 'else command python3 "$@"; fi; }\n'
             )
             missing = invoke(omit + select, EVENT_NAME="schedule")
@@ -1594,7 +1595,7 @@ exit 0
                 for script in (install, verify):
                     result = invoke(script, OWNER_TASKS_JSON=json.dumps(lane["tasks"]))
                     self.assertEqual(result.returncode, 0, result.stderr)
-            for rejected in ([native[0], native[0]], ["//packages/absent:verify"],
+            for rejected in ([native[0], native[0]], [f"//packages/{name}-missing:verify"],
                              ["//services/runtime:verify"], ["game:verify"]):
                 for script in (install, verify):
                     result = invoke(script, OWNER_TASKS_JSON=json.dumps(rejected))

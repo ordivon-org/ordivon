@@ -348,8 +348,6 @@ class EvidenceAdmissionTests(unittest.TestCase):
 
 
 class NativeProjectAdmissionTests(unittest.TestCase):
-    project = "//packages/probe"
-
     def setUp(self):
         repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(chdir(repo))
@@ -378,19 +376,23 @@ class NativeProjectAdmissionTests(unittest.TestCase):
         (repo / "mise.toml").write_text(
             f'monorepo_root = true\n[monorepo]\nconfig_roots = {json.dumps(roots)}\n'
         )
+        packages = repo / "packages"
+        packages.mkdir(exist_ok=True)
+        project = Path(tempfile.mkdtemp(prefix="probe-", dir=packages))
+        other = Path(tempfile.mkdtemp(prefix="unmapped-", dir=packages))
+        self.project = "//" + project.relative_to(repo).as_posix()
         registry = repo / "tools/repo/owners.toml"
         registry.parent.mkdir(parents=True)
         declared = (
             'schema_version = 1\ntruth_role = "repository-mechanics-only-not-domain-authority"\n'
-            '[[owners]]\nname="unmapped"\nroot="packages/other/"\nverify_task="other:verify"\n'
+            f'[[owners]]\nname="unmapped"\nroot="{other.relative_to(repo).as_posix()}/"\nverify_task="other:verify"\n'
         )
         registry.write_text(declared)
         self.base = snapshot("base")
-        manifest = repo / "packages/probe/mise.toml"
-        manifest.parent.mkdir(parents=True)
+        manifest = project / "mise.toml"
         manifest.write_text("""[tasks.verify]\nrun = "touch executed"\n""")
         registry.write_text(
-            declared + '[[owners]]\nname="legacy"\nroot="packages/probe/"\nverify_task="legacy:verify"\n'
+            declared + f'[[owners]]\nname="legacy"\nroot="{self.project[2:]}/"\nverify_task="legacy:verify"\n'
         )
         self.legacy = snapshot("declare project with root alias")
         manifest.with_name("input.txt").write_text("updated")
@@ -420,7 +422,7 @@ class NativeProjectAdmissionTests(unittest.TestCase):
               patch.object(module, "_qualified_original_source_ci",
                            return_value=("EXACT_CUT_SOURCE_CI_PASS", [], None))):
             report = module.assess(pr=1, owner="legacy", target=self.changed)
-            self.assertEqual(report["changedTrackedGitPaths"], ["packages/probe/input.txt"])
+            self.assertEqual(report["changedTrackedGitPaths"], [self.project[2:] + "/input.txt"])
             self.assertIs(report["newOwnerAffected"], True)
             self.assertEqual(report["decision"], "CHANGED_CONSUMER_INPUT")
             self.assertIs(report["originalOwnerInCurrentSelectorProjection"], True)
