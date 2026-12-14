@@ -1513,23 +1513,23 @@ def candidate_build_commands(
     cargo: Path, candidate_dir: Path, binary_names: list[str], *,
     explicit_binary_selection: bool,
 ) -> list[list[str]]:
-    """Build native PG and Runner separately so Cargo cannot unify SQLite features.
+    """Build only selected native targets without unifying SQLite features.
 
-    Cargo Feature unification is scoped to an invocation. The two production
-    native consumers share the target cache, not the legacy Runtime feature.
-    Other/legacy release profiles keep their previous full-Workspace build.
+    Native targets share the Cargo cache, not a Cargo invocation. Historical
+    release profiles keep their existing full-Workspace build contract.
     """
     target = ["--target-dir", str(candidate_dir.parent)]
-    if explicit_binary_selection and set(binary_names) == {
-        "ordivon-runtime-pg", "ordivon-runtime-runner",
+    native = (
+        ("ordivon-runtime-pg", "ordivon-runtime-mcp", "postgres-runtime"),
+        ("ordivon-runtime-runner", "ordivon-runtime-core", "postgres-registry-admission"),
+    )
+    if explicit_binary_selection and binary_names and set(binary_names) <= {
+        name for name, _, _ in native
     }:
         return [
-            [str(cargo), "build", "--release", "--locked", "-p", "ordivon-runtime-mcp",
-             "--bin", "ordivon-runtime-pg", "--no-default-features",
-             "--features", "postgres-runtime", *target],
-            [str(cargo), "build", "--release", "--locked", "-p", "ordivon-runtime-core",
-             "--bin", "ordivon-runtime-runner", "--no-default-features",
-             "--features", "postgres-registry-admission", *target],
+            [str(cargo), "build", "--release", "--locked", "-p", package,
+             "--bin", name, "--no-default-features", "--features", features, *target]
+            for name, package, features in native if name in binary_names
         ]
     return [[str(cargo), "build", "--release", "--locked", "--workspace",
              "--all-features", *target]]
