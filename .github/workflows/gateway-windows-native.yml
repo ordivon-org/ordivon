@@ -1,0 +1,47 @@
+name: Gateway Windows Native Verification
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'services/gateway/packaging/windows/**'
+      - 'services/gateway/src/ordivon_gateway/security/**'
+      - 'services/gateway/tests/test_windows_*.py'
+      - 'services/gateway/.python-version'
+      - 'services/gateway/pyproject.toml'
+      - 'services/gateway/uv.lock'
+      - '.github/workflows/gateway-windows-native.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gateway-windows-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  local-identity:
+    name: gateway-windows-local-identity
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify ACL preflight and identity with a disposable disabled service
+        shell: pwsh
+        env:
+          ORDIVON_GATEWAY_WINDOWS_SCM_TEST: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = python -c "import tomllib; print(tomllib.load(open('mise.toml','rb'))['tools']['uv'])"
+          python -m pip install --only-binary :all: --disable-pip-version-check "uv==$version"
+          Set-Location services/gateway
+          $report = Join-Path $env:RUNNER_TEMP "gateway-local-identity.xml"
+          python -m uv run --locked --managed-python python -m pytest -o addopts= -v --tb=short --show-capture=no --junitxml="$report" tests/test_windows_acl_preflight.py tests/test_windows_local_identity.py
+          [xml]$results = Get-Content -LiteralPath $report -Raw
+          if ($results.SelectNodes('//testcase/skipped').Count -ne 0) {
+            throw 'Native Gateway identity checks must run on the Windows runner'
+          }
