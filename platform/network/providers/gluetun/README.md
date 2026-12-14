@@ -616,7 +616,14 @@ future query succeeds, or that an iPhone/iPad used its expected Exit Node.
 Provider DNS consumer answers, remote DoT transport, carrier HTTPS
 readiness, and device-origin receipts remain distinct evidence.
 
-The existing timer launches a digest-pinned, retained recovery generation. Publication stages the full bundle, pauses the existing timer, waits for its oneshot to drain, and validates the loaded unit before resuming it. Both the timer and manual recovery use the stable launcher. An unresolved PUT record belongs to the host runtime state, not to a release; generation changes must never remove it. This candidate intentionally does not remove legacy flat files during migration or add a separate service. Use the actual installer and production readbacks, not source validity alone, to judge release completion.
+The existing timer launches a digest-pinned, retained recovery generation. Publication stages the full bundle, pauses the existing timer, waits for its oneshot to drain, and validates the loaded unit before resuming it. Both the timer and manual recovery use the stable launcher. An unresolved PUT record belongs to the host runtime state, not to a release; generation changes must never remove it. This candidate intentionally does not remove legacy flat files during migration or add a separate service. The standard install task runs the publisher as a transient systemd service.
+Before pausing the timer, the publisher saves a root-private rollback receipt
+with the installed bundle. The launcher checks that receipt before entering a
+generation. The transient service restores the old release after interruption.
+If interruption survives a reboot, the existing reconcile service restores it
+before admitting its next recovery invocation. A legacy unresolved PUT keeps
+the timer paused while the old files are restored. Use the actual installer
+and production readbacks to judge release completion.
 
 A first publication after a separately authorized legacy admission cutoff can use
 `native_bundle.py --install-prepaused ROOT_PRIVATE_RECEIPT`. The existing
