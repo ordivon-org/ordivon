@@ -220,7 +220,10 @@ def qualify_selector_source(
     scanned: set[str] = set()
     for seam in object_rows(contracts, "seams"):
         kind = seam.get("kind")
-        if kind not in ("TEST_ONLY_SOURCE_CONTRACT", "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"):
+        if kind not in (
+            "TEST_ONLY_SOURCE_CONTRACT", "TEST_ONLY_NATIVE_RUNTIME_CONSUMER",
+            "BUILD_ONLY_TYPED_CONTRACT_PROJECTION",
+        ):
             continue
         source = seam.get("source_glob")
         rel = _canonical(source)

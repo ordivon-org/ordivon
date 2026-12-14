@@ -39,6 +39,9 @@ def test_stable_abi_observes_live_owner_schema_and_forwards_new_parameters():
     async def scenario():
         async with Client(build_server(GatewayService(owner)), raise_exceptions=False) as client:
             original = next(t for t in (await client.list_tools()).tools if t.name == "skills.call")
+            assert set(original.input_schema["properties"]["operation"].get("enum", ())) == {
+                "describe", "list", "search", "resolve", "read"
+            }
             first = await client.call_tool(
                 "skills.call", {"operation": "describe", "arguments": {}}
             )

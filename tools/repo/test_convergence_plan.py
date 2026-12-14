@@ -2129,6 +2129,40 @@ class ConvergencePlanTests(unittest.TestCase):
         )
         self.assertEqual(security["taskLocalTestConsumers"], ["//services/gateway"])
 
+    def test_gateway_build_only_host_projection_is_directed(self) -> None:
+        """The standalone Gateway verifies Host native schemas, not Host product state."""
+        for path in (
+            "services/gateway/packaging/project_host_reads.py",
+            "services/gateway/formal/GatewayRoutingR1.tla",
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertEqual(plan["queueVerifyTasks"], ["gateway:verify"])
+                self.assertEqual(plan["taskLocalTestConsumers"], [])
+
+        for path in (
+            "services/host/src/ordivon_host_v2/social_contracts.py",
+            "services/host/src/ordivon_host_v2/work_contracts.py",
+            "services/host/src/ordivon_host_v2/mcp_work_tools.py",
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertEqual(plan["queueVerifyTasks"], ["gateway:verify", "//services/host:queue"])
+                self.assertEqual(plan["taskLocalTestConsumers"], ["//services/gateway"])
+
+    def test_gateway_build_only_projection_cannot_hide_unrelated_import(self) -> None:
+        policy = MODULE.DEPENDENCY_PATH.read_text(encoding="utf-8")
+        needle = 'allowed_fragment = "ordivon_host_v2.social_contracts"'
+        self.assertEqual(policy.count(needle), 1)
+        with tempfile.TemporaryDirectory() as folder:
+            candidate = Path(folder) / "dependency_contracts.toml"
+            candidate.write_text(
+                policy.replace(needle, 'allowed_fragment = "ordivon_host_v2.work_store"', 1),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "unapproved build-only typed contract projection"):
+                MODULE.load_dependency_graph(path=candidate)
+
     def test_gateway_harness_test_import_exception_cannot_hide_foreign_import(self) -> None:
         policy = MODULE.DEPENDENCY_PATH.read_text(encoding="utf-8")
         needle = 'allowed_fragment = "ordivon_harness.runtime_port"'
