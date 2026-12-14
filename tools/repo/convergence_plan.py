@@ -457,7 +457,8 @@ def validate_queue_task_selection(
     The only source-only verification task is the existing formal:verify. It
     is never a fake Owner or a substitute for another Owner's queue gate.
     """
-    projects = affected_owners.verification_projects(ROOT_TASKS_PATH.parent)
+    repo = ROOT_TASKS_PATH.parent
+    projects = affected_owners.verification_projects(repo)
     canonical = {owner.name: owner.queue_task for owner in projects}
     # The queue consumes the already projected source impact, not merely the
     # producer's asserted Owner list. Otherwise a consistently empty/partial
@@ -468,7 +469,10 @@ def validate_queue_task_selection(
     # dependency/consumer closure. It DOES NOT prove changedPaths matches Git
     # bytes, installed effects, complete dynamic consumers or formal proof.
     if changed_paths:
-        impact = build_plan(changed_files=changed_paths, owners=projects)
+        impact = build_plan(
+            changed_files=changed_paths, owners=projects,
+            source=(repo, "HEAD") if (repo / ".git").exists() else None,
+        )
         if selected_owners != impact["verificationOwners"]:
             raise ValueError(
                 "queue source impact must include the exact canonical "
@@ -541,35 +545,38 @@ def build_plan(
     changed_files: Iterable[str] = (),
     owners: tuple[affected_owners.Owner, ...] | None = None,
     dependency_path: Path = DEPENDENCY_PATH,
+    source: tuple[Path, str] | None = None,
 ) -> dict[str, object]:
-    explicit_paths = tuple(path for path in changed_files if path.strip())
+    explicit_paths = tuple(path for path in changed_files if path)
     if explicit_paths:
         paths = explicit_paths
         base_revision = None
         head_revision = None
         head_tree = None
-        if owners is None:
-            owners = affected_owners.verification_projects()
+        # A consumer may know the exact tree for a caller-supplied subset.
+        # It is still not a complete base/head Git range.
+        repo, revision = source or (affected_owners.SOURCE_REPO_ROOT, None)
     else:
+        if source is not None:
+            raise ValueError("source is only valid with explicit changed files")
         if not base or not head:
             raise ValueError("base and head are required when changed_files is empty")
         base_revision = _git("rev-parse", f"{base}^{{commit}}")
         head_revision = _git("rev-parse", f"{head}^{{commit}}")
+        revision = head_revision
         head_tree = _git("rev-parse", f"{head_revision}^{{tree}}")
         # Bind this consumer's actual Git-selected repository to the same
         # immutable object namespace as its own _git SourceCut reads.
         repo = Path(_git("rev-parse", "--show-toplevel"))
-        if owners is None:
-            owners = affected_owners.verification_projects(repo, head_revision)
         paths = affected_owners.changed_paths(
             base_revision, head_revision, source_repo_root=repo
         )
-
-    affected_owners.require_registered_execution_paths(paths, owners=owners)
+    owners, direct = affected_owners.select_changes(
+        paths, repo=repo, revision=revision, owners=owners,
+    )
     # Preserve original changedPaths for provenance, but use the same
     # canonical representation for every selection rule.
     normalized_paths = tuple(affected_owners._normalize(path) for path in paths)
-    direct = affected_owners.owners_for_paths(normalized_paths, owners=owners)
     direct_names = tuple(owner.name for owner in direct)
     cross_cutting = _is_cross_cutting(normalized_paths)
     test_only_consumers: list[tuple[str, str, str, str]] = []
@@ -776,7 +783,7 @@ def explain_source_impacts(
     # to omit producer/policy readset qualification. Reuse the same canonical
     # plan at the identical immutable cut instead of rejecting empty input.
     canonical = (
-        build_plan(changed_files=paths, owners=projects) if paths
+        build_plan(changed_files=paths, owners=projects, source=(repo, cut)) if paths
         else build_plan(base=source_cut, head=source_cut, owners=projects)
     )
     for name in (

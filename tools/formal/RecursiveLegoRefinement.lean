@@ -2255,3 +2255,108 @@ theorem empty_key_observable {α : Type} :
 #print axioms trace_refinement
 #print axioms empty_key_observable
 end EvidenceUnion
+
+-- The caller supplies the real Git delta (both sides of a rename), head
+-- source_partition matches and the existing execution-path check. The model
+-- makes no claim about Git decoding, speculative paths or task execution.
+namespace OrdivonR21.GitPathAdmission
+
+inductive Change where
+  | present (labels : List String)
+  | deleted
+
+structure Input where
+  change : Change
+  projectOK : Bool
+
+def uniqueNow : Change → Bool
+  | .present [_] | .deleted => true
+  | .present _ => false
+
+def covered : Change → Prop
+  | .present labels => ∃ label, labels = [label]
+  | .deleted => True
+
+theorem uniqueNow_iff (c : Change) : uniqueNow c ↔ covered c := by
+  cases c with
+  | deleted => simp [uniqueNow, covered]
+  | present xs =>
+    cases xs with
+    | nil => simp [uniqueNow, covered]
+    | cons x rest => cases rest <;> simp [uniqueNow, covered]
+
+variable {Plan : Type} (observe : String → Input) (previous : List String → Option Plan)
+
+def ready (paths : List String) : Bool :=
+  paths.all fun p => (observe p).projectOK && uniqueNow (observe p).change
+
+def project (paths : List String) : Option Plan :=
+  if ready observe paths then previous paths else none
+
+theorem ready_iff (paths : List String) :
+    ready observe paths ↔ ∀ p ∈ paths, (observe p).projectOK ∧ covered (observe p).change := by
+  simp [ready, List.all_eq_true, uniqueNow_iff]
+
+-- Rejection is an observable result. Do not discard invalid inputs by
+-- narrowing the contract's assumption or filtering paths before selection.
+def contract : IOContract (List String) (Option Plan) where
+  assume _ := True
+  guarantee paths output := ∀ plan, output = some plan ↔ previous paths = some plan ∧
+    ∀ p ∈ paths, (observe p).projectOK ∧ covered (observe p).change
+
+theorem exact : Implements (contract observe previous)
+    (fun paths output => output = project observe previous paths) := by
+  constructor
+  · intro paths output _ same plan
+    rw [same, ← ready_iff]
+    by_cases h : ready observe paths <;> simp [project, h]
+  · exact fun paths _ => ⟨_, rfl⟩
+
+theorem batch (xs ys : List String) :
+    ready observe (xs ++ ys) = (ready observe xs && ready observe ys) := by
+  simp [ready]
+
+theorem same_members {xs ys : List String} (members : ∀ p, p ∈ xs ↔ p ∈ ys) :
+    ready observe xs = ready observe ys := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [ready_iff, members]
+
+theorem one_bad_path {paths : List String} {p : String} (member : p ∈ paths)
+    (bad : (observe p).projectOK = false ∨ ¬ covered (observe p).change) :
+    project observe previous paths = none := by
+  have denied : ¬ ready observe paths := by
+    intro ok
+    obtain ⟨registered, unique⟩ := (ready_iff observe paths).mp ok p member
+    exact bad.elim (fun reject => Bool.noConfusion (registered.symm.trans reject)) (· unique)
+  simp [project, denied]
+
+theorem previous_rejection (paths : List String) (rejected : previous paths = none) :
+    project observe previous paths = none := by
+  simp [project, rejected]
+
+theorem keep_deletion (p : String) (paths : List String)
+    (gone : (observe p).change = .deleted) :
+    project observe previous (p :: paths) =
+      if (observe p).projectOK && ready observe paths then previous (p :: paths) else none := by
+  simp [project, ready, gone, uniqueNow]
+
+private def fixture : String → Input
+  | "old" => ⟨.deleted, true⟩
+  | "blocked" => ⟨.deleted, false⟩
+  | "region" => ⟨.present ["REGION:ordinary"], true⟩
+  | "restricted" => ⟨.present ["REGION:ordinary"], false⟩
+  | "gap" => ⟨.present [], true⟩
+  | "overlap" => ⟨.present ["a", "b"], true⟩
+  | _ => ⟨.present ["ROOT:current"], true⟩
+
+example : project fixture some ["old", "new"] = some ["old", "new"] := by decide
+example : project fixture some ["old", "gap", "new"] = none := by decide
+example : project fixture some ["new", "overlap"] = none := by decide
+example : project fixture some ["region"] = some ["region"] := by decide
+example : project fixture some ["restricted"] = none := by decide
+example : project fixture some ["blocked"] = none := by decide
+
+#print axioms exact
+#print axioms one_bad_path
+#print axioms keep_deletion
+end OrdivonR21.GitPathAdmission

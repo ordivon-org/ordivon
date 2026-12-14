@@ -366,6 +366,30 @@ class OwnerBoundaryTests(unittest.TestCase):
             "a single '*' in a source_glob must not authorize a different directory",
         )
 
+    def test_source_glob_matches_git_names_without_path_normalization(self) -> None:
+        for pattern, path, expected in (
+            ("lib/*.py", "lib/.hidden.py", True),
+            ("lib/*.py", "lib/line\nbreak.py", True),
+            ("lib/*.py", "lib/\udcff.py", True),
+            ("lib/*.py", r"lib/a\b.py", True),
+            ("lib/*.py", "lib/Foo.PY", False),
+            ("lib/*/x", "lib/.config/x", True),
+            ("lib/**/x", "lib/a/x", True),
+            ("lib/**/x", "lib/x", False),
+            ("lib/**/x", "lib/a/b/x", False),
+            ("lib/a?b", "lib/a/b", False),
+            ("lib/a[!x]b", "lib/ayb", True),
+            ("lib/a[!x]b", "lib/a/b", False),
+            ("lib/a[.-0]b", "lib/a/b", False),
+            ("lib/a[/]b", "lib/a/b", False),
+            ("lib/[[]x]", "lib/[x]", True),
+            ("lib//x", "lib/x", False),
+            ("lib/./x", "lib/x", False),
+            ("lib/x/", "lib/x", False),
+        ):
+            with self.subTest(pattern=pattern, path=path):
+                self.assertEqual(MODULE._matches_source_glob(path, pattern), expected)
+
     def test_web_cold_ci_consumes_security_owner_lock_once(self) -> None:
         """Direct pnpm ci and mise verify must reach one Security lock authority."""
         import json

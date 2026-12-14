@@ -73,7 +73,7 @@ class SelectorManifestShapeError(ValueError):
     """Parsed manifest bytes do not have the required source-witness shape."""
 
 
-def _object_rows(document: object, field: str) -> list[dict[str, object]]:
+def object_rows(document: object, field: str) -> list[dict[str, object]]:
     """Validate container shape before selecting exact declared witnesses."""
     if not isinstance(document, dict):
         raise SelectorManifestShapeError(f"selector manifest containing {field} must be an object")
@@ -89,6 +89,38 @@ def _object_rows(document: object, field: str) -> list[dict[str, object]]:
 def matches_source_path(path: str, source: str) -> bool:
     """A trailing slash denotes a subtree. Other Git locators name one entry."""
     return path.startswith(source) if source.endswith("/") else path == source
+
+
+def source_matches(path: str, policy: dict) -> list[tuple[str, str]]:
+    hit = [("ROOT", o["name"]) for o in policy.get("owners", [])
+           if path.startswith(o["root"])]
+    # Owner roots are strictly unique physical partitions. A source region
+    # may overlap an owner rule, but never grants additional verification rights.
+    if len(hit) > 1:
+        raise ValueError(f"overlapping registered owner roots for {path}")
+    if hit:
+        return hit
+    return [("REGION", region["name"])
+            for region in policy.get("source_regions", [])
+            if any(matches_source_path(path, rule) for rule in region["paths"])
+            and not any(matches_source_path(path, rule) for rule in region.get("exclude", []))]
+
+
+def source_partition(path: str, policy: dict) -> dict:
+    found = source_matches(path, policy)
+    return {"standing": "CLASSIFIED" if len(found) == 1 else
+            "UNASSIGNED" if not found else "AMBIGUOUS",
+            "classification": f"{found[0][0]}:{found[0][1]}" if len(found) == 1 else None,
+            "matches": [f"{kind}:{name}" for kind, name in found]}
+
+
+def registration_gaps(paths: tuple[str, ...], policy: dict) -> list[dict]:
+    """Path coverage only. A source region never grants execution ownership."""
+    return [
+        {"path": path, "standing": row["standing"], "matches": row["matches"]}
+        for path in paths
+        if (row := source_partition(path, policy))["standing"] != "CLASSIFIED"
+    ]
 
 
 def deployed_source_moves(row: dict) -> tuple[tuple[str, str], ...]:
@@ -186,7 +218,7 @@ def qualify_selector_source(
         repo, "show", f"{source_cut}:tools/repo/dependency_contracts.toml"
     ).decode("utf-8"))
     scanned: set[str] = set()
-    for seam in _object_rows(contracts, "seams"):
+    for seam in object_rows(contracts, "seams"):
         kind = seam.get("kind")
         if kind not in ("TEST_ONLY_SOURCE_CONTRACT", "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"):
             continue
@@ -233,7 +265,7 @@ def qualify_selector_source(
     relocation = json.loads(_native(
         repo, "show", f"{source_cut}:docs/architecture/structure-r2-transition-r1.json"
     ))
-    for row in _object_rows(relocation, "mappings"):
+    for row in object_rows(relocation, "mappings"):
         for old, new in deployed_source_moves(row):
             presence(old)
             presence(new)

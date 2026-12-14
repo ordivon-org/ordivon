@@ -239,7 +239,7 @@ def _selected(root: str, cut: str, paths: tuple[str, ...]) -> bool | None:
         return None
     if not paths:
         return False
-    plan = convergence_plan.build_plan(changed_files=paths, owners=projects)
+    plan = convergence_plan.build_plan(changed_files=paths, source=(ROOT, cut))
     return match.name in plan["verificationOwners"]
 
 

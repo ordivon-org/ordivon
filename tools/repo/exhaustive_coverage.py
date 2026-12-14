@@ -17,9 +17,17 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Literal, TypedDict
+
+if __package__:
+    from .selector_source_contract import matches_source_path, source_partition
+else:
+    if __name__ == "__main__" and sys.flags.safe_path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from selector_source_contract import matches_source_path, source_partition
 
 
 def _source_git_env(*, local_only: bool = False) -> dict[str, str]:
@@ -84,33 +92,6 @@ def read_policy(repo: Path, commit: str) -> dict:
     if data.get("truth_role") != "repository-mechanics-only-not-domain-authority":
         raise ValueError("incorrect repository source-only role")
     return verification_manifest(repo, commit, data)
-
-
-def is_match(path: str, rule: str) -> bool:
-    return path.startswith(rule) if rule.endswith("/") else path == rule
-
-
-def source_matches(path: str, policy: dict) -> list[tuple[str, str]]:
-    hit = [("ROOT", o["name"]) for o in policy.get("owners", [])
-           if path.startswith(o["root"])]
-    # Owner roots are strictly unique physical partitions. A source region
-    # may overlap an owner rule, but never grants additional verification rights.
-    if len(hit) > 1:
-        raise ValueError(f"overlapping registered owner roots for {path}")
-    if hit:
-        return hit
-    return [("REGION", region["name"])
-            for region in policy.get("source_regions", [])
-            if any(is_match(path, rule) for rule in region["paths"])
-            and not any(is_match(path, rule) for rule in region.get("exclude", []))]
-
-
-def source_partition(path: str, policy: dict) -> dict:
-    found = source_matches(path, policy)
-    return {"standing": "CLASSIFIED" if len(found) == 1 else
-            "UNASSIGNED" if not found else "AMBIGUOUS",
-            "classification": f"{found[0][0]}:{found[0][1]}" if len(found) == 1 else None,
-            "matches": [f"{kind}:{name}" for kind, name in found]}
 
 
 def entrypoint_kind(path: str) -> str | None:
@@ -357,7 +338,7 @@ def classification(repo: Path, source: str, proposed: str | None = None) -> dict
             (len(rule), x, rule)
             for x in placement.get("mappings", [])
             for rule in x.get("sourcePaths", [])
-            if is_match(path, rule)
+            if matches_source_path(path, rule)
         ]
         # Structure R2 deliberately has broad and narrow nested source rules.
         # Longest-prefix precedence is a projection policy, not evidence that
@@ -556,9 +537,9 @@ def active_source_cells(
             name = zone[len("REGION:"):]
             found = [rule for row in policy.get("source_regions", [])
                      if row["name"] == name
-                     and not any(is_match(path, excluded)
+                     and not any(matches_source_path(path, excluded)
                                  for excluded in row.get("exclude", []))
-                     for rule in row["paths"] if is_match(path, rule)]
+                     for rule in row["paths"] if matches_source_path(path, rule)]
             if len(found) != 1:
                 raise ValueError("physical region source path does not match")
             return found[0] if found[0].endswith("/") else ""
@@ -770,7 +751,7 @@ def derived_problem_legos(
     mapping_witnesses: dict[tuple[str, str], list[dict]] = collections.defaultdict(list)
     for path in inventory["sourcePaths"]:
         matches = [(len(rule), item, rule) for item in maps
-                   for rule in item.get("sourcePaths", []) if is_match(path["path"], rule)]
+                   for rule in item.get("sourcePaths", []) if matches_source_path(path["path"], rule)]
         longest = max((x[0] for x in matches), default=0)
         selected = [(item, rule) for length, item, rule in matches if length == longest]
         for m, rule in selected:
@@ -2376,8 +2357,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    import sys
-
-    if not __package__ and sys.flags.safe_path:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
     raise SystemExit(main())
