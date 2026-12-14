@@ -10,19 +10,16 @@ from __future__ import annotations
 from typing import Any
 
 from mcp_types import CallToolResult, TextContent
+from pydantic import TypeAdapter, ValidationError
 
+from ..logic.host_tool_contracts import HostMessageBytes
 from ..logic.owner_protocol import OwnerCallError
 
+_HOST_MESSAGE_BYTES = TypeAdapter(HostMessageBytes)
 
-def _host_cursor_recovery_text(exc: OwnerCallError) -> str | None:
-    """Expose only verified, nonsecret Host navigation facts in MCP text.
 
-    Some connected MCP clients surface an isError result's text but discard
-    structuredContent. Avoid embedding arbitrary Owner details, refs, stack
-    traces, or private credentials. All unknown shapes remain opaque.
-    This is a presentation-only projection, not a new trust/authorization rule.
-    """
-    if exc.owner_id != "host" or exc.tool_name != "topic.resume":
+def _host_cursor_facts(exc: OwnerCallError) -> tuple[dict[str, Any], int, int] | None:
+    if exc.owner_id not in {"host", "host.read"} or exc.tool_name != "topic.resume":
         return None
     error = exc.error
     if not isinstance(error, dict):
@@ -35,7 +32,6 @@ def _host_cursor_recovery_text(exc: OwnerCallError) -> str | None:
         or error.get("reason") != "topic_resume_cursor_ahead"
         or error.get("resourceKind") != "topic"
         or error.get("retryable") is not False
-        or error.get("suggestedAction") != "reread-topic-horizon-and-check-cursor-domain"
     ):
         return None
     requested = error.get("requestedAfterSequence")
@@ -46,13 +42,82 @@ def _host_cursor_recovery_text(exc: OwnerCallError) -> str | None:
         or not (0 <= observed < requested <= 2**63 - 1)
     ):
         return None
+    return error, requested, observed
+
+
+def _bound_host_cursor_action(
+    exc: OwnerCallError, facts: tuple[dict[str, Any], int, int] | None
+) -> dict[str, Any] | None:
+    if facts is None or exc.topic_resume_request is None:
+        return None
+    error, requested, _ = facts
+    topic, original_cursor, original_max_bytes = exc.topic_resume_request
+    if (
+        error.get("resourceRef") != topic
+        or requested != original_cursor
+        or error.get("evidenceBoundary") != "same-transaction-topic-message-horizon"
+    ):
+        return None
+    action = error.get("nextAction")
+    if (
+        not isinstance(action, dict)
+        or set(action) != {"action", "effect", "purpose", "advancesConsumption", "arguments"}
+        or action["action"] != "topic.resume"
+        or action["effect"] != "read"
+        or action["purpose"] != "navigation_readback"
+        or action["advancesConsumption"] is not False
+    ):
+        return None
+    args = action["arguments"]
+    if (
+        not isinstance(args, dict)
+        or set(args) != {"topicRef", "afterSequence", "limit", "maxBytes"}
+        or args["topicRef"] != topic
+        or type(args["limit"]) is not int
+        or args["limit"] != 1
+    ):
+        return None
+    cursor = args["afterSequence"]
+    if (
+        not isinstance(cursor, dict)
+        or set(cursor) != {"topicRef", "afterSequence"}
+        or cursor["topicRef"] != topic
+        or type(cursor["afterSequence"]) is not int
+        or cursor["afterSequence"] != 0
+    ):
+        return None
+    try:
+        if _HOST_MESSAGE_BYTES.validate_python(args["maxBytes"], strict=True) > original_max_bytes:
+            return None
+    except ValidationError:
+        return None
+    return action
+
+
+def _host_cursor_recovery_text(
+    facts: tuple[dict[str, Any], int, int] | None, action: dict[str, Any] | None
+) -> str | None:
+    """Render the structured read for new clients; legacy prose is never executable."""
+    if facts is None:
+        return None
+    error, requested, observed = facts
+    if action is not None:
+        display = (
+            "nextAction=topic.resume effect=read purpose=navigation_readback "
+            "advancesConsumption=false boundCursor=0 limit=1"
+        )
+    elif "nextAction" not in error and error.get("suggestedAction") == (
+        "reread-topic-horizon-and-check-cursor-domain"
+    ):
+        display = "suggestedAction=reread-topic-horizon-and-check-cursor-domain"
+    else:
+        return None
     return (
         "owner tool returned error: host/topic.resume; "
         "code=CONFLICT reason=topic_resume_cursor_ahead "
         f"requestedAfterSequence={requested} "
         f"observedTopicHighSequence={observed} "
-        "suggestedAction=reread-topic-horizon-and-check-cursor-domain "
-        "retryable=false"
+        f"{display} retryable=false"
     )
 
 
@@ -129,13 +194,19 @@ def owner_error_result(exc: OwnerCallError) -> CallToolResult:
             "origin": "gateway_adapter",
         }
     )
+    facts = _host_cursor_facts(exc)
+    next_action = _bound_host_cursor_action(exc, facts)
+    if exc.tool_name == "topic.resume":
+        error.pop("nextAction", None)
+    if next_action is not None:
+        error["nextAction"] = next_action
     structured: dict[str, Any] = {"error": error}
     if exc.owner_id is not None:
         structured["gatewayOwnerId"] = exc.owner_id
     if exc.tool_name is not None:
         structured["gatewayOwnerTool"] = exc.tool_name
     message = (
-        _host_cursor_recovery_text(exc)
+        _host_cursor_recovery_text(facts, next_action)
         or _runtime_artifact_recovery_text(exc)
         or _runtime_admission_recovery_text(exc)
         or str(exc)

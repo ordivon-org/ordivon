@@ -31,6 +31,18 @@ def test_invalid_topic_resume_cursor_has_actionable_host_proof() -> None:
         "observedTopicHighSequence": 7,
         "evidenceBoundary": "same-transaction-topic-message-horizon",
         "suggestedAction": "reread-topic-horizon-and-check-cursor-domain",
+        "nextAction": {
+            "action": "topic.resume",
+            "effect": "read",
+            "purpose": "navigation_readback",
+            "advancesConsumption": False,
+            "arguments": {
+                "topicRef": "topic:source",
+                "afterSequence": {"topicRef": "topic:source", "afterSequence": 0},
+                "limit": 1,
+                "maxBytes": 131_072,
+            },
+        },
     }
 
 
@@ -57,6 +69,11 @@ def test_native_mcp_preserves_conflict_class_and_never_claims_no_messages(monkey
             assert payload["requestedAfterSequence"] == 123
             assert payload["observedTopicHighSequence"] == 7
             assert payload["retryable"] is False
+            assert result.structured_content is not None
+            assert result.structured_content["error"] == payload
+            tool = next(t for t in (await client.list_tools()).tools if t.name == "topic.resume")
+            Draft202012Validator(tool.input_schema).validate(payload["nextAction"]["arguments"])
+            assert payload["nextAction"]["effect"] == "read"
 
     asyncio.run(scenario())
 

@@ -16,7 +16,7 @@ from ...logic.host_tool_contracts import (
     current_public_tool_call,
     host_read_transport_route,
 )
-from ...logic.owner_protocol import OwnerToolCaller
+from ...logic.owner_protocol import OwnerCallError, OwnerToolCaller
 
 
 class HostContinuityAdapter:
@@ -53,7 +53,25 @@ class HostContinuityAdapter:
         owner_route = (
             host_read_transport_route(self._caller) if tool_name in HOST_READ_TOOLS else "host"
         )
-        result = await self._caller.call_tool(owner_route, tool_name, arguments)
+        recovery_request = None
+        if tool_name == "topic.resume":
+            topic = arguments.get("topicRef")
+            cursor = arguments.get("afterSequence")
+            max_bytes = arguments.get("maxBytes")
+            if isinstance(cursor, dict):
+                cursor = cursor.get("afterSequence") if cursor.get("topicRef") == topic else None
+            if isinstance(topic, str) and type(cursor) is int and type(max_bytes) is int:
+                recovery_request = (topic, cursor, max_bytes)
+        try:
+            result = await self._caller.call_tool(owner_route, tool_name, arguments)
+        except OwnerCallError as exc:
+            if tool_name == "topic.resume" and (exc.owner_id, exc.tool_name) == (
+                owner_route,
+                tool_name,
+            ):
+                # Bind evidence to the dispatched values, not to a downstream mutable object.
+                exc.topic_resume_request = recovery_request
+            raise
         if not isinstance(result, dict):
             raise GatewayError("Host Social Work owner returned non-object response")
         return result

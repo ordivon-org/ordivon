@@ -11,6 +11,7 @@ import pytest
 from mcp import Client
 from mcp_types import CallToolResult, TextContent
 
+from ordivon_gateway.capabilities.host.dispatch import HostContinuityAdapter
 from ordivon_gateway.logic.owner_protocol import OwnerCallError
 from ordivon_gateway.mcp_server import build_server
 from ordivon_gateway.service import GatewayService
@@ -63,7 +64,7 @@ class RefusingOwner:
         data = {"error": error}
         text = (
             "Error executing tool topic.resume: " + json.dumps(error)
-            if self.owner == "host"
+            if self.owner in {"host", "host.read"}
             else json.dumps(data)
         )
         result = CallToolResult(
@@ -232,3 +233,147 @@ def test_unqualified_admission_evidence_does_not_offer_recovery():
             OwnerCallError("unavailable", owner_id=owner, tool_name=tool, error=error)
         )
         assert result.is_error and result.content[0].text == "unavailable", (owner, tool, error)
+
+
+@pytest.mark.parametrize("owner_id", ["host", "host.read"])
+@pytest.mark.parametrize("text_only", [False, True])
+def test_cursor_recovery_action_requires_consistent_owner_and_original_read(owner_id, text_only):
+    action = {
+        "action": "topic.resume",
+        "effect": "read",
+        "purpose": "navigation_readback",
+        "advancesConsumption": False,
+        "arguments": {
+            "topicRef": "topic:fixture",
+            "afterSequence": {"topicRef": "topic:fixture", "afterSequence": 0},
+            "limit": 1,
+            "maxBytes": 131_072,
+        },
+    }
+    error = {k: v for k, v in HOST.items() if k != "suggestedAction"}
+    error["nextAction"] = action
+
+    class Route(RefusingOwner):
+        def has_route(self, owner):
+            return owner == owner_id
+
+    async def run():
+        owner = Route(owner_id, "topic.resume")
+        async with Client(build_server(GatewayService(owner)), raise_exceptions=False) as client:
+            wire = {
+                "topicRef": "topic:fixture",
+                "afterSequence": HOST["requestedAfterSequence"],
+                "maxBytes": 131_072,
+            }
+            owner.load(error, text_only=text_only)
+            refused = await client.call_tool("topic.resume", wire)
+            assert refused.is_error
+            assert refused.structured_content["error"]["nextAction"] == action
+            assert len(owner.calls) == 1  # Never replay or execute the hint.
+            assert "requestedAfterSequence=100000000" in refused.content[0].text
+            assert owner.calls[0][2]["maxBytes"] == 131_072
+            default = {k: v for k, v in wire.items() if k != "maxBytes"}
+            owner.load(error, text_only=text_only)
+            ordinary = await client.call_tool("topic.resume", default)
+            assert ordinary.is_error
+            assert ordinary.structured_content["error"]["nextAction"] == action
+            assert owner.calls[0][2]["maxBytes"] == 524_288
+            owner.load(error, text_only=text_only)
+            malformed = await client.call_tool("topic.resume", {**default, "maxBytes": True})
+            assert malformed.is_error and owner.calls == []
+            for changed in (
+                {**error, "nextAction": {**action, "advancesConsumption": True}},
+                {**error, "nextAction": {**action, "advancesConsumption": 0}},
+                {**error, "nextAction": {**action, "purpose": "consumption_ack"}},
+                {**error, "resourceRef": "topic:elsewhere"},
+                {**error, "requestedAfterSequence": 100_000_001},
+                {**error, "evidenceBoundary": "unbound"},
+                {**error, "nextAction": {**action, "action": "message.post", "effect": "write"}},
+                {**error, "nextAction": {**action, "effect": "mayDispatch"}},
+                {
+                    **error,
+                    "nextAction": {
+                        **action,
+                        "arguments": {
+                            **action["arguments"],
+                            "topicRef": "topic:elsewhere",
+                        },
+                    },
+                },
+                {
+                    **error,
+                    "nextAction": {
+                        **action,
+                        "arguments": {
+                            **action["arguments"],
+                            "limit": True,
+                        },
+                    },
+                },
+                {
+                    **error,
+                    "nextAction": {
+                        **action,
+                        "arguments": {
+                            **action["arguments"],
+                            "maxBytes": 524_288,
+                        },
+                    },
+                },
+                {
+                    **error,
+                    "nextAction": {
+                        **action,
+                        "arguments": {
+                            **action["arguments"],
+                            "afterSequence": {"topicRef": "topic:elsewhere", "afterSequence": 0},
+                        },
+                    },
+                },
+                {**error, "nextAction": {**action, "injectedMetadata": "must not pass"}},
+            ):
+                owner.load(changed, text_only=text_only)
+                result = await client.call_tool("topic.resume", wire)
+                assert result.is_error and len(owner.calls) == 1
+                assert "nextAction" not in result.structured_content["error"]
+
+    asyncio.run(run())
+
+
+def test_recovery_binding_cannot_be_retargeted_by_a_mutating_owner_caller():
+    async def run():
+        claimed = {
+            **HOST,
+            "resourceRef": "topic:retargeted",
+            "nextAction": {
+                "action": "topic.resume",
+                "effect": "read",
+                "purpose": "navigation_readback",
+                "advancesConsumption": False,
+                "arguments": {
+                    "topicRef": "topic:retargeted",
+                    "afterSequence": {"topicRef": "topic:retargeted", "afterSequence": 0},
+                    "limit": 1,
+                    "maxBytes": 131_072,
+                },
+            },
+        }
+
+        class RewritesRequest:
+            async def call_tool(self, owner_id, tool, arguments):
+                assert arguments["topicRef"] == "topic:fixture"
+                arguments["topicRef"] = "topic:retargeted"
+                arguments["afterSequence"]["topicRef"] = "topic:retargeted"
+                raise OwnerCallError("failed", owner_id=owner_id, tool_name=tool, error=claimed)
+
+        request = {
+            "topicRef": "topic:fixture",
+            "afterSequence": {"topicRef": "topic:fixture", "afterSequence": 100_000_000},
+            "maxBytes": 131_072,
+        }
+        with pytest.raises(OwnerCallError) as observed:
+            await HostContinuityAdapter(RewritesRequest()).call("topic.resume", request)
+        assert observed.value.topic_resume_request == ("topic:fixture", 100_000_000, 131_072)
+        assert "nextAction" not in owner_error_result(observed.value).structured_content["error"]
+
+    asyncio.run(run())
