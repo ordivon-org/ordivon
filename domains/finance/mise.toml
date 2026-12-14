@@ -125,6 +125,9 @@ PYTHONPATH=src uv run --locked --group nonlive python tools/nautilus_rc4/equity_
 # provider tests requiring secrets or node-local external binaries.
 uv run --isolated --locked --group test --group nonlive python -m pytest --strict-markers -m native_nonlive \
     tests/test_nautilus_candidate.py tests/test_native_dbn.py
+# Exercise the successful catalog write and holding periods as well as early rejection.
+PYTHONPATH=src:tests uv run --locked --group nonlive python -m unittest -v \
+    test_finance_r3_agent_b_counterexamples.NativeQlibPredictionFieldContractTests
 """
 
 [tasks."verify:provider"]
