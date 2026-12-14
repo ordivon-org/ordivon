@@ -861,26 +861,32 @@ class SkillCatalogR2IntegrationTests(unittest.TestCase):
         if missing:
             self.skipTest("real Skill roots not installed for this run: " + ", ".join(missing))
         catalog = SkillCatalog.scan(config.sources)
-        counts = {status.source_id: status.valid for status in catalog.source_statuses}
-        # Project-local inventory is intentionally extensible; assert the
-        # historical baseline rather than freezing a live directory cardinality.
-        self.assertGreaterEqual(counts["project-ordivon-next"], 3)
-        self.assertGreaterEqual(counts["codex-user"], 20)
-        self.assertGreaterEqual(counts["user-agents"], 2)
-        # The optional compatibility root can be intentionally empty. Its
-        # historical package count is not a portable integration contract.
-        hermes = next(status for status in catalog.source_statuses if status.source_id == "hermes-user")
-        self.assertEqual(hermes.health, SourceHealth.READY)
-        self.assertEqual(
-            counts["hermes-user"],
-            sum(record.source_id == "hermes-user" for record in catalog.inventory),
-        )
+        # Compare the installed tree with the public inventory, including
+        # malformed entries. Installation size varies across agents.
+        statuses = {status.source_id: status for status in catalog.source_statuses}
+        for name in sorted(required):
+            with self.subTest(source=name):
+                status = statuses[name]
+                files = {
+                    directory / "SKILL.md"
+                    for directory, folders, names in roots[name].resolve().walk()
+                    if "SKILL.md" in names or "SKILL.md" in folders
+                }
+                records = [r.main_resource for r in catalog.inventory if r.source_id == name]
+                self.assertEqual(status.discovered, len(files))
+                self.assertEqual(status.valid, len(records))
+                self.assertEqual(len(set(records)), status.valid)
+                self.assertLessEqual(set(records), files)
+                self.assertEqual(len(files.difference(records)), status.invalid)
+                expected = SourceHealth.DEGRADED if status.invalid else SourceHealth.READY
+                self.assertEqual(status.health, expected)
+        self.assertEqual(statuses["hermes-user"].health, SourceHealth.READY)
+        self.assertEqual(statuses["hermes-user"].admitted, 0)
         for mode in ("implicit", "explicit"):
             self.assertFalse(any(
                 record.source_id == "hermes-user"
                 for record in catalog.view(invocation_mode=mode).records
             ))
-        self.assertEqual(counts["obra-superpowers"], 14)
         self.assertIn("obra-superpowers/test-driven-development", [r.skill_id for r in catalog.inventory])
         self.assertEqual(
             catalog.resolve("test-driven-development", invocation_mode="implicit").resolved.skill_id,
@@ -897,10 +903,12 @@ class SkillCatalogR2IntegrationTests(unittest.TestCase):
             catalog.resolve("web-provider-routing", invocation_mode="implicit").resolved.source_id,
             "user-agents",
         )
+        project = next(s for s in config.sources if s.source_id == "project-ordivon-next")
+        self.assertIsNotNone(project.project_root)
         self.assertEqual(
             catalog.resolve(
                 "web-provider-routing",
-                context=SkillContext(workspace_path=Path("/root/projects/ordivon/meta/next")),
+                context=SkillContext(workspace_path=project.project_root),
                 invocation_mode="implicit",
             ).resolved.source_id,
             "project-ordivon-next",
