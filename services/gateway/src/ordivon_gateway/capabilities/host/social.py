@@ -17,6 +17,7 @@ from ...logic.host_tool_contracts import (
     current_public_tool_call,
 )
 from .numeric_wire import HostNonnegativeInteger, HostReadBigint, TopicContinuation
+from .read_outputs import MessageReadResponse
 
 
 def register_host_social_tools(
@@ -244,7 +245,9 @@ def register_host_social_tools(
         )
 
     @server.tool(name="message.get")
-    async def message_get(messageRef: str, expectedDigest: str | None = None) -> dict[str, Any]:
+    async def message_get(
+        messageRef: str, expectedDigest: str | None = None
+    ) -> MessageReadResponse:
         # Exact Host-owned message/digest readback for downstream evidence
         # consumers; Gateway does not reinterpret authorship or provenance.
         return await _host(

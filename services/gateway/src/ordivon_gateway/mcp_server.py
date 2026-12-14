@@ -67,7 +67,7 @@ from .security import (
 from .security import (
     verified_execution_request_id as _verified_execution_request_id,
 )
-from .service import GatewayService
+from .service import GatewayService, SkillOperation
 from .transport.http import build_http_app
 from .transport.owner_error_projection import owner_error_result as _owner_error_result
 from .transport.upstream import McpOwnerCaller, OwnerCallError
@@ -406,7 +406,7 @@ def build_server(
         )
 
     @server.tool(name="skills.call")
-    async def skills_call(operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def skills_call(operation: SkillOperation, arguments: dict[str, Any]) -> dict[str, Any]:
         """Read-only Skills owner access. Describe with {} to see current backend schemas;
         list/search/resolve/read forward their argument object unchanged. Skills are advisory,
         not execution authority. No other Owner or operation can be selected."""

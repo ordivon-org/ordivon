@@ -6,15 +6,21 @@ import asyncio
 import socket
 
 import httpx2
+import pytest
 import uvicorn
+from jsonschema import Draft202012Validator
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
+from ordivon_gateway.logic.owner_protocol import OwnerCallError
 from ordivon_gateway.mcp_server import build_http_app, build_server
 from ordivon_gateway.service import GatewayService
 
 
 class HostStatusOwner:
+    responses: dict
+    reject = False
+
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
 
@@ -26,6 +32,12 @@ class HostStatusOwner:
 
     async def call_tool(self, owner: str, tool: str, args: dict) -> dict:
         self.calls.append((owner, tool))
+        if tool in self.responses:
+            if self.reject:
+                raise OwnerCallError(
+                    "owner denied", owner_id=owner, tool_name=tool, error={"code": "NOT_FOUND"}
+                )
+            return self.responses[tool]
         assert (owner, tool) == ("host", "host.status")
         return {"schemaVersion": 3, "kind": "ordivon.host-status"}
 
@@ -65,7 +77,10 @@ class SourceAuthZenStub:
         }
 
 
-def test_tcp_mcp_requires_real_http_service_identity_before_host_owner_call(tmp_path) -> None:
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+def test_tcp_mcp_requires_real_http_service_identity_before_host_owner_call(
+    tmp_path, host_reads, mode
+) -> None:
     """A transport-authenticated local Principal, not Tool args, gates Host forwarding."""
     secret = tmp_path / "gateway-bearer"
     secret.write_text("X" * 64, encoding="utf-8")
@@ -73,6 +88,7 @@ def test_tcp_mcp_requires_real_http_service_identity_before_host_owner_call(tmp_
 
     async def verify() -> None:
         owner = HostStatusOwner()
+        owner.responses = host_reads
         policy = SourceAuthZenStub()
         app = build_http_app(
             build_server(
@@ -119,7 +135,7 @@ def test_tcp_mcp_requires_real_http_service_identity_before_host_owner_call(tmp_
             ) as authorized:
                 async with Client(
                     streamable_http_client(url, http_client=authorized),
-                    mode="2026-07-28",
+                    mode=mode,
                     raise_exceptions=False,
                 ) as client:
                     listed = await client.list_tools()
@@ -149,6 +165,56 @@ def test_tcp_mcp_requires_real_http_service_identity_before_host_owner_call(tmp_
                         "CAPABILITY_AUTHZ_UNAVAILABLE"
                     )
                     assert owner.calls == [("host", "host.status")]
+                    tools = {t.name: t for t in listed.tools}
+                    for name, args in (
+                        (
+                            "message.get",
+                            {
+                                "messageRef": "message:demo:one",
+                                "expectedDigest": "sha256:" + "a" * 64,
+                            },
+                        ),
+                        ("work.list", {"limit": 1}),
+                    ):
+                        original = host_reads[name]
+                        schema = Draft202012Validator(tools[name].output_schema)
+                        assert schema.is_valid(original) and not schema.is_valid({})
+                        policy.outcome = "ALLOW"
+                        allowed = await client.call_tool(name, args)
+                        assert not allowed.is_error and allowed.structured_content == original
+                        assert owner.calls[-1] == ("host", name)
+                        previous = owner.calls.copy()
+                        policy.outcome = "DENY"
+                        refused = await client.call_tool(name, args)
+                        assert (
+                            refused.is_error
+                            and refused.structured_content["error"]["code"]
+                            == "CAPABILITY_AUTHZ_DENIED"
+                        )
+                        assert previous == owner.calls
+                        policy.outcome = "ALLOW"
+                        owner.reject = True
+                        absent = await client.call_tool(name, args)
+                        assert (
+                            absent.is_error
+                            and absent.structured_content["error"]["code"] == "NOT_FOUND"
+                        )
+                        owner.reject = False
+                        for invalid in (
+                            {"debugOnly": "do-not-forward"},
+                            {"kind": "do-not-forward"},
+                            {"sequence": (1 << 53)}
+                            if name == "message.get"
+                            else {"hasMore": "true"},
+                        ):
+                            owner.responses[name] = original | invalid
+                            bad = await client.call_tool(name, args)
+                            assert (
+                                bad.is_error
+                                and bad.structured_content["error"]["code"] == "OWNER_CALL_FAILED"
+                            )
+                            assert "do-not-forward" not in bad.model_dump_json()
+                        owner.responses[name] = original
         finally:
             server.should_exit = True
             await asyncio.wait_for(serving, timeout=12)

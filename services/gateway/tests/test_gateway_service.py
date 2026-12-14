@@ -990,16 +990,10 @@ def test_unqualified_artifact_summary_never_reports_complete(
     assert result.artifact_count == 1
 
 
-def test_message_get_forwards_exact_owner_read_without_second_message_store() -> None:
+def test_message_get_forwards_exact_owner_read_without_second_message_store(host_reads) -> None:
     caller = FakeOwnerCaller()
     digest = "sha256:" + "a" * 64
-    expected = {
-        "schemaVersion": 1,
-        "kind": "ordivon.host-message-read",
-        "messageRef": "message:demo:one",
-        "messageDigest": digest,
-        "body": "Original Host message",
-    }
+    expected = host_reads["message.get"]
     caller.responses[("host", "message.get")] = expected
 
     async def scenario() -> None:

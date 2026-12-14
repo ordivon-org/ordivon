@@ -19,6 +19,7 @@ from pydantic import (
 from ...logic.host_tool_contracts import HostCollectionBytes, HostSmallPageLimit
 from ...logic.owner_protocol import OwnerCallError
 from .numeric_wire import HostAdvancableRevision, HostPositiveWorkRevision
+from .read_outputs import WorkListResponse
 
 
 # Match the natural Host's published WorkSnapshotInput wire shape without
@@ -125,7 +126,7 @@ def register_host_work_tools(
         beforeUpdatedAt: str | None = None,
         beforeWorkRef: str | None = None,
         maxBytes: HostCollectionBytes = 262_144,
-    ) -> dict[str, Any]:
+    ) -> WorkListResponse:
         return await _host(
             "work.list",
             {

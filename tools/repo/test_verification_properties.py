@@ -19,7 +19,9 @@ import convergence_plan
 HERE = Path(__file__).resolve().parent
 SEAMS = tomllib.loads((HERE / "dependency_contracts.toml").read_text(encoding="utf-8"))["seams"]
 SOURCE_CONTRACTS = tuple(
-    seam for seam in SEAMS if seam["kind"] == "TEST_ONLY_SOURCE_CONTRACT"
+    seam for seam in SEAMS if seam["kind"] in (
+        "TEST_ONLY_SOURCE_CONTRACT", "BUILD_ONLY_TYPED_CONTRACT_PROJECTION",
+    )
 )
 ROOTS: dict[str, str] = {}
 TASKS_BY_OWNER: dict[str, str] = {}
@@ -56,7 +58,13 @@ EXACT_SEAMS = tuple(
 
 def provider_fragment(seam):
     # Local package sources can name a directory without a trailing slash.
-    literal = seam["allowed_fragment"]
+    # A build projection names an imported module and its physical source
+    # separately. The latter is the independent path witness.
+    literal = (
+        seam["contract_ref"]
+        if seam["kind"] == "BUILD_ONLY_TYPED_CONTRACT_PROJECTION"
+        else seam["allowed_fragment"]
+    )
     root = ROOTS[seam["to_owner"]]
     return root if literal == root.rstrip("/") else literal
 
@@ -66,6 +74,10 @@ PATH_CASES = tuple(sorted({
     for fragment in map(provider_fragment, EXACT_SEAMS)
 } | {root + "verification-probe.py" for root in ROOTS.values()}
   | {"tools/repo/agent_plugin/test_materialize.py", "packages/composition/uv.lock"}
+  | {seam["contract_ref"] for seam in SOURCE_CONTRACTS
+     if seam["kind"] == "BUILD_ONLY_TYPED_CONTRACT_PROJECTION"}
+  | {seam["source_glob"] for seam in SOURCE_CONTRACTS
+     if seam["kind"] == "BUILD_ONLY_TYPED_CONTRACT_PROJECTION"}
   | {seam["contract_ref"] for seam in SEAMS
      if seam["kind"] == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"}))
 
