@@ -57,14 +57,14 @@ Harness/Runtime/Skill surfaces. One Agent may perform several non-conflicting
 roles in separate tasks. Do not create a Finance Agent manager, Finance OAuth
 service, second experiment registry or Finance-wide role hierarchy.
 
-| Task role | Existing owner LEGO | Result | Independent boundary |
-| --- | --- | --- | --- |
-| Research Director | Harness task/Job and Research experiment protocol | research plan and bounded work | no self-issued identity/delegation grant |
-| Discovery / Data | Markets source admission, Research PIT | hypothesis and source-qualified history | cannot self-attest market publication |
-| Quant Researcher | run-finance-lego freeze-experiment, existing candidate/forecast, Portfolio passive benchmark | frozen plan, model and post-cost counterfactual | cannot rewrite frozen holdout |
-| Independent Reviewer | run-finance-lego assess-holdout / review-candidate, tests | REJECTED / UNKNOWN / REVIEW_REQUIRED with reasons | independent inputs and evaluation, not reviewer label |
-| Portfolio / Risk Challenger | existing counterfactual and Risk measurement | no-action or bounded candidate | evidence not a capital grant |
-| Execution / Accounting | existing Trading state machine and Accounting PG | provider-qualified effects and accounting facts only | research CLI cannot write to providers |
+Compose only the roles needed for the current task: Markets owns source
+admission and observed availability; Research owns frozen plan, candidate
+and prospective evaluation; Portfolio/Risk owns counterfactual economics and
+risk evidence; Trading/Accounting owns independently authorized effects
+and committed state. Independent review depends on independent inputs and
+evaluation, not a role label; no role may rewrite a frozen holdout, self-attest
+market publication or mint a grant. The existing role-composition tests below
+exercise these source and authorization boundaries.
 
 **Security is the authority owner, not this Skill.** The existing public
 Security contract, platform/security/contracts/agent-admission-v1/evaluate.py,
