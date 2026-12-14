@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
-import socket
-import threading
-import time
 from unittest.mock import Mock
 from typing import Any
 
@@ -15,9 +11,8 @@ from mcp import MCPError
 from mcp.server import MCPServer
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 from mcp import Client
-import uvicorn
 
-from ordivon_harness.mcp_http_client import OfficialMcpClient, LoopbackMcpEndpoint
+from ordivon_harness.mcp_http_client import OfficialMcpClient
 from ordivon_harness.runtime_reattachment import SubmissionRef, response_lost
 from ordivon_harness.runtime_stdout import PagePolicy, resume_stdout
 from ordivon_harness.stdout_cli import _ReadPort
@@ -43,9 +38,7 @@ def test_native_transport_classification(failure, expected):
     assert client.call_tool.call_count == 1
 
 
-def test_real_sdk_transport_timeout_after_checked_prefix(monkeypatch):
-    for key in ("NO_PROXY", "no_proxy"):
-        monkeypatch.setenv(key, "127.0.0.1")
+def test_real_sdk_transport_timeout_after_checked_prefix(monkeypatch, mcp_loopback):
     body = "A汉🙂BCéD"
     raw = body.encode()
     digest = "sha256:" + hashlib.sha256(raw).hexdigest()
@@ -112,19 +105,7 @@ def test_real_sdk_transport_timeout_after_checked_prefix(monkeypatch):
 
     monkeypatch.setattr(OfficialMcpClient, "_sdk",
                         staticmethod(lambda: (Client, factory, streamable_http_client)))
-    app = owner.streamable_http_app(stateless_http=True, json_response=True)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", log_level="error"))
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    sock.listen(8)
-    thread = threading.Thread(target=lambda: asyncio.run(server.serve(sockets=[sock])), daemon=True)
-    thread.start()
-    try:
-        deadline = time.monotonic() + 10
-        while not server.started and time.monotonic() < deadline:
-            time.sleep(.01)
-        assert server.started
-        client = OfficialMcpClient(LoopbackMcpEndpoint(f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"))
+    with mcp_loopback(owner) as client:
         checked = resume_stdout(_ReadPort(client), SubmissionRef.parse(receipt),
                                 PagePolicy("selection", 4, 8, max_reattachments=1))
         assert not failures and checked.text == body
@@ -134,8 +115,3 @@ def test_real_sdk_transport_timeout_after_checked_prefix(monkeypatch):
             ("artifact.read", 4), ("job.get", None), ("runtime.describe", None),
             ("artifact.read", 4), ("artifact.read", 8),
         ]
-    finally:
-        server.should_exit = True
-        thread.join(timeout=10)
-        sock.close()
-        assert not thread.is_alive()
