@@ -128,6 +128,9 @@ def test_host_navigation_requires_complete_consistent_evidence():
     }.items():
         cases.extend({**HOST, field: value} for value in values)
     for owner, tool, error in [
+        ("host", None, HOST),
+        ("host", None, dict(HOST, schemaVersion=True)),
+        ("runtime.linux", None, HOST),
         ("runtime.linux", "topic.resume", HOST),
         ("host", "work.get", HOST),
         *(("host", "topic.resume", item) for item in cases),
@@ -219,6 +222,7 @@ def test_runtime_recovery_hint_is_not_a_retry_or_authorization(code):
 
 def test_unqualified_admission_evidence_does_not_offer_recovery():
     for owner, tool, error in (
+        ("runtime.linux", None, ADMISSION),
         ("host", "workspace.exec", ADMISSION),
         ("runtime.linux", "artifact.read", ADMISSION),
         ("runtime.linux", "workspace.exec", dict(ADMISSION, retryable=1)),
