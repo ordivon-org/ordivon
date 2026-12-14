@@ -6,7 +6,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from .claim_support import Index, Rules, reachable, reverse_edges, supports
-from .interface_contract_r2 import READBACK_SCHEMA, evaluate_readback, readback_standing
+from .interface_contract_r2 import READBACK_SCHEMA, _binding_gaps, readback_standing
 from .json_evidence import CircuitContractError, _load_json, canonical_digest
 
 type Document = dict[str, Any]
@@ -220,32 +220,32 @@ def explain_claim(request: Document) -> Document:
     polarities = request.get("polarities", {})
     requested = set()
     for entry in request["samples"]:
-        checked = evaluate_readback(entry["observation"], entry["expectation"])
-        binding = checked["binding"]
-        key = binding["sample"]
-        if checked["bindingMismatches"] or checked["effectsOutsideBudget"]:
+        observation, expectation = entry["observation"], entry["expectation"]
+        if any(_binding_gaps(observation, expectation["binding"])):
             raise CircuitContractError("unbound or effectful sample")
+        binding = observation["binding"]
+        key = binding["sample"]
         if key in costs or type(entry["cost"]) is not int:
             raise CircuitContractError("duplicate sample or non-integer cost")
         costs[key] = entry["cost"]
-        requires = entry["expectation"]["requires"]
+        requires = expectation["requires"]
         requested.update(requires)
-        observed = {p: entry["observation"]["facts"].get(p, "unknown") for p in requires}
+        observed = {p: observation["facts"].get(p, "unknown") for p in requires}
         receipts[key] = {
             "observed": observed,
-            "expectationDigest": checked["expectationDigest"],
+            "expectationDigest": canonical_digest(expectation),
             "unmet": {
                 p: state
                 for p, v in observed.items()
                 if (state := readback_standing(v, polarities.get(p, "supported"))) != "supported"
             },
             "cost": costs[key],
-            "requires": entry["expectation"]["requires"],
+            "requires": requires,
         }
         # No inferred equivalence between generations. All non-fact payload
         # values must match as well as owner, operation, subject, source and context.
         identity = {k: v for k, v in binding.items() if k != "sample"}
-        identity["valuesDigest"] = canonical_digest(entry["observation"]["values"])
+        identity["valuesDigest"] = canonical_digest(observation["values"])
         if scope is not None and identity != scope:
             raise CircuitContractError("mixed readback scopes")
         scope = identity

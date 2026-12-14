@@ -5,7 +5,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from .interface_contract_r2 import READBACK_SCHEMA, evaluate_readback, readback_standing
+from .interface_contract_r2 import READBACK_SCHEMA, _binding_gaps, readback_standing
 from .json_evidence import CircuitContractError, _canonical_bytes, _load_json, canonical_digest
 
 type Document = dict[str, Any]
@@ -27,22 +27,22 @@ class QualificationError(CircuitContractError):
         super().__init__(f"{reason} at {path}")
 
 
+def _ref(name: str) -> Document:
+    return {"$ref": f"#/$defs/{name}"}
+
+
+def _record(**fields: Document) -> Document:
+    return dict(type="object", required=list(fields), additionalProperties=False, properties=fields)
+
+
 def qualification_schema(*, explain: bool = False) -> Document:
     defs = _load_json(READBACK_SCHEMA)["$defs"]
-
-    def ref(name):
-        return {"$ref": f"#/$defs/{name}"}
-
-    def record(**fields):
-        return dict(
-            type="object", required=list(fields), additionalProperties=False, properties=fields
-        )
 
     def mapping(value, minimum=1):
         return dict(
             type="object",
             minProperties=minimum,
-            propertyNames=ref("id"),
+            propertyNames=_ref("id"),
             additionalProperties=value,
         )
 
@@ -51,17 +51,17 @@ def qualification_schema(*, explain: bool = False) -> Document:
 
     expected = {"enum": ["supported", "refuted"]}
     digest = defs["binding"]["properties"]["sample"]
-    role = record(binding=ref("binding"), facts=mapping(expected))
-    demand = record(
+    role = _record(binding=_ref("binding"), facts=mapping(expected))
+    demand = _record(
         kind={"const": "ordivon.readback-demand"},
         schemaVersion={"type": "integer", "const": 1},
         roles=mapping(role),
     )
-    request = dict(demand=demand, observations=mapping(ref("observation"), 0))
-    defs["qualificationRequest"] = record(**request)
-    check = record(
+    request = dict(demand=demand, observations=mapping(_ref("observation"), 0))
+    defs["qualificationRequest"] = _record(**request)
+    check = _record(
         expected=expected,
-        observed=nullable(ref("status")),
+        observed=nullable(_ref("status")),
         standing={"enum": [*_NEXT, "unbound"]},
         nextCheck={
             "enum": [
@@ -74,11 +74,11 @@ def qualification_schema(*, explain: bool = False) -> Document:
         },
     )
     boolean = {"type": "boolean"}
-    result = record(
-        expected=ref("binding"),
-        actual=nullable(ref("binding")),
-        bindingMismatches=ref("result/properties/bindingMismatches"),
-        effectsOutsideBudget=ref("result/properties/effectsOutsideBudget"),
+    result = _record(
+        expected=_ref("binding"),
+        actual=nullable(_ref("binding")),
+        bindingMismatches=_ref("result/properties/bindingMismatches"),
+        effectsOutsideBudget=_ref("result/properties/effectsOutsideBudget"),
         requirementsMet=boolean,
         facts=mapping(check),
     )
@@ -93,31 +93,31 @@ def qualification_schema(*, explain: bool = False) -> Document:
         domainAcceptanceEstablished=no,
         currentnessEstablished=no,
     )
-    defs["qualificationResult"] = record(
+    defs["qualificationResult"] = _record(
         **shared,
         kind={"const": "ordivon.readback-qualification"},
         scope={"const": "individually_pinned_samples"},
         roles=mapping(result),
         samples=dict(type="array", items=digest, uniqueItems=True),
     )
-    defs["explanationRequest"] = record(**request, role=ref("id"), goal=ref("id"))
-    ids = dict(type="array", items=ref("id"), uniqueItems=True)
-    explanation = record(
+    defs["explanationRequest"] = _record(**request, role=_ref("id"), goal=_ref("id"))
+    ids = dict(type="array", items=_ref("id"), uniqueItems=True)
+    explanation = _record(
         **shared,
         kind={"const": "ordivon.readback-explanation"},
         scope={"const": "one_declared_role_and_goal"},
-        role=ref("id"),
-        goal=ref("id"),
+        role=_ref("id"),
+        goal=_ref("id"),
         check=check,
-        expectedBinding=ref("binding"),
-        actualBinding=nullable(ref("binding")),
-        bindingMismatches=ref("result/properties/bindingMismatches"),
-        effectsOutsideBudget=ref("result/properties/effectsOutsideBudget"),
+        expectedBinding=_ref("binding"),
+        actualBinding=nullable(_ref("binding")),
+        bindingMismatches=_ref("result/properties/bindingMismatches"),
+        effectsOutsideBudget=_ref("result/properties/effectsOutsideBudget"),
         support=nullable(digest),
         roleRequirementsMet=boolean,
         proofReuseAdmissible=no,
         whatIf=nullable(
-            record(
+            _record(
                 withdraw=digest,
                 affectedRoles={**ids, "minItems": 1},
                 retainedSatisfiedRoles=ids,
@@ -142,7 +142,7 @@ def qualification_schema(*, explain: bool = False) -> Document:
         branch([state for state in _NEXT if state != "supported"], "null", "object"),
     ]
     defs["explanationResult"] = explanation
-    defs["qualificationError"] = record(
+    defs["qualificationError"] = _record(
         error={"const": "INVALID_READBACK_DEMAND"},
         requirementsMet=no,
         reason={
@@ -168,11 +168,8 @@ def _qualify_role(role: Document, observation: Document | None) -> Document:
     mismatches, outside = [], []
     gap = "supply_sample"
     if observation is not None:
-        # The original positive-only evaluator owns digest integrity and binding.
-        # Its unmet map is relative to positive demands, so never invert that map.
-        receipt = evaluate_readback(observation, dict(binding=binding, requires=sorted(facts)))
-        mismatches = receipt["bindingMismatches"]
-        outside = receipt["effectsOutsideBudget"]
+        # The enclosing request already checked the same $defs/observation and $defs/binding.
+        mismatches, outside = _binding_gaps(observation, binding)
         gap = "match_binding" if mismatches else "require_read_only" if outside else None
     checks = {}
     for name, expected in facts.items():
@@ -287,43 +284,32 @@ def comparison_schema() -> Document:
     defs = schema["$defs"]
     qualification = defs["qualificationResult"]["properties"]
 
-    def record(**properties):
-        return dict(
-            type="object",
-            properties=properties,
-            required=list(properties),
-            additionalProperties=False,
-        )
-
-    def ref(name):
-        return {"$ref": f"#/$defs/{name}"}
-
-    summary = record(
+    summary = _record(
         **{
             key: qualification[key]
             for key in ("demandDigest", "observationsDigest", "requirementsMet", "samples")
         }
     )
-    row = ref("qualificationResult/properties/roles/additionalProperties")
+    row = _ref("qualificationResult/properties/roles/additionalProperties")
     absent = {"type": "null"}
     change = {
         "oneOf": [
-            record(kind={"const": "added"}, previous=absent, current=row),
-            record(kind={"const": "removed"}, previous=row, current=absent),
-            record(kind={"const": "changed"}, previous=row, current=row),
+            _record(kind={"const": "added"}, previous=absent, current=row),
+            _record(kind={"const": "removed"}, previous=row, current=absent),
+            _record(kind={"const": "changed"}, previous=row, current=row),
         ]
     }
-    defs["comparisonRequest"] = record(
-        previous=ref("qualificationRequest"), current=ref("qualificationRequest")
+    defs["comparisonRequest"] = _record(
+        previous=_ref("qualificationRequest"), current=_ref("qualificationRequest")
     )
-    defs["comparisonResult"] = record(
+    defs["comparisonResult"] = _record(
         kind={"const": "ordivon.readback-comparison"},
         schemaVersion={"const": 1},
         scope={"const": "declared_snapshot_difference"},
         previous=summary,
         current=summary,
-        retainedRoles=dict(type="array", items=ref("id"), uniqueItems=True),
-        changes=dict(type="object", propertyNames=ref("id"), additionalProperties=change),
+        retainedRoles=dict(type="array", items=_ref("id"), uniqueItems=True),
+        changes=dict(type="object", propertyNames=_ref("id"), additionalProperties=change),
         withdrawnSamples=qualification["samples"],
         introducedSamples=qualification["samples"],
         **{

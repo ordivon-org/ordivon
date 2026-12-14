@@ -1,6 +1,8 @@
 import copy
 import json
 import sys
+from pathlib import Path
+from unittest.mock import call, patch
 
 import pytest
 from hypothesis import given, settings
@@ -40,7 +42,9 @@ def test_delta_reconstructs_fresh_evaluation_and_only_recomputes_changed_roles(m
         return original(role, observation)
 
     monkeypatch.setattr(rq, "_qualify_role", counted)
-    result = rq.compare_readbacks(before, after)
+    with patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as reads:
+        result = rq.compare_readbacks(before, after)
+    assert reads.call_args_list.count(call(rq.READBACK_SCHEMA)) == 1
     assert len(calls) == 65 + 3
     assert list(result["changes"]) == ["added", "echo", "r000", "r001"]
     assert len(result["retainedRoles"]) == 62

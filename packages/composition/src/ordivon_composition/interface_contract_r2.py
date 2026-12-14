@@ -173,6 +173,22 @@ def readback_standing(observed: str | None, expected: str) -> str:
     return "supported" if observed == expected else "refuted"
 
 
+def _binding_gaps(
+    observation: dict[str, Any], expected: dict[str, str]
+) -> tuple[list[str], list[str]]:
+    """After the shared readback schema, check exact wire type, digest, binding and effects."""
+    if type(observation["schemaVersion"]) is not int:
+        raise CircuitContractError("integer schemaVersion required")
+    actual = observation["binding"]
+    # Hash the whole record except the self-reference. No freshness or trust follows.
+    unsigned = {k: v for k, v in actual.items() if k != "sample"}
+    if canonical_digest({**observation, "binding": unsigned}) != actual["sample"]:
+        raise CircuitContractError("readback sample digest mismatch")
+    mismatches = sorted(k for k in expected if actual[k] != expected[k])
+    outside = sorted(set(observation["effects"]) - {"read"})
+    return mismatches, outside
+
+
 def evaluate_readback(observation: dict[str, Any], expectation: dict[str, Any]) -> dict[str, Any]:
     """Qualify one pinned sample. Intentionally independent of R2 interface currentness."""
     _validate_schema(
@@ -180,16 +196,7 @@ def evaluate_readback(observation: dict[str, Any], expectation: dict[str, Any]) 
         READBACK_SCHEMA,
         "interface readback",
     )
-    if type(observation["schemaVersion"]) is not int:
-        raise CircuitContractError("integer schemaVersion required")
-    actual = observation["binding"]
-    expected = expectation["binding"]
-    # Hash the whole record except the self-reference. No freshness or trust follows.
-    unsigned = {k: v for k, v in actual.items() if k != "sample"}
-    if canonical_digest({**observation, "binding": unsigned}) != actual["sample"]:
-        raise CircuitContractError("readback sample digest mismatch")
-    mismatches = sorted(k for k in expected if actual[k] != expected[k])
-    outside = sorted(set(observation["effects"]) - {"read"})
+    mismatches, outside = _binding_gaps(observation, expectation["binding"])
     gaps = {
         name: status
         for name in sorted(expectation["requires"])
@@ -199,7 +206,7 @@ def evaluate_readback(observation: dict[str, Any], expectation: dict[str, Any]) 
         "kind": "ordivon.interface-readback-result",
         "schemaVersion": 1,
         "scope": "pinned_sample_only",
-        "binding": dict(actual),
+        "binding": dict(observation["binding"]),
         "expectationDigest": canonical_digest(expectation),
         "requirementsMet": not (mismatches or outside or gaps),
         "bindingMismatches": mismatches,
