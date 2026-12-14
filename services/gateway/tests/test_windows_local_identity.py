@@ -49,28 +49,54 @@ class WindowsLocalIdentityTests(unittest.TestCase):
         cls.addClassCleanup(scm.CloseServiceHandle, service)
         cls.addClassCleanup(scm.DeleteService, service)
 
+    def invoke(self, prefix: Path, source: Path | None = None) -> subprocess.CompletedProcess[str]:
+        # Export only an error class, HRESULT and source line. Never print file bytes.
+        runner = r"""
+$ErrorActionPreference = 'Stop'
+$params = @{ Prefix = $env:FIXTURE_ROOT; ServiceName = $env:FIXTURE_NAME }
+if ($env:FIXTURE_SOURCE) {
+    $params.HostBearerSource = $env:FIXTURE_SOURCE
+} else {
+    $params.CreateLocalServiceBearer = $true
+}
+try {
+    & $env:FIXTURE_SCRIPT @params
+} catch {
+    $cause = $_.Exception.GetBaseException()
+    $line = $_.InvocationInfo.ScriptLineNumber
+    $trace = [regex]::Matches($_.ScriptStackTrace, 'materialize_credentials\.ps1: line (\d+)')
+    $lines = @($trace | ForEach-Object { $_.Groups[1].Value }) -join ','
+    [Console]::Error.WriteLine("materializer $($cause.GetType().FullName) HRESULT=$($cause.HResult) line=$line stack=$lines")
+    exit $cause.HResult
+}
+"""
+        return subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "RemoteSigned",
+                "-Command",
+                runner,
+            ],
+            env={
+                **os.environ,
+                "FIXTURE_ROOT": str(prefix),
+                "FIXTURE_NAME": self.service,
+                "FIXTURE_SCRIPT": str(SCRIPT),
+                "FIXTURE_SOURCE": str(source) if source is not None else "",
+            },
+            capture_output=True,
+            encoding="mbcs",
+            timeout=45,
+        )
+
     def test_generated_identity_is_private_and_readable_by_gateway(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             prefix = Path(temporary)
-            result = subprocess.run(
-                [
-                    "powershell.exe",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "RemoteSigned",
-                    "-File",
-                    str(SCRIPT),
-                    "-Prefix",
-                    str(prefix),
-                    "-ServiceName",
-                    self.service,
-                    "-CreateLocalServiceBearer",
-                ],
-                capture_output=True,
-                encoding="mbcs",
-            )
-            self.assertEqual(result.returncode, 0, "credential owner helper failed")
+            result = self.invoke(prefix)
+            self.assertEqual(result.returncode, 0, result.stderr)
             receipt = json.loads(result.stdout.lstrip("\ufeff"))
             self.assertEqual(len(receipt["credentials"]), 1)
             self.assertEqual(receipt["credentials"][0]["label"], "local-service-bearer")
@@ -91,6 +117,7 @@ class WindowsLocalIdentityTests(unittest.TestCase):
     def test_locked_source_failure_removes_private_temporary_file(self) -> None:
         import win32con
         import win32file
+        import winerror
 
         with tempfile.TemporaryDirectory() as temporary:
             prefix = Path(temporary)
@@ -106,30 +133,16 @@ class WindowsLocalIdentityTests(unittest.TestCase):
                 None,
             )
             try:
-                command = [
-                    "powershell.exe",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "RemoteSigned",
-                    "-File",
-                    str(SCRIPT),
-                    "-Prefix",
-                    str(prefix),
-                    "-ServiceName",
-                    self.service,
-                    "-HostBearerSource",
-                    str(source),
-                ]
-                result = subprocess.run(command, capture_output=True)
+                result = self.invoke(prefix, source)
             finally:
                 handle.Close()
-            self.assertNotEqual(result.returncode, 0)
+            sharing = winerror.HRESULT_FROM_WIN32(winerror.ERROR_SHARING_VIOLATION)
+            self.assertEqual(result.returncode, sharing & 0xFFFFFFFF, result.stderr)
             self.assertTrue((prefix / "credentials").is_dir())
             self.assertFalse(list((prefix / "credentials").glob(".host-bearer.tmp-*")))
             self.assertFalse((prefix / "credentials/host-bearer").exists())
-            retry = subprocess.run(command, capture_output=True)
-            self.assertEqual(retry.returncode, 0, "same source must succeed after unlock")
+            retry = self.invoke(prefix, source)
+            self.assertEqual(retry.returncode, 0, retry.stderr)
             self.assertEqual((prefix / "credentials/host-bearer").read_bytes(), source.read_bytes())
 
 
