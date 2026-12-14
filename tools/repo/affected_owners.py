@@ -563,7 +563,10 @@ def owners_for_paths(
     }.isdisjoint(normalized)
     # The catalog runs uv --locked --only-group reasoning in Composition
     # without building or importing the Composition package.
-    reasoning_input_changed = not {
+    # ELE capture also consumes the native Git batch reader. The separate
+    # source-history producer remains exclusive to Composition.
+    catalog_input_changed = not {
+        "tools/repo/source_content_facets.py",
         "packages/composition/pyproject.toml", "packages/composition/uv.lock",
     }.isdisjoint(normalized)
     episode_input_changed = not _EPISODE_PRODUCT_INPUTS.isdisjoint(normalized)
@@ -584,7 +587,7 @@ def owners_for_paths(
             or (episode_input_changed and owner.root == "studies/experimental-episodes/episode-store/")
             or (data_input_changed and owner.root == "packages/data/")
             or (plugin_input_changed and owner.root == "extensions/ordivon-control-plane/")
-            or (reasoning_input_changed and owner.root == "catalogs/capabilities/")
+            or (catalog_input_changed and owner.root == "catalogs/capabilities/")
             # Tagged Runtime release builds and attests Runtime artifacts.
             or (
                 owner.root == "services/runtime/"
