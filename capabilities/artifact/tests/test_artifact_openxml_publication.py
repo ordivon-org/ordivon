@@ -64,7 +64,7 @@ def test_failed_publication_restores_previous_link(tmp_path):
     current = tmp_path / "current"
     current.symlink_to(Path("generations/old"))
     with (
-        patch.object(m, "MAIN", m.ROOT),
+        patch.object(m, "environment_source_authority", return_value=True),
         patch.object(m, "load_lock", return_value=lock),
         patch.object(m, "nuget_sources", return_value=[]),
         patch.object(

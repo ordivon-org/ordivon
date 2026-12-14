@@ -29,6 +29,19 @@ class AmbiguousPendingReleases(RuntimeError):
 
 _SAFE_SERVICE = re.compile(r"^ordivon-[A-Za-z0-9-]+[.]service$")
 
+def release_budget(config: dict[str, object]) -> tuple[float, float]:
+    values = []
+    for key, default in (("drainSeconds", 30), ("waitSeconds", 60)):
+        value = config.get(key, default)
+        if type(value) not in (int, float):
+            raise RuntimeError(f"{key} must be a finite positive JSON number")
+        try:
+            values.append(operator.DEPLOY["positive_float"](str(value)))
+        except (ValueError, OverflowError, argparse.ArgumentTypeError) as error:
+            raise RuntimeError(f"{key} must be a finite positive JSON number") from error
+    return values[0], values[1]
+
+
 def load_owner_config(path: Path) -> dict[str, object]:
     if not path.is_absolute() or path.is_symlink() or not path.is_file():
         raise RuntimeError("operator config must be an absolute regular file")
@@ -51,6 +64,7 @@ def load_owner_config(path: Path) -> dict[str, object]:
     # The same selection is used by candidate preparation. Authority stays
     # in the independently owned config, not in an Effect's caller payload.
     operator.DEPLOY["pg_operator_release_selection"](value)
+    release_budget(value)
     if not isinstance(value["requiredTools"], list) or not all(
         isinstance(tool, str) and tool in {"runtime.describe", "job.observe", "release.get", "release.apply"}
         for tool in value["requiredTools"]
@@ -67,6 +81,7 @@ def release_effect_to_args(
     # The selected row is the durable intent identity, not an agent-supplied
     # filesystem path or service name. All host authority is operator-owned.
     selection = operator.DEPLOY["pg_operator_release_selection"](config)
+    drain_seconds, wait_seconds = release_budget(config)
     commit = operator.qualify(row["commit_revision"], operator.COMMIT, "release commit")
     effect = operator.qualify(row["effect_id"], operator.EFFECT, "effect ID")
     candidate = operator.DEPLOY["pg_release_candidate_path"](config["sourceRepo"], commit)
@@ -91,8 +106,8 @@ def release_effect_to_args(
         required_tools=config["requiredTools"],
         **selection,
         require_ref=config.get("requiredRef", "origin/main"),
-        drain_seconds=float(config.get("drainSeconds", 30)),
-        wait_seconds=float(config.get("waitSeconds", 60)),
+        drain_seconds=drain_seconds,
+        wait_seconds=wait_seconds,
         lock_file=config["lockFile"],
         systemctl=Path("/usr/bin/systemctl"),
         git=Path("/usr/bin/git"),
@@ -102,6 +117,7 @@ def release_effect_to_args(
 def sweep(config: dict[str, object]) -> int:
     # This importable native entry must not bypass main()'s file qualification.
     operator.DEPLOY["pg_operator_release_selection"](config)
+    release_budget(config)
     dsn = os.environ.get("ORDIVON_PG_RELEASE_OPERATOR_DSN", "")
     if not dsn:
         raise RuntimeError("independent PG operator DSN is unavailable")

@@ -20,7 +20,7 @@ systemd-run --quiet --unit="$U4" --property=Type=simple --property=Restart=no \
   /usr/bin/python3 -m http.server 38080 --bind 127.0.0.1 --directory "$TMP/www"
 for _ in $(seq 1 40); do curl -fsS http://127.0.0.1:38080/ >/dev/null 2>&1 && break; sleep 0.1; done
 curl -fsS http://127.0.0.1:38080/ >/dev/null
-if ss -ltn6 | grep -q ':38080 '; then
+if ss -ltn6 | grep ':38080 ' >/dev/null; then
   echo 'unexpected IPv6 listener on :38080' >&2
   exit 1
 fi
@@ -29,7 +29,7 @@ cat >"$TMP/pref6.json" <<'JSON'
 JSON
 sing-box check -c "$TMP/pref6.json"
 systemd-run --quiet --unit="$S6" --property=Type=simple --property=Restart=no /usr/bin/sing-box run -c "$TMP/pref6.json"
-for _ in $(seq 1 50); do ss -ltn | grep -q '127.0.0.1:28084' && break; sleep 0.1; done
+for _ in $(seq 1 50); do ss -ltn | grep '127.0.0.1:28084' >/dev/null && break; sleep 0.1; done
 m6=$(curl --fail --silent --show-error --proxy http://127.0.0.1:28084 --connect-timeout 3 --max-time 10 \
   -o "$TMP/out6" -w 'rc=%{exitcode} http=%{http_code} time=%{time_total}' http://fallback.test:38080/)
 grep -qx fallback-ok "$TMP/out6"
@@ -41,7 +41,7 @@ systemd-run --quiet --unit="$U6" --property=Type=simple --property=Restart=no \
   /usr/bin/python3 -m http.server 38081 --bind ::1 --directory "$TMP/www"
 for _ in $(seq 1 40); do curl -g -fsS 'http://[::1]:38081/' >/dev/null 2>&1 && break; sleep 0.1; done
 curl -g -fsS 'http://[::1]:38081/' >/dev/null
-if ss -ltn4 | grep -q ':38081 '; then
+if ss -ltn4 | grep ':38081 ' >/dev/null; then
   echo 'unexpected IPv4 listener on :38081' >&2
   exit 1
 fi
@@ -50,7 +50,7 @@ cat >"$TMP/pref4.json" <<'JSON'
 JSON
 sing-box check -c "$TMP/pref4.json"
 systemd-run --quiet --unit="$S4" --property=Type=simple --property=Restart=no /usr/bin/sing-box run -c "$TMP/pref4.json"
-for _ in $(seq 1 50); do ss -ltn | grep -q '127.0.0.1:28085' && break; sleep 0.1; done
+for _ in $(seq 1 50); do ss -ltn | grep '127.0.0.1:28085' >/dev/null && break; sleep 0.1; done
 m4=$(curl --fail --silent --show-error --proxy http://127.0.0.1:28085 --connect-timeout 3 --max-time 10 \
   -o "$TMP/out4" -w 'rc=%{exitcode} http=%{http_code} time=%{time_total}' http://fallback.test:38081/)
 grep -qx fallback-ok "$TMP/out4"

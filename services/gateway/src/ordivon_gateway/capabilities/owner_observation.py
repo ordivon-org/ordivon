@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from ..contracts import status_arguments
 from ..logic.owner_protocol import OwnerToolCaller, _configured
 
 OwnerStatusResult = tuple[dict[str, Any] | None, str | None]
@@ -55,6 +56,8 @@ class OwnerStatusObserver:
             value: OwnerStatusResult = (None, None)
             self.runtime_cache[owner_id] = value
             return value
-        value = await self.observe(owner_id, "runtime.describe", {"schemaVersion": 1})
+        value = await self.observe(
+            owner_id, "runtime.describe", status_arguments("runtime.describe")
+        )
         self.runtime_cache[owner_id] = value
         return value

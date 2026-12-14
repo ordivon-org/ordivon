@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import errno
 import ctypes
-import fcntl
 import hashlib
 import json
 import math
@@ -2018,6 +2017,10 @@ def write_json_atomic(path: Path, value: object) -> None:
 
 @contextmanager
 def exclusive_lock(path: Path):
+    # Import the POSIX lock only at the physical lock boundary.
+    # Shared receipt/identity readers are also consumed on Windows.
+    import fcntl
+
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+") as handle:
         try:
@@ -2047,6 +2050,10 @@ def rollback_database(args: argparse.Namespace) -> Path:
 
 
 def acquire_exclusive_admission_fence(database: Path):
+    # Import the POSIX lock only at the physical lock boundary.
+    # Shared receipt/identity readers are also consumed on Windows.
+    import fcntl
+
     path = admission_fence_path(database)
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("a+")

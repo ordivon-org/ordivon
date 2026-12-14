@@ -1,46 +1,76 @@
+"""Observe migration recovery boundaries and the current native catalog."""
+from __future__ import annotations
+
+import os
 from pathlib import Path
 
+import psycopg
+import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from mcp import Client
+
+from ordivon_host_v2.mcp_server import build_server
+from ordivon_host_v2.service import REQUIRED_SCHEMA_VERSION
+
 ROOT = Path(__file__).parents[1]
-SRC = ROOT / "src" / "ordivon_host_v2"
-MIGRATION = ROOT / "migrations" / "versions" / "0009_retire_legacy_task_board.py"
+RETIRED_TABLES = frozenset({"board_messages", "task_events", "checkpoints", "tasks", "news_publications"})
+CURRENT_TABLES = frozenset({
+    "actor_refs", "works", "work_snapshots", "work_relations",
+    "spaces", "topics", "messages", "coordination_intents",
+})
 
 
-def test_retirement_removes_legacy_active_modules_and_exports() -> None:
-    for name in ("board.py", "attention.py", "checkpoint_contract.py", "models.py"):
-        assert not (SRC / name).exists()
-    exports = (SRC / "__init__.py").read_text()
-    for name in ("BoardStore", "TaskView", "TaskState", "CheckpointInput", "TaskNotFound"):
-        assert name not in exports
+def test_historical_retirement_recovery_is_not_an_active_downgrade() -> None:
+    # These are retained historical recovery facts, not active schema pins.
+    migrations = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
+    for revision in ("0009", "0011"):
+        migration = migrations.get_revision(revision)
+        with pytest.raises(RuntimeError):
+            migration.module.downgrade()
 
 
-def test_retirement_migration_drops_legacy_tables_and_is_irreversible() -> None:
-    text = MIGRATION.read_text()
-    assert 'revision = "0009"' in text
-    assert 'down_revision = "0008"' in text
-    for table in ("board_messages", "task_events", "checkpoints", "tasks"):
-        assert f"DROP TABLE {table}" in text
-    assert "schema_version=9" in text
-    assert "destructive legacy-retirement boundary" in text
+def test_current_host_surface_excludes_retired_tools() -> None:
+    import asyncio
+
+    async def observe():
+        async with Client(build_server("postgresql://unused.invalid")) as client:
+            names = {tool.name for tool in (await client.list_tools()).tools}
+            assert not any(name.startswith(("task.", "board.", "news.")) for name in names)
+            assert {"work.create", "space.create", "topic.create", "message.post"} <= names
+
+    asyncio.run(observe())
 
 
-def test_active_service_has_no_legacy_storage_references() -> None:
-    text = (SRC / "service.py").read_text()
-    for fragment in ("board_messages", "task_events", "FROM tasks", "FROM checkpoints"):
-        assert fragment not in text
+DSN = os.environ.get("ORDIVON_HOST_V2_TEST_DSN")
 
 
-def test_historical_cutover_reader_is_not_active_host_authority() -> None:
-    mcp = (SRC / "mcp_server.py").read_text() + (SRC / "mcp_tool_registration.py").read_text()
-    assert "legacy_cutover" not in mcp
-    assert "register_social_work_tools" in mcp
-
-def test_external_news_schema_retirement_uses_native_alembic() -> None:
-    migration = ROOT / "migrations" / "versions" / "0011_retire_external_news.py"
-    text = migration.read_text()
-    assert 'revision = "0011"' in text
-    assert 'down_revision = "0010"' in text
-    assert "DROP TABLE news_publications" in text
-    assert "schema_version=11" in text
-    active = "\n".join(p.read_text() for p in SRC.glob("*.py"))
-    assert "FROM news_publications" not in active
-    assert "INTO news_publications" not in active
+@pytest.mark.skipif(not DSN, reason="requires native disposable PostgreSQL")
+@pytest.mark.usefixtures("host_test_db_ready")
+def test_current_native_schema_has_no_retired_dependency() -> None:
+    # Observe the current physical catalog, never a historical SQL spelling.
+    # This test is read-only on the ordinary isolated Host qualification DB.
+    assert DSN is not None
+    with psycopg.connect(DSN) as conn:
+        assert conn.execute("SELECT schema_version FROM host_v2_schema").fetchone() == (
+            REQUIRED_SCHEMA_VERSION,
+        )
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == (
+            f"{REQUIRED_SCHEMA_VERSION:04d}",
+        )
+        tables = {
+            name for (name,) in conn.execute(
+                "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE n.nspname='public' AND c.relkind IN ('r','p')"
+            )
+        }
+        assert CURRENT_TABLES <= tables
+        assert RETIRED_TABLES.isdisjoint(tables)
+        edges = set(conn.execute(
+            "SELECT s.relname,t.relname FROM pg_constraint k "
+            "JOIN pg_class s ON s.oid=k.conrelid JOIN pg_class t ON t.oid=k.confrelid "
+            "JOIN pg_namespace n ON n.oid=s.relnamespace "
+            "WHERE k.contype='f' AND n.nspname='public'"
+        ))
+        assert not any(target in RETIRED_TABLES for source, target in edges if source in CURRENT_TABLES)
+        assert {("work_snapshots", "works"), ("topics", "spaces"), ("messages", "topics")} <= edges

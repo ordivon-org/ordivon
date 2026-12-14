@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.conversation_binding_fixtures import config_temporal as config
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -29,45 +31,6 @@ def spec():
         "campaignId": "campaign:test-browserless",
         "sharedPrompt": "Do bounded work.",
         "roster": [{"agentId": "A01", "roleCard": "Reviewer."}],
-    }
-
-
-def config(root: Path):
-    token = root / "token"
-    token.write_text("secret")
-    return {
-        "schemaVersion": 1,
-        "stateRoot": str(root / "state"),
-        "playwrightPython": "/venv/bin/python",
-        "browserlessSubmitScript": str(ROOT / "scripts/playwright_browserless_chatgpt_submit.py"),
-        "browserlessReconcileScript": str(
-            ROOT / "scripts/playwright_browserless_binding_reconcile.py"
-        ),
-        "browserlessTurnScript": str(ROOT / "scripts/playwright_browserless_turn_once.py"),
-        "browserlessPreflightScript": str(
-            ROOT / "scripts/playwright_browserless_provider_preflight.py"
-        ),
-        "temporalPython": "/temporal/bin/python",
-        "temporalLaunchScript": str(ROOT / "scripts/temporal_agent_automation_launch.py"),
-        "temporalAddress": "127.0.0.1:7233",
-        "temporalNamespace": "default",
-        "temporalTaskQueue": "ordivon-agent-automation",
-        "browserlessHumanHandoffMs": 300000,
-        "waitStableSeconds": 150,
-        "browserlessSessionTimeoutMs": 480000,
-        "browserSubstrate": {
-            "kind": "browserless",
-            "endpoints": [
-                {
-                    "id": "carrier-a",
-                    "websocketEndpoint": "ws://127.0.0.1:3011/chromium",
-                    "httpEndpoint": "http://127.0.0.1:3011",
-                    "operatorHttpEndpoint": "http://127.0.0.1:13111",
-                    "tokenFile": str(token),
-                    "networkNamespace": "surfpath-test",
-                }
-            ],
-        },
     }
 
 
@@ -2337,7 +2300,35 @@ def test_temporal_admission_projects_release_src_into_subprocess_pythonpath():
     assert 'env=temporal_env' in source
 
 
-def test_user_browser_effect_adapter_uses_client_side_gateway_polling_contract():
-    source = (ROOT / "scripts" / "agent_automation_browserless_effects.py").read_text()
-    assert 'wait_ms=' not in source
-    assert 'poll_interval_seconds=0.25' in source
+def test_user_browser_effect_adapter_binds_owner_wait_to_transport_budget(tmp_path, monkeypatch):
+    import agent_automation_browserless_effects as effects
+    from types import SimpleNamespace
+
+    # Execute the actual adapter constructor without opening a browser,
+    # contacting a provider, or loading any credential.
+    for timeout_ms in (1000, 150000):
+        adapter = object.__new__(BrowserlessEffectAdapter)
+        adapter.config = SimpleNamespace(windows_user_browser=SimpleNamespace(
+            gateway_url="http://127.0.0.1:8899/mcp",
+            workspace_id="ws-isolated-fixture",
+            powershell_path=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            driver_path=r"C:\fixture\driver.ps1",
+            proxy_url="http://127.0.0.1:19081",
+            linux_stage_root=tmp_path,
+            windows_stage_root=r"C:\fixture",
+            timeout_ms=timeout_ms,
+        ))
+        monkeypatch.setenv("ORDIVON_AGENT_GATEWAY_BEARER_TOKEN_FILE", str(tmp_path / "unused"))
+        with (
+            mock.patch.object(effects, "OfficialMcpClient", side_effect=lambda *a, **kw: SimpleNamespace(
+                timeout_seconds=kw["timeout_seconds"]
+            )) as client_factory,
+            mock.patch.object(effects, "UserBrowserGatewayController") as controller,
+            mock.patch.object(effects, "WindowsUserBrowserMaterializationTarget"),
+        ):
+            adapter._user_browser_target()
+            port = controller.call_args.args[0]
+            transport_ms = client_factory.call_args.kwargs["timeout_seconds"] * 1000
+            assert 0 < port.observation_wait_ms <= min(5000, transport_ms / 2)
+            assert port.observation_wait_ms == min(5000, timeout_ms // 2)
+            assert port.poll_interval_seconds == 0.25

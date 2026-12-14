@@ -2,7 +2,6 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 PS1=ROOT/"workstation/providers/windows_wsl_service/WindowsWslServiceControlProvider.ps1"
-MAT=ROOT/"workstation/providers/windows_wsl_service/materialize.py"
 
 def test_service_provider_has_fixed_profiles_and_no_arbitrary_shell():
     text=PS1.read_text()
@@ -23,7 +22,18 @@ def test_service_provider_converges_not_blind_restart():
     assert "'start'" in text
     assert "restart" not in text.lower()
 
-def test_materializer_uses_canonical_helper_and_declares_linux_target_node():
-    text=MAT.read_text()
-    assert "single_file_materialization" in text
-    assert '"targetNodeIds": ["linux-local"]' in text
+
+def test_service_observer_batch_and_diagnostic_fixtures():
+    import json
+    import subprocess
+
+    result = subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-File",
+         str(ROOT / "tests/check_wsl_service_observations.ps1")],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    rows = {item["case"]: item for item in map(json.loads, result.stdout.splitlines())}
+    assert rows["unordered"]["calls"] == 1
+    assert rows["transport"]["states"] == ["active", "unknown"]
+    assert rows["ensure"]["calls"] == 2

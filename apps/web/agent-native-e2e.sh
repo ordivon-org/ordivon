@@ -130,17 +130,7 @@ with open(sys.argv[1], encoding="utf-8") as handle:
         raise SystemExit("Keycloak discovery issuer did not match owned fixture")
 PY
 
-chromium_executable="$(
-  find /root/.cache/ms-playwright -path '*/chrome-linux64/chrome' -type f -perm -0100 \
-    2>/dev/null | sort -V | tail -1
-)"
-if [[ -z "$chromium_executable" ]]; then
-  echo "No installed Playwright Chromium executable found." >&2
-  exit 1
-fi
-
 printf '%s\n' 'stage=agent-native-e2e'
-ORDIVON_WEB_CHROMIUM_EXECUTABLE="$chromium_executable" \
 ORDIVON_WEB_AGENT_ISSUER="$issuer" \
 ORDIVON_WEB_AGENT_E2E_PORT="$web_port" \
   /usr/bin/timeout 60 mise exec node@26.12.1 -- node "$root/test/agent-native-e2e.ts"

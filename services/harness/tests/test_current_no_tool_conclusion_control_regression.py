@@ -104,7 +104,10 @@ class P6NoToolConclusionControlTests(unittest.TestCase):
             max_tool_corrections=0,
             max_conclusion_corrections=1,
         )
-        with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
+        with (
+            isolated_harness_schema() as (dsn, schema),
+            PostgresHarnessStore(dsn, schema=schema) as store,
+        ):
             store.create_run(run_contract)
             continuity = EventSourcedRunContinuity(store, run_contract)
             bridge = HarnessAgentBridge(run_contract, continuity)
@@ -165,7 +168,10 @@ class P6NoToolConclusionControlTests(unittest.TestCase):
             max_tool_corrections=0,
             max_conclusion_corrections=1,
         )
-        with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
+        with (
+            isolated_harness_schema() as (dsn, schema),
+            PostgresHarnessStore(dsn, schema=schema) as store,
+        ):
             store.create_run(run_contract)
             continuity = EventSourcedRunContinuity(store, run_contract)
             result = OrdivonAgentLoop(
@@ -226,7 +232,10 @@ class P6NoToolConclusionControlTests(unittest.TestCase):
             max_tool_corrections=0,
             max_conclusion_corrections=1,
         )
-        with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
+        with (
+            isolated_harness_schema() as (dsn, schema),
+            PostgresHarnessStore(dsn, schema=schema) as store,
+        ):
             store.create_run(run_contract)
             continuity = EventSourcedRunContinuity(store, run_contract)
             result = OrdivonAgentLoop(
@@ -277,7 +286,10 @@ class P6NoToolConclusionControlTests(unittest.TestCase):
             max_tool_corrections=1,
             max_conclusion_corrections=1,
         )
-        with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
+        with (
+            isolated_harness_schema() as (dsn, schema),
+            PostgresHarnessStore(dsn, schema=schema) as store,
+        ):
             store.create_run(run_contract)
             continuity = EventSourcedRunContinuity(store, run_contract)
             result = OrdivonAgentLoop(
@@ -342,7 +354,10 @@ class P6NoToolConclusionControlTests(unittest.TestCase):
             max_tool_corrections=1,
             max_conclusion_corrections=1,
         )
-        with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
+        with (
+            isolated_harness_schema() as (dsn, schema),
+            PostgresHarnessStore(dsn, schema=schema) as store,
+        ):
             store.create_run(run_contract)
             continuity = EventSourcedRunContinuity(store, run_contract)
             result = OrdivonAgentLoop(
@@ -402,7 +417,10 @@ class P6NoToolConclusionControlTests(unittest.TestCase):
             max_tool_corrections=1,
             max_conclusion_corrections=1,
         )
-        with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
+        with (
+            isolated_harness_schema() as (dsn, schema),
+            PostgresHarnessStore(dsn, schema=schema) as store,
+        ):
             store.create_run(run_contract)
             continuity = EventSourcedRunContinuity(store, run_contract)
             result = OrdivonAgentLoop(
@@ -455,7 +473,10 @@ class P6NoToolConclusionControlTests(unittest.TestCase):
             max_tool_corrections=0,
             max_conclusion_corrections=1,
         )
-        with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
+        with (
+            isolated_harness_schema() as (dsn, schema),
+            PostgresHarnessStore(dsn, schema=schema) as store,
+        ):
             store.create_run(run_contract)
             continuity = EventSourcedRunContinuity(store, run_contract)
             result = OrdivonAgentLoop(

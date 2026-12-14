@@ -11,10 +11,10 @@ External owners retain preservation semantics:
 - PREMIS/METS, PRONOM and E-ARK profiles retain their native semantics.
 - systemd owns timer/process scheduling; Docker Compose owns local container composition.
 
-## Host Fixity consumer binding LEGO (source profile only)
+## Host Fixity consumer binding (source profile only)
 
-[PV03](planning/lego-plan-r1.json) · [verify_fixity_consumer_binding](scripts/fixity_consumer_contract.py) · [test_verify_source.py](scripts/test_verify_source.py)
+[verify_fixity_consumer_binding](scripts/fixity_consumer_contract.py) · [test_verify_source.py](scripts/test_verify_source.py)
 
-## Source-boundary acceptance LEGO
+## Source-boundary acceptance
 
-[PV00–PV02](planning/lego-plan-r1.json) · [SOURCE_BOUNDARY.json](SOURCE_BOUNDARY.json) · [verify_source.py](scripts/verify_source.py) · [preservation:verify](../../mise.toml)
+[SOURCE_BOUNDARY.json](SOURCE_BOUNDARY.json) · [verify_source.py](scripts/verify_source.py) · [preservation:verify](../../mise.toml)

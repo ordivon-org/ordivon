@@ -183,14 +183,13 @@ a requirement that external natural owners be mirrored as local packages.
 Repository mechanics, `packages/composition/` and
 `extensions/ordivon-control-plane/` are present in the current source.
 The former `meta/next/` source tree and Next Owner are retired; neither
-is present in the tracked source or `tools/repo/owners.toml`. S1/S2
+is present in the tracked source. S1/S2
 references above describe the migration, not a live Next release or
 materialization consumer. A planned S3–S9 destination is not an
 installed capability or a reason to recreate the retired owner.
 
-For source paths and verification tasks, use `tools/repo/owners.toml`,
-`dependency_contracts.toml`, root `mise.toml`, the actual Owner files,
-and current deployment configuration. The 2026-09-28
+`python3 -ESB tools/repo/affected_owners.py --all --format json` lists
+project directories and verification tasks. The 2026-09-28
 `CURRENT_ARCHITECTURE.md` is historical topology evidence, not a source
 of current paths or installed-state authority. Structure R2 does not
 infer a deployed relocation from a target directory.

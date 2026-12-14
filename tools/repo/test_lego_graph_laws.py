@@ -5,8 +5,16 @@ import json
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from tools.repo import check_architecture_docs as module
+from tools.repo.test_architecture_docs import (
+    _copy_formal_issue_sources,
+    _copy_verification_fixture,
+    _record_plan_fixture,
+    formal_issue_inputs,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -44,7 +52,6 @@ def test_network_unconsumed_future_profile_slice_is_retired_without_removing_act
     module.validate_owner_lego_graph(plan)
 
 
-
 def test_network_recursive_consumer_contracts_remain_source_bound_not_installed_truth() -> None:
     # Three independent consumer-facing seams discovered inside the historical
     # N02 data-plane / N05 profile coarse nodes. A source witness is not live truth.
@@ -66,29 +73,20 @@ def test_network_recursive_consumer_contracts_remain_source_bound_not_installed_
         assert (ROOT / "platform/network" / real_source).is_file()
         assert any(edge["from"] == parent and edge["to"] == identity and
                    edge["type"] == relation for edge in plan["edges"])
-    view = module.project_owner_lego_source_graph(ROOT)
-    for identity in expected:
-        ref = f"{relative}#{identity}"
-        vertex = next(item for item in view["vertices"] if item["ref"] == ref)
-        assert vertex["sourceAnchors"]
-        assert vertex["sourceCoverageStanding"] == "DECLARED_SOURCE_MEMBERSHIP_PARTIAL"
-        assert not vertex["unresolvedSourceEvidence"]
-    assert "ACTUAL_CONSUMER" in view["excluded"]["unverifiedFacets"]
-
 
 
 def test_gateway_recursive_source_contracts_are_non_authoritative_and_consumer_bound() -> None:
     """The Gateway's generic R1 has distinct owner routing, observations and effects.
 
     The Windows GW* R2 carrier is a deployment profile, not another source
-    identity for G00-G08. These source anchors do not assert live effects.
+    identity for G00-G07. These source anchors do not assert live effects.
     """
     relative = "services/gateway/planning/lego-plan-r1.json"
     plan = json.loads((ROOT / relative).read_text(encoding="utf-8"))
     module.validate_owner_lego_graph(plan)
     module.validate_owner_lego_dependencies(plan, "services/gateway")
     identities = {item["id"] for item in plan["nodes"]}
-    assert identities == {"G00", "G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08"}
+    assert identities == {"G00", "G01", "G02", "G03", "G04", "G05", "G06", "G07"}
     assert plan["truthRole"] == "planning-projection-not-project-truth"
     checks = {
         "G01": ("routing.py", "test_gateway_service.py"),
@@ -98,7 +96,6 @@ def test_gateway_recursive_source_contracts_are_non_authoritative_and_consumer_b
         "G05": ("service.py", "test_gateway_service.py"),
         "G06": ("capability_authz.py", "test_capability_authz_middleware.py"),
         "G07": ("access_auth.py", "test_access_auth.py"),
-        "G08": ("research_routes.py", "test_research_capability_resolution.py"),
     }
     for node in plan["nodes"]:
         assert all(node.get(field) for field in (
@@ -111,53 +108,10 @@ def test_gateway_recursive_source_contracts_are_non_authoritative_and_consumer_b
         assert any(path.endswith(test_basename) for path in node["evidence"])
         assert any(e["from"] == "G00" and e["to"] == identity and e["type"] == "COMPOSITION"
                    for e in plan["edges"])
-    view = module.project_owner_lego_source_graph(ROOT)
-    for identity in identities:
-        vertex = next(v for v in view["vertices"] if v["ref"] == f"{relative}#{identity}")
-        assert vertex["sourceAnchors"] and not vertex["unresolvedSourceEvidence"]
-        assert vertex["sourceCoverageStanding"] == "DECLARED_SOURCE_MEMBERSHIP_PARTIAL"
-    assert "ACTUAL_CONSUMER" in view["excluded"]["unverifiedFacets"]
-    assert "FORMAL_PROOF" in view["excluded"]["unverifiedFacets"]
     broken = copy.deepcopy(plan)
     broken["edges"].append({"from": "G06", "to": "MISSING_PROVIDER", "type": "CONTROL"})
     with pytest.raises(module.ArchitectureDocsError, match="unknown LEGO edge endpoint"):
         module.validate_owner_lego_graph(broken)
-
-
-
-def test_preservation_recursive_profile_bindings_are_source_only_and_fail_closed() -> None:
-    """Qualified local source, storage route and fixity schedule are not AIP truth."""
-    relative = "capabilities/preservation/planning/lego-plan-r1.json"
-    document = json.loads((ROOT / relative).read_text(encoding="utf-8"))
-    module.validate_owner_lego_graph(document)
-    module.validate_owner_lego_dependencies(document, "capabilities/preservation")
-    assert {item["id"] for item in document["nodes"]} == {
-        "PV00", "PV01", "PV02", "PV03",
-    }
-    for node in document["nodes"]:
-        assert all(node[field] for field in (
-            "responsibility", "inputs", "outputs", "behavioralContract", "acceptance",
-            "evidence", "consumerEvidence",
-        ))
-        assert node["state"] == "SOURCE_QUALIFIED_NOT_INSTALLED"
-    assert any(edge["from"] == "PV02" and edge["to"] == "PV03"
-               and edge["type"] == "DEPENDENCY" for edge in document["edges"])
-    boundary = json.loads((ROOT / "capabilities/preservation/SOURCE_BOUNDARY.json")
-                          .read_text(encoding="utf-8"))
-    assert "planning/lego-plan-r1.json" in boundary["includedPaths"]
-    assert "planning/**" not in boundary["includedPaths"]
-    graph = module.project_owner_lego_source_graph(ROOT)
-    for identity in ("PV00", "PV01", "PV02", "PV03"):
-        vertex = next(v for v in graph["vertices"] if v["ref"] == f"{relative}#{identity}")
-        assert vertex["sourceAnchors"] and not vertex["unresolvedSourceEvidence"]
-        assert vertex["sourceCoverageStanding"] == "DECLARED_SOURCE_MEMBERSHIP_PARTIAL"
-    assert "ACTUAL_CONSUMER" in graph["excluded"]["unverifiedFacets"]
-    wrong = copy.deepcopy(document)
-    wrong["edges"].append({
-        "from": "PV03", "to": "PV_NONEXISTENT", "type": "DEPENDENCY",
-    })
-    with pytest.raises(module.ArchitectureDocsError, match="unknown LEGO edge endpoint"):
-        module.validate_owner_lego_graph(wrong)
 
 
 @pytest.mark.parametrize("relative", OWNER_GRAPH_PLANS)
@@ -347,65 +301,70 @@ def test_security_owner_direct_dependency_entry_checks_all_non_dependency_edges(
         module.validate_owner_lego_dependencies(plan, "platform/security")
 
 
-@pytest.mark.parametrize(
-    ("blockers", "status"),
-    [
-        (["RW1", "RW2"], "BLOCKED_ON_RW1_RW2"),
-        (["MISSING_SLICE"], "BLOCKED_ON_MISSING_SLICE"),
-        ([], "BLOCKED_ON_RW1"),
-    ],
-)
-def test_blocked_slice_requires_unresolved_registered_prerequisite(
-    blockers: list[str], status: str,
-) -> None:
-    """A supposedly blocked LEGO must have a real, unfinished dependency."""
-    plan = json.loads((ROOT / OWNER_GRAPH_PLANS[0]).read_text(encoding="utf-8"))
-    target = next(row for row in plan["slices"] if row["id"] == "RW4")
-    target["blockers"] = blockers
-    target["status"] = status
-    with pytest.raises(module.ArchitectureDocsError, match="invalid LEGO blocking prerequisites"):
-        module.validate_owner_lego_graph(plan)
+def _slice_plan(rows: list[dict]) -> dict:
+    return {
+        "schemaVersion": 1,
+        "kind": "ordivon.project-lego-plan",
+        "truthRole": "planning-projection-not-project-truth",
+        "nodes": [{"id": "N", "kind": "source"}],
+        "slices": [{"nodeIds": ["N"], **row} for row in rows],
+    }
 
 
+def test_slice_prerequisite_relation_matches_finite_oracle() -> None:
+    from itertools import permutations, product
 
-@pytest.mark.parametrize("cycle", ("self", "mutual"))
-def test_blocked_slice_dependency_cycle_is_rejected(cycle: str) -> None:
-    """A valid-looking incomplete blocker cannot justify circular deadlock."""
-    plan = json.loads((ROOT / OWNER_GRAPH_PLANS[0]).read_text(encoding="utf-8"))
-    by_id = {item["id"]: item for item in plan["slices"]}
-    if cycle == "self":
-        by_id["RW4"]["status"] = "BLOCKED_ON_RW4"
-        by_id["RW4"]["blockers"] = ["RW4"]
-    else:
-        by_id["RW5"]["status"] = "BLOCKED_ON_RW6"
-        by_id["RW5"]["blockers"] = ["RW6"]
-        by_id["RW6"]["status"] = "BLOCKED_ON_RW5"
-        by_id["RW6"]["blockers"] = ["RW5"]
-    with pytest.raises(module.ArchitectureDocsError, match="cyclic LEGO slice blockers"):
-        module.validate_owner_lego_graph(plan)
+    names = ("A", "B", "C")
+    options = [
+        (state, ()) for state in ("PROPOSED", "COMPLETE", "RETIRED")
+    ] + [
+        ("BLOCKED", tuple(name for i, name in enumerate(names) if mask & (1 << i)))
+        for mask in range(1, 1 << len(names))
+    ]
+    orders = tuple(permutations(names))
+    checked = 0
+    for combination in product(options, repeat=len(names)):
+        states = dict(zip(names, (state for state, _ in combination), strict=True))
+        relation = {(name, ref) for name, (_, refs) in zip(names, combination, strict=True)
+                    for ref in refs}
+        expected = (
+            all(states[ref] not in {"COMPLETE", "RETIRED"} for _, ref in relation)
+            and any(all(order.index(ref) < order.index(name) for name, ref in relation)
+                    for order in orders)
+        )
+        rows = [
+            {"id": name, "status": state, **({"prerequisites": list(refs)} if refs else {})}
+            for name, (state, refs) in zip(names, combination, strict=True)
+        ]
+        for variant in (rows, [
+            {**row, **({"prerequisites": list(reversed(row["prerequisites"]))}
+                       if "prerequisites" in row else {})} for row in reversed(rows)
+        ]):
+            if expected:
+                module.validate_owner_lego_graph(_slice_plan(variant))
+            else:
+                with pytest.raises(module.ArchitectureDocsError):
+                    module.validate_owner_lego_graph(_slice_plan(variant))
+            checked += 1
+    assert checked == 2 * len(options) ** len(names)
 
 
-def test_blocked_slice_rejects_partially_completed_prerequisite() -> None:
-    """Every asserted BLOCKED_ON prerequisite must still be unresolved."""
-    plan = json.loads((ROOT / OWNER_GRAPH_PLANS[0]).read_text(encoding="utf-8"))
-    slices = {item["id"]: item for item in plan["slices"]}
-    assert slices["RW2"]["status"] == "COMPLETE"
-    assert slices["RW4"]["status"] != "COMPLETE"
-    slices["RW5"]["blockers"] = ["RW2", "RW4"]
-    slices["RW5"]["status"] = "BLOCKED_ON_RW2_RW4"
-    with pytest.raises(module.ArchitectureDocsError, match="invalid LEGO blocking prerequisites"):
-        module.validate_owner_lego_graph(plan)
-
-
-def test_registered_runtime_blockers_contain_only_unresolved_prerequisites() -> None:
-    """Do not keep a completed milestone masquerading as a present blocker."""
-    plan = json.loads((ROOT / OWNER_GRAPH_PLANS[0]).read_text(encoding="utf-8"))
-    status = {item["id"]: item["status"] for item in plan["slices"]}
-    for item in plan["slices"]:
-        if item["status"].startswith("BLOCKED_ON_"):
-            assert item["blockers"]
-            assert all(status[dep] != "COMPLETE" for dep in item["blockers"])
-    module.validate_owner_lego_graph(plan)
+@pytest.mark.parametrize("invalid", (
+    {"status": "BLOCKED"},
+    {"status": "BLOCKED", "prerequisites": []},
+    {"status": "BLOCKED", "prerequisites": ["X"]},
+    {"status": "BLOCKED", "prerequisites": ["B", "B"]},
+    {"status": "BLOCKED", "prerequisites": "B"},
+    {"status": "BLOCKED", "prerequisites": [1]},
+    {"status": "BLOCKED", "prerequisites": ["B"], "blockers": ["B"]},
+    {"status": "PROPOSED", "prerequisites": ["B"]},
+    {"status": "BLOCKED_ON_B", "blockers": ["B"]},
+))
+def test_slice_prerequisite_invalid_representation_is_rejected(invalid: dict) -> None:
+    with pytest.raises(module.ArchitectureDocsError):
+        module.validate_owner_lego_graph(_slice_plan([
+            {"id": "A", **invalid}, {"id": "B", "status": "PROPOSED"},
+        ]))
 
 
 @pytest.mark.parametrize("bad_version", [True, 1.0, "1", 2, None])
@@ -436,7 +395,7 @@ def test_direct_owner_dependency_gate_requires_exact_schema_integer(
     (OWNER_GRAPH_PLANS[0], OWNER_GRAPH_PLANS[2], OWNER_GRAPH_PLANS[3],
      "platform/security/planning/lego-plan-r1.json"),
 )
-@pytest.mark.parametrize("illegal_status", ["VERFIED", "BLOCKED", "COMPLTE", "", None, 123])
+@pytest.mark.parametrize("illegal_status", ["VERFIED", "COMPLTE", "", None, 123])
 def test_all_owner_slices_reject_untyped_or_misspelled_state(
     relative: str, illegal_status: object
 ) -> None:
@@ -455,8 +414,7 @@ def test_owner_slice_known_lifecycle_states_remain_well_typed(status: str) -> No
 
 
 DOMAIN_GRAPH_PLANS = (
-    "domains/game/planning/lego-plan-r1.json",
-    "capabilities/media/planning/lego-plan-r1.json",
+    "packages/composition/planning/lego-plan-r1.json",
 )
 
 
@@ -464,8 +422,8 @@ DOMAIN_GRAPH_PLANS = (
 def test_active_domain_owner_plans_are_covered_by_current_repository_graph_admission(
     relative: str,
 ) -> None:
-    """Mature Owner Graph maths must guard Game/Media without domain-specific solvers."""
-    assert relative in module.OWNER_LEGO_PLANS
+    """Mature graph laws must guard remaining ordinary declaration carriers without domain-specific solvers."""
+    assert relative in module.validate_owner_plan_inventory(ROOT)
     plan = json.loads((ROOT / relative).read_text(encoding="utf-8"))
     module.validate_owner_lego_graph(plan)
     module.validate_owner_lego_dependencies(plan, relative.split("/planning/", 1)[0])
@@ -497,8 +455,7 @@ def test_active_domain_owner_dangling_dependency_fails_current_admission(
     (
         "services/runtime/planning/lego-plan-r1.json",
         "services/harness/planning/lego-plan-r1.json",
-        "domains/game/planning/lego-plan-r1.json",
-        "capabilities/media/planning/lego-plan-r1.json",
+        "packages/composition/planning/lego-plan-r1.json",
     ),
 )
 def test_repository_owner_graph_source_bound_before_loading(
@@ -545,54 +502,163 @@ def test_repo_mechanics_owner_plan_is_always_structurally_admitted() -> None:
     ):
         module.validate_repository(ROOT)
 
-def test_current_owner_plan_inventory_is_closed_without_another_registry(
-    tmp_path: Path,
-) -> None:
-    """New plan declarations cannot silently evade registered Owner graph laws."""
-    for relative in (*module.OWNER_LEGO_PLANS, *module.OWNER_LEGO_PLAN_PROJECTIONS):
-        candidate = tmp_path / relative
-        candidate.parent.mkdir(parents=True, exist_ok=True)
-        candidate.write_text("{}")
-    module.validate_owner_plan_inventory(tmp_path)
+def _plan_inventory_fixture(root: Path) -> tuple[str, ...]:
+    ordinary = module.validate_owner_plan_inventory(ROOT)
+    _copy_verification_fixture(root, (*ordinary, *module.OWNER_LEGO_PLAN_PROJECTIONS))
+    return ordinary
 
+
+def test_native_verification_root_is_visible_to_plans_and_issue_census(tmp_path: Path) -> None:
+    from tempfile import mkdtemp
+
+    _plan_inventory_fixture(tmp_path)
+    census, plans = formal_issue_inputs()
+    _copy_formal_issue_sources(tmp_path, census)
+    for issue in census["issues"]:
+        if skill := issue["representation"].get("methodSkill"):
+            target = tmp_path / skill
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((ROOT / skill).read_bytes())
+    gap = next(i for i in census["issues"] if i["registration"]["state"] == "UNREGISTERED")
+    packages = tmp_path / "packages"
+    packages.mkdir(exist_ok=True)
+    project = Path(mkdtemp(prefix="probe-", dir=packages))
+    gap["naturalOwner"] = project.relative_to(tmp_path).as_posix()
+    relative = gap["naturalOwner"] + "/planning/lego-plan-r1.json"
+    plan = tmp_path / relative
+    plan.parent.mkdir(parents=True)
+    plan.write_text("{}")
+    config = project / "mise.toml"
+    config.write_text('[tasks.inspect]\nrun="exit 97"\n')
+    _record_plan_fixture(tmp_path)
+    with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
+        module.validate_owner_plan_inventory(tmp_path)
+    with pytest.raises(module.ArchitectureDocsError, match="undeclared naturalOwner"):
+        module.validate_formal_issue_census(census, plans, root=tmp_path)
+
+    config.write_text('[tasks.verify]\nrun="exit 97"\n')
+    # The provider's inventory and a local edit cannot admit a project.
+    with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
+        module.validate_owner_plan_inventory(tmp_path)
+    with pytest.raises(module.ArchitectureDocsError, match="undeclared naturalOwner"):
+        module.validate_formal_issue_census(census, plans, root=tmp_path)
+    _record_plan_fixture(tmp_path)
+    assert relative in module.validate_owner_plan_inventory(tmp_path)
+    module.validate_formal_issue_census(census, plans, root=tmp_path)
+    with pytest.raises(module.ArchitectureDocsError):
+        module.validate_owner_lego_graph(json.loads(plan.read_text()))
+
+
+@pytest.mark.parametrize("project", ["single", "libs/sample", "libs/planning/sample"])
+def test_plan_inventory_follows_the_exact_project_root(tmp_path: Path, project: str) -> None:
+    ordinary = _plan_inventory_fixture(tmp_path)
+    config = tmp_path / "mise.toml"
+    config.write_text(config.read_text().replace(
+        "config_roots = [", f'config_roots = ["{project}",', 1,
+    ))
+    directory = tmp_path / project
+    directory.mkdir(parents=True)
+    (directory / "mise.toml").write_text('[tasks.verify]\nrun = "exit 97"\n')
+    _record_plan_fixture(tmp_path)
+    assert module.validate_owner_plan_inventory(tmp_path) == ordinary
+
+    relative = project + "/planning/lego-plan-r1.json"
+    plan = tmp_path / relative
+    plan.parent.mkdir()
+    value = {"project": {"sourceEvidence": ["mise.toml"]}}
+    plan.write_text(json.dumps(value))
+    with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
+        module.validate_owner_plan_inventory(tmp_path)
+    _record_plan_fixture(tmp_path)
+    assert set(module.validate_owner_plan_inventory(tmp_path)) == {*ordinary, relative}
+    assert module.validate_owner_lego_source_evidence(tmp_path, relative, value) == {project + "/mise.toml"}
+
+    plan.write_text("{}")
+    with pytest.raises(module.ArchitectureDocsError, match="SourceCut"):
+        module.validate_owner_plan_inventory(tmp_path)
+    plan.unlink()
+    with pytest.raises(module.ArchitectureDocsError, match="missing="):
+        module.validate_owner_plan_inventory(tmp_path)
+
+
+def test_plan_inventory_rejects_live_owner_manifest_drift(tmp_path: Path) -> None:
+    _plan_inventory_fixture(tmp_path)
+    manifest = tmp_path / "tools/repo/owners.toml"
+    manifest.write_text(manifest.read_text() + "\n# uncommitted metadata\n")
+    with pytest.raises(module.ArchitectureDocsError, match="SourceCut"):
+        module.validate_owner_plan_inventory(tmp_path)
+
+
+def test_plan_inventory_rejects_committed_unknown_nested_root(tmp_path: Path) -> None:
+    _plan_inventory_fixture(tmp_path)
+    plan = tmp_path / "libs/planning/absent/planning/lego-plan-r1.json"
+    plan.parent.mkdir(parents=True)
+    plan.write_text("{}")
+    _record_plan_fixture(tmp_path)
+    with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
+        module.validate_owner_plan_inventory(tmp_path)
+
+
+def test_current_owner_plan_inventory_is_closed_without_another_registry(tmp_path: Path) -> None:
+    ordinary = _plan_inventory_fixture(tmp_path)
+    assert module.validate_owner_plan_inventory(tmp_path) == ordinary
     forged = tmp_path / "domains/new-unregistered-owner/planning/lego-plan-r1.json"
     forged.parent.mkdir(parents=True)
     forged.write_text("{}")
     with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
         module.validate_owner_plan_inventory(tmp_path)
+    _record_plan_fixture(tmp_path)
+    with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
+        module.validate_owner_plan_inventory(tmp_path)
     forged.unlink()
-
-    missing = tmp_path / module.OWNER_LEGO_PLANS[0]
+    _record_plan_fixture(tmp_path)
+    missing = tmp_path / ordinary[0]
     missing.unlink()
     with pytest.raises(module.ArchitectureDocsError, match="missing="):
         module.validate_owner_plan_inventory(tmp_path)
+    missing.write_bytes((ROOT / ordinary[0]).read_bytes())
+    # A committed R1 declaration in an existing verification root requires no
+    # second registry entry. The real repository checker still validates it.
+    added = "packages/data/planning/lego-plan-r1.json"
+    target = tmp_path / added
+    assert not target.exists()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("{}")
+    with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
+        module.validate_owner_plan_inventory(tmp_path)
+    _record_plan_fixture(tmp_path)
+    assert set(module.validate_owner_plan_inventory(tmp_path)) == set(ordinary) | {added}
+    with pytest.raises(module.ArchitectureDocsError):
+        module.validate_owner_lego_graph(json.loads(target.read_text()))
+    assert module.validate_owner_plan_inventory(tmp_path) != ()
+    nested = tmp_path / "packages/data"
+    with pytest.raises(module.ArchitectureDocsError, match="cannot read committed plan inventory"):
+        module.validate_owner_plan_inventory(nested)
+
+    target.unlink()
+    target.symlink_to(tmp_path / ordinary[0])
+    _record_plan_fixture(tmp_path)
+    with pytest.raises(module.ArchitectureDocsError, match="escapes SourceCut"):
+        module.validate_owner_plan_inventory(tmp_path)
+
 
 
 def test_owner_r2_r3_plan_carriers_are_not_invisible_to_inventory(tmp_path: Path) -> None:
-    """A newly authored R2/R3 source carrier cannot bypass R1-only glob checks."""
-    for relative in module.OWNER_LEGO_PLANS:
-        candidate = tmp_path / relative
-        candidate.parent.mkdir(parents=True, exist_ok=True)
-        candidate.write_text("{}", encoding="utf-8")
-    for relative in getattr(module, "OWNER_LEGO_PLAN_PROJECTIONS", ()):
-        candidate = tmp_path / relative
-        candidate.parent.mkdir(parents=True, exist_ok=True)
-        candidate.write_text("{}", encoding="utf-8")
-
-    undeclared = tmp_path / "domains/research/planning/lego-plan-r2.json"
-    undeclared.parent.mkdir(parents=True)
-    undeclared.write_text("{}", encoding="utf-8")
+    _plan_inventory_fixture(tmp_path)
+    undeclared = tmp_path / "domains/game/planning/lego-plan-r2.json"
+    undeclared.parent.mkdir(parents=True, exist_ok=True)
+    undeclared.write_text("{}")
+    _record_plan_fixture(tmp_path)
     with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
         module.validate_owner_plan_inventory(tmp_path)
     undeclared.unlink()
-
-    # Once a source carrier is registered, its silent deletion must also fail.
+    _record_plan_fixture(tmp_path)
     for relative in module.OWNER_LEGO_PLAN_PROJECTIONS:
         missing = tmp_path / relative
         missing.unlink()
         with pytest.raises(module.ArchitectureDocsError, match="missing="):
             module.validate_owner_plan_inventory(tmp_path)
-        missing.write_text("{}", encoding="utf-8")
+        missing.write_bytes((ROOT / relative).read_bytes())
 
 
 @pytest.mark.parametrize(
@@ -634,94 +700,6 @@ def test_non_r1_owner_carriers_have_typed_source_envelopes(
 
 def test_actual_repository_owner_plan_inventory_is_source_closed() -> None:
     module.validate_owner_plan_inventory(ROOT)
-
-
-@pytest.mark.parametrize(
-    "relative",
-    (
-        "services/runtime/planning/lego-plan-r1.json",
-        "platform/security/planning/lego-plan-r1.json",
-        "domains/game/planning/lego-plan-r1.json",
-        "capabilities/media/planning/lego-plan-r1.json",
-        "tools/repo/planning/lego-plan-r1.json",
-    ),
-)
-def test_retired_slice_cannot_qualify_an_active_blocking_prerequisite(
-    relative: str,
-) -> None:
-    """A retired producer is not a live unmet prerequisite for an active slice."""
-    plan = json.loads((ROOT / relative).read_text(encoding="utf-8"))
-    producer, consumer = plan["slices"][:2]
-    producer["status"] = "RETIRED"
-    consumer["blockers"] = [producer["id"]]
-    consumer["status"] = f"BLOCKED_ON_{producer['id']}"
-    with pytest.raises(module.ArchitectureDocsError, match="invalid LEGO blocking prerequisites"):
-        module.validate_owner_lego_graph(plan)
-
-
-def test_plan_contract_only_change_rechecks_all_declared_lego(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A changed acceptance contract must not disappear from source impact.
-
-    Existing vertex projection omits slices, acceptance and nextAction.
-    If one Git plan changes only there, all of that plan's contracts require
-    requalification even when no vertex or typed edge appears changed.
-    """
-    import hashlib
-    import subprocess
-
-    root = tmp_path
-    plan_path = "tools/repo/planning/lego-plan-r1.json"
-    target = root / plan_path
-    target.parent.mkdir(parents=True)
-    target.write_text('{"acceptance":"old"}\n', encoding="utf-8")
-
-    def git(*args: str) -> str:
-        return subprocess.check_output(
-            ["git", "-C", str(root), *args], text=True,
-        ).strip()
-
-    git("init", "-q")
-    git("add", ".")
-    git("-c", "user.name=GraphTest", "-c",
-        "user.email=test@example.invalid", "commit", "-qm", "before")
-    before = git("rev-parse", "HEAD")
-    target.write_text('{"acceptance":"stronger"}\n', encoding="utf-8")
-    git("add", ".")
-    git("-c", "user.name=GraphTest", "-c",
-        "user.email=test@example.invalid", "commit", "-qm", "after")
-    after = git("rev-parse", "HEAD")
-
-    refs = [f"{plan_path}#{node}" for node in ("RG1_SOURCE", "RG2_OWNER")]
-    def projected(_root: Path, *, source_revision: str) -> dict:
-        assert _root == root
-        plan_bytes = subprocess.check_output([
-            "git", "--no-replace-objects", "-C", str(root), "show",
-            f"{source_revision}:{plan_path}",
-        ])
-        return {
-            "sourceCut": source_revision,
-            "sourcePlans": [{"path": plan_path,
-                             "sha256": "sha256:" + hashlib.sha256(plan_bytes).hexdigest()}],
-            "vertices": [{"ref": ref, "declaredKind": "contract",
-                           "declaredEvidence": [], "sourceAnchors": []}
-                          for ref in refs],
-            "relations": [],
-        }
-
-    monkeypatch.setattr(module, "project_owner_lego_source_graph", projected)
-    delta = module.project_owner_lego_source_change(
-        before_revision=before, after_revision=after, root=root,
-    )
-    assert delta["changedGitPaths"] == [plan_path]
-    assert delta["sourcePlanChangedPaths"] == [plan_path]
-    assert delta["directChangedRefs"] == refs
-    assert {row["ref"]: row["sourceImpactStanding"]
-            for row in delta["standingByDeclaredNode"]} == {
-                ref: "RECHECK_REQUIRED" for ref in refs
-            }
-    assert delta["proofReuseAdmissible"] is False
 
 
 @pytest.mark.parametrize("surface", ["node", "slice"])
@@ -780,3 +758,56 @@ def test_source_only_authority_claims_reject_truthy_type_smuggling(
     target["effectAuthorized"] = unqualified
     with pytest.raises(module.ArchitectureDocsError, match="source-only LEGO.*authority"):
         module.validate_owner_lego_graph(plan)
+
+def test_artifact_r2_shared_graph_structure_exhaustive_reference_faults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    relative = "capabilities/artifact/planning/lego-plan-r2.json"
+    path = ROOT / relative
+    actual = json.loads(path.read_text(encoding="utf-8"))
+    native_load = module._load_json
+    candidate = actual
+
+    def load(source: Path):
+        return candidate if source == path else native_load(source)
+
+    monkeypatch.setattr(module, "_load_json", load)
+    module.validate_owner_plan_projection_carriers(ROOT)
+    # Every edge endpoint and every slice member is a separate finite obligation.
+    for i, edge in enumerate(actual["edges"]):
+        for field in ("from", "to"):
+            candidate = copy.deepcopy(actual)
+            candidate["edges"][i][field] = "UNKNOWN_VERTEX"
+            with pytest.raises(module.ArchitectureDocsError, match="unknown LEGO edge endpoint"):
+                module.validate_owner_plan_projection_carriers(ROOT)
+    for i, slice_ in enumerate(actual["slices"]):
+        for j in range(len(slice_["nodeIds"])):
+            candidate = copy.deepcopy(actual)
+            candidate["slices"][i]["nodeIds"][j] = "UNKNOWN_VERTEX"
+            with pytest.raises(module.ArchitectureDocsError, match="unknown LEGO slice node"):
+                module.validate_owner_plan_projection_carriers(ROOT)
+
+    candidate = copy.deepcopy(actual)
+    for field in ("nodes", "edges", "slices"):
+        candidate[field].reverse()
+    module.validate_owner_plan_projection_carriers(ROOT)
+
+@settings(max_examples=64, deadline=None, derandomize=True)
+@given(st.data())
+def test_artifact_r2_native_reference_and_permutation_property(data) -> None:
+    plan = json.loads((ROOT / "capabilities/artifact/planning/lego-plan-r2.json").read_text())
+    for key in ("nodes", "edges", "slices"):
+        plan[key] = list(data.draw(st.permutations(plan[key])))
+    validate = module.validate_lego_graph_structure
+    kinds = module.ARTIFACT_R2_RELATION_KINDS
+    validate(plan, relation_kinds=kinds)
+    vertices = {node["id"] for node in plan["nodes"]}
+    missing = data.draw(st.text(min_size=1).filter(lambda x: x not in vertices))
+    boundary = data.draw(st.sampled_from(("edges", "slices")))
+    index = data.draw(st.integers(min_value=0, max_value=len(plan[boundary]) - 1))
+    if boundary == "edges":
+        plan[boundary][index][data.draw(st.sampled_from(("from", "to")))] = missing
+    else:
+        plan[boundary][index]["nodeIds"].append(missing)
+    with pytest.raises(module.ArchitectureDocsError):
+        validate(plan, relation_kinds=kinds)

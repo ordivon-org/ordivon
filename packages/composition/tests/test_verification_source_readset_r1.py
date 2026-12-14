@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from itertools import product
+
 import pytest
 
 from ordivon_composition.cognitive_circuit_r1 import CircuitContractError, canonical_digest
@@ -49,31 +51,30 @@ def _source_readset_fixture(*, complete_second: bool = False):
     return delta, evidence
 
 
-def test_source_readset_impact_reuses_existing_three_valued_selector():
-    delta, evidence = _source_readset_fixture(complete_second=True)
-    result = select_source_readset_impacts(
-        git_source_delta=delta,
-        source_readset_evidence=evidence,
-    )
-    standing = {row["id"]: row["standing"] for row in result["selection"]["standingByObligation"]}
-    assert standing == {
-        "proof:test:a": "RECHECK_REQUIRED",
-        "proof:test:b": "REUSE_CANDIDATE",
-    }
-    assert result["selection"]["unindexedChangeRefs"] == []
-    assert result["proofReuseAdmissible"] is False
-    assert result["selection"]["proofReuseAdmissible"] is False
-
-
-def test_source_readset_impact_preserves_incomplete_unaffected_dependency_as_unknown():
-    delta, evidence = _source_readset_fixture()
-    result = select_source_readset_impacts(
-        git_source_delta=delta,
-        source_readset_evidence=evidence,
-    )
-    standing = {row["id"]: row["standing"] for row in result["selection"]["standingByObligation"]}
-    assert standing["proof:test:a"] == "RECHECK_REQUIRED"
-    assert standing["proof:test:b"] == "UNKNOWN"
+def test_source_readset_impact_follows_three_valued_product_law():
+    # Exhaust every independent changed/completeness bit for the two consumers.
+    for complete_a, complete_b, changed_a, changed_b in product((False, True), repeat=4):
+        delta, evidence = _source_readset_fixture(complete_second=complete_b)
+        evidence["items"][0]["dependenciesComplete"] = complete_a
+        changed = (changed_a, changed_b)
+        complete = (complete_a, complete_b)
+        delta["changedRefs"] = [
+            ref for ref, flag in zip(delta["authorityRefs"], changed, strict=True) if flag
+        ]
+        result = select_source_readset_impacts(
+            git_source_delta=delta, source_readset_evidence=evidence
+        )
+        expected = {
+            item["id"]: "RECHECK_REQUIRED" if dirty else "REUSE_CANDIDATE" if closed else "UNKNOWN"
+            for item, dirty, closed in zip(evidence["items"], changed, complete, strict=True)
+        }
+        assert {
+            row["id"]: row["standing"] for row in result["selection"]["standingByObligation"]
+        } == expected
+        assert result["selection"]["unindexedChangeRefs"] == []
+        assert (
+            result["proofReuseAdmissible"] is result["selection"]["proofReuseAdmissible"] is False
+        )
 
 
 def test_source_readset_namespace_membership_is_explicit_and_selective():

@@ -9,7 +9,12 @@ from psycopg_pool import ConnectionPool
 
 from .canonical_json import canonical_digest
 from .collection_pagination import DEFAULT_COLLECTION_MAX_BYTES
-from .errors import ConflictError, InvalidArgumentError, WorkNotFound
+from .errors import (
+    ConflictError,
+    InvalidArgumentError,
+    WorkNotFound,
+    WorkSnapshotPreconditionFailed,
+)
 from .postgres_bounds import HOST_WIRE_INT_MAX
 from .postgres_connections import HostPostgresConnections
 from .references.actor_refs import ActorReferenceLookup
@@ -230,12 +235,10 @@ class WorkStore(HostPostgresConnections):
                         result,
                     )
                     return result
-            if current_revision != expected_revision:
-                raise ConflictError(
-                    f"expected revision {expected_revision}, current revision is {current_revision}"
+            if current_revision != expected_revision or current["state"] != WorkState.OPEN.value:
+                raise WorkSnapshotPreconditionFailed(
+                    work_ref, expected_revision, current_revision, current["state"], request_digest
                 )
-            if current["state"] != WorkState.OPEN.value:
-                raise ConflictError("terminal work cannot be checkpointed or reopened")
             updated = conn.execute(
                 "UPDATE works SET state=%s,current_revision=%s,current_snapshot_digest=%s,updated_at=clock_timestamp() "
                 "WHERE work_ref=%s AND current_revision=%s AND state='open' RETURNING work_ref",

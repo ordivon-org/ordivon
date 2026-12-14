@@ -141,7 +141,7 @@ tasks:
       - ./consumers/supply-chain/acceptance/docker-rebind-smoke.sh
 
   consumer:supply-chain:verify:
-    desc: Verify deployed SourceCut, positive origin HTTPS, independent upstream no-forward, and Docker proxy binding
+    desc: Verify deployed SourceCut, positive origin HTTPS, independent carrier observation, and Docker proxy binding
     cmds:
       - cmp -s consumers/supply-chain/config/authority.json /etc/network-v2/supply-chain/authority.json
       - cmp -s consumers/supply-chain/config/egress.json /etc/network-v2/supply-chain/egress.json

@@ -70,7 +70,7 @@ def _read_receipt(path: Path) -> dict[str, object]:
         raise ValueError(f"invalid receipt {path}: {error}") from error
     receipt = _require_mapping(payload, str(path))
 
-    if receipt.get("schemaVersion") != RESOURCE_RECEIPT_SCHEMA_VERSION:
+    if _require_u64(receipt.get("schemaVersion"), f"{path}: schemaVersion") != RESOURCE_RECEIPT_SCHEMA_VERSION:
         raise ValueError(f"{path}: schemaVersion must equal {RESOURCE_RECEIPT_SCHEMA_VERSION}")
     task_id = _require_string(receipt.get("taskId"), f"{path}: taskId")
     _require_string(receipt.get("jobId"), f"{path}: jobId")
@@ -78,7 +78,11 @@ def _read_receipt(path: Path) -> dict[str, object]:
     if task_id != attempt_id:
         raise ValueError(f"{path}: taskId must match attemptId")
     launch_digest = _require_string(receipt.get("launchTokenDigest"), f"{path}: launchTokenDigest")
-    if not launch_digest.startswith("sha256:") or len(launch_digest) != 71:
+    if (
+        not launch_digest.startswith("sha256:")
+        or len(launch_digest) != 71
+        or any(char not in "0123456789abcdef" for char in launch_digest[7:])
+    ):
         raise ValueError(f"{path}: launchTokenDigest must be a sha256 digest")
     _require_u64(receipt.get("observedUnixMs"), f"{path}: observedUnixMs")
     if receipt.get("scope") != RESOURCE_RECEIPT_SCOPE:

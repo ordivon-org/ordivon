@@ -10,124 +10,100 @@ from decimal import Decimal
 from fractions import Fraction
 
 import pytest
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 
 from ordivon_host_v2 import social_store
 from ordivon_host_v2.social_store import SocialStore
 
-INVALID_INTEGERS = (
-    True, False, 1.0, 100.0, float("nan"), float("inf"),
-    Decimal("1"), Decimal("NaN"), Fraction(1, 1), "1",
+# Public consumer contracts, not derived from production validation predicates.
+JSON_MAX = 2**53 - 1
+BIGINT_MAX = 2**63 - 1
+CONSUMERS = (
+    ("list_message_relations", ("message:test",), {}, "limit", 1, 500),
+    ("get_space", ("space:test",), {}, "participant_limit", 1, 200),
+    ("get_space", ("space:test",), {}, "topic_limit", 1, 200),
+    ("list_space_subjects", ("space:test",), {}, "limit", 1, 500),
+    ("list_participations", ("space:test",), {}, "limit", 1, 500),
+    ("list_topics", ("space:test",), {}, "limit", 1, 500),
+    ("list_spaces", (), {}, "limit", 1, 200),
+    ("search_messages", ("needle",), {}, "limit", 1, 200),
+    ("resume_topic", ("topic:test",), {}, "limit", 1, 500),
+    ("list_message_relations", ("message:test",), {}, "after_change_sequence", 0, JSON_MAX),
+    ("search_messages", ("needle",), {}, "before_sequence", 1, BIGINT_MAX),
+    ("resume_topic", ("topic:test",), {}, "after_sequence", 0, JSON_MAX),
+    (
+        "ack_topic_cursor",
+        (),
+        {
+            "actor_ref": "actor:agent:test",
+            "topic_ref": "topic:test",
+            "client_request_id": "host-int-contract:ack",
+        },
+        "cursor",
+        0,
+        JSON_MAX,
+    ),
 )
-# Each request exercises one public SQL/projection boundary, without a database.
-LIMIT_CONSUMERS = (
-    ("list_message_relations", ("message:test",), {}, "limit"),
-    ("get_space", ("space:test",), {}, "participant_limit"),
-    ("get_space", ("space:test",), {}, "topic_limit"),
-    ("list_space_subjects", ("space:test",), {}, "limit"),
-    ("list_participations", ("space:test",), {}, "limit"),
-    ("list_topics", ("space:test",), {}, "limit"),
-    ("list_spaces", (), {}, "limit"),
-    ("search_messages", ("needle",), {}, "limit"),
-    ("resume_topic", ("topic:test",), {}, "limit"),
-)
-CURSOR_CONSUMERS = (
-    ("list_message_relations", ("message:test",), "after_change_sequence"),
-    ("search_messages", ("needle",), "before_sequence"),
-    ("resume_topic", ("topic:test",), "after_sequence"),
-)
 
 
-@pytest.mark.parametrize("invalid", INVALID_INTEGERS)
-@pytest.mark.parametrize("operation,args,extras,parameter", LIMIT_CONSUMERS)
-def test_social_query_budget_must_be_exact_integer_before_sql(
-    monkeypatch, invalid: object, operation: str, args: tuple[str, ...],
-    extras: dict[str, object], parameter: str,
-) -> None:
-    def unexpected_connection(*_args, **_kwargs):
-        raise AssertionError("invalid bounded query reached PostgreSQL")
-
-    monkeypatch.setattr(social_store.psycopg, "connect", unexpected_connection)
-    with pytest.raises(ValueError, match="limit"):
-        getattr(SocialStore("postgresql://not-used/host"), operation)(
-            *args, **extras, **{parameter: invalid}
-        )
+class SQLBoundaryReached(RuntimeError):
+    """Sentinel distinguishing a validated request from a rejected one."""
 
 
-@pytest.mark.parametrize("invalid", (*INVALID_INTEGERS, 1 << 63))
-@pytest.mark.parametrize("operation,args,parameter", CURSOR_CONSUMERS)
-def test_social_sequence_cursor_must_be_exact_integer_before_sql(
-    monkeypatch, invalid: object, operation: str, args: tuple[str, ...],
-    parameter: str,
-) -> None:
-    def unexpected_connection(*_args, **_kwargs):
-        raise AssertionError("invalid query cursor reached PostgreSQL")
+@pytest.mark.parametrize("operation,args,extras,parameter,lower,upper", CONSUMERS)
+@settings(max_examples=40, derandomize=True, deadline=None)
+@given(value=st.one_of(st.integers(), st.floats(), st.text(max_size=8), st.none()))
+@example(value=True)
+@example(value=False)
+@example(value=1.0)
+@example(value=100.0)
+@example(value=float("nan"))
+@example(value=float("inf"))
+@example(value=Decimal("1"))
+@example(value=Decimal("NaN"))
+@example(value=Fraction(1, 1))
+@example(value="1")
+@example(value=None)
+@example(value=-1)
+@example(value=0)
+@example(value=1)
+@example(value=200)
+@example(value=201)
+@example(value=500)
+@example(value=501)
+@example(value=JSON_MAX)
+@example(value=JSON_MAX + 1)
+@example(value=BIGINT_MAX)
+@example(value=BIGINT_MAX + 1)
+def test_social_exact_integer_interval_at_sql_boundary(
+    operation, args, extras, parameter, lower, upper, value
+):
+    calls = []
 
-    monkeypatch.setattr(social_store.psycopg, "connect", unexpected_connection)
-    with pytest.raises(ValueError, match=parameter):
-        getattr(SocialStore("postgresql://not-used/host"), operation)(
-            *args, **{parameter: invalid}
-        )
+    def connection(*_args, **_kwargs):
+        calls.append(True)
+        raise SQLBoundaryReached
 
-
-@pytest.mark.parametrize("operation,args,extras,parameter", LIMIT_CONSUMERS)
-def test_social_exact_integer_budget_reaches_normal_sql_boundary(
-    monkeypatch, operation: str, args: tuple[str, ...],
-    extras: dict[str, object], parameter: str,
-) -> None:
-    def expected_connection(*_args, **_kwargs):
-        raise RuntimeError("SQL boundary reached with validated integer")
-
-    monkeypatch.setattr(social_store.psycopg, "connect", expected_connection)
-    with pytest.raises(RuntimeError, match="SQL boundary reached"):
-        getattr(SocialStore("postgresql://not-used/host"), operation)(
-            *args, **extras, **{parameter: 1}
-        )
-
-
-@pytest.mark.parametrize("operation,args,parameter", CURSOR_CONSUMERS)
-def test_social_exact_integer_cursor_reaches_normal_sql_boundary(
-    monkeypatch, operation: str, args: tuple[str, ...], parameter: str,
-) -> None:
-    def expected_connection(*_args, **_kwargs):
-        raise RuntimeError("SQL boundary reached with validated integer")
-
-    monkeypatch.setattr(social_store.psycopg, "connect", expected_connection)
-    with pytest.raises(RuntimeError, match="SQL boundary reached"):
-        getattr(SocialStore("postgresql://not-used/host"), operation)(
-            *args, **{parameter: 1}
-        )
-
-
-@pytest.mark.parametrize("invalid", INVALID_INTEGERS)
-def test_ack_topic_cursor_requires_exact_integer_before_receipt_or_sql(
-    monkeypatch, invalid: object,
-) -> None:
-    def unexpected_connection(*_args, **_kwargs):
-        raise AssertionError("invalid mutation cursor reached SQL/receipt")
-
-    monkeypatch.setattr(social_store.psycopg, "connect", unexpected_connection)
-    store = SocialStore("postgresql://not-used/host")
-    with pytest.raises(ValueError, match="cursor"):
-        store.ack_topic_cursor(
-            actor_ref="actor:agent:test",
-            topic_ref="topic:test",
-            cursor=invalid,
-            client_request_id="host-int-contract:invalid-ack",
-        )
-
-
-def test_ack_topic_cursor_accepts_exact_integer_to_sql_boundary(monkeypatch) -> None:
-    def expected_connection(*_args, **_kwargs):
-        raise RuntimeError("SQL boundary reached with validated integer")
-
-    monkeypatch.setattr(social_store.psycopg, "connect", expected_connection)
-    with pytest.raises(RuntimeError, match="SQL boundary reached"):
-        SocialStore("postgresql://not-used/host").ack_topic_cursor(
-            actor_ref="actor:agent:test",
-            topic_ref="topic:test",
-            cursor=0,
-            client_request_id="host-int-contract:valid-ack",
-        )
+    valid = (type(value) is int and lower <= value <= upper) or (
+        parameter == "before_sequence" and value is None
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(social_store.psycopg, "connect", connection)
+        invoke = getattr(SocialStore("postgresql://not-used/host"), operation)
+        if valid:
+            with pytest.raises(SQLBoundaryReached):
+                invoke(*args, **extras, **{parameter: value})
+            assert calls == [True]
+        else:
+            with pytest.raises(
+                ValueError,
+                match=parameter
+                if parameter != "participant_limit" and parameter != "topic_limit"
+                else "limit",
+            ):
+                invoke(*args, **extras, **{parameter: value})
+            assert calls == []
 
 
 def test_host_search_preserves_cjk_literal_substring_and_english_fts(monkeypatch) -> None:
@@ -158,8 +134,13 @@ def test_host_search_preserves_cjk_literal_substring_and_english_fts(monkeypatch
 
     monkeypatch.setattr(social_store.psycopg, "connect", lambda *_args, **_kw: FakeConnection())
     store = SocialStore("postgresql://not-used/host")
-    for query, mode in (("终端消费", "trigram"), ("中", "strpos"),
-                        ("终端_%#消费", "trigram"), ("LEGO", "fts"), ("中文 LEGO", "fts")):
+    for query, mode in (
+        ("终端消费", "trigram"),
+        ("中", "strpos"),
+        ("终端_%#消费", "trigram"),
+        ("LEGO", "fts"),
+        ("中文 LEGO", "fts"),
+    ):
         observed.clear()
         result = store.search_messages(query)
         assert result["messages"] == []
@@ -176,18 +157,3 @@ def test_host_search_preserves_cjk_literal_substring_and_english_fts(monkeypatch
             assert "websearch_to_tsquery" in sql
             assert args[0] == query
         assert query not in sql  # No user query is interpolated into SQL text.
-
-
-@pytest.mark.parametrize("operation,args,parameter", (
-    ("list_message_relations", ("message:test",), "after_change_sequence"),
-    ("resume_topic", ("topic:test",), "after_sequence"),
-))
-def test_echoed_or_persisted_cursor_still_requires_safe_range(monkeypatch, operation, args, parameter):
-    def unexpected_connection(*_args, **_kwargs):
-        raise AssertionError("invalid cursor reached PostgreSQL")
-
-    monkeypatch.setattr(social_store.psycopg, "connect", unexpected_connection)
-    with pytest.raises(ValueError, match=parameter):
-        getattr(SocialStore("postgresql://not-used/host"), operation)(
-            *args, **{parameter: 1 << 53}
-        )

@@ -34,7 +34,7 @@ const issuerText = env(
   "ORDIVON_WEB_AGENT_ISSUER",
   "http://127.0.0.1:18080/realms/agent-admission-lab",
 );
-const chromiumExecutable = env("ORDIVON_WEB_CHROMIUM_EXECUTABLE");
+const chromiumExecutable = env("ORDIVON_WEB_CHROMIUM_EXECUTABLE", chromium.executablePath());
 // The shell fixture binds its synthetic issuer audience to the same port.
 const webPortText = env("ORDIVON_WEB_AGENT_E2E_PORT", "8791");
 const webPort = /^[1-9][0-9]*$/.test(webPortText) ? Number(webPortText) : NaN;

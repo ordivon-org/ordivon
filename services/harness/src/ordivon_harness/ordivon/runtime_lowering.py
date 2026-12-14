@@ -56,6 +56,7 @@ def _build_workspace_exec_request(
     wait_ms: int = 0,
     stdout_tail_bytes: int = 8_192,
     stderr_tail_bytes: int = 8_192,
+    workspace_read_only: bool = False,
 ) -> dict[str, JsonValue]:
     if not isinstance(executable, str) or not executable or executable != executable.strip():
         raise ValueError("Runtime executable must be non-empty and trimmed")
@@ -114,6 +115,13 @@ def _build_workspace_exec_request(
         "stdoutTailBytes": stdout_tail_bytes,
         "stderrTailBytes": stderr_tail_bytes,
     }
+    if workspace_read_only:
+        # This flag is chosen by the typed observation adapter, not by a model
+        # invoking arbitrary execution. Runtime owns the native read-only lease.
+        # An omitted readPaths intentionally means the entire Workspace.
+        execution = request["execution"]
+        assert isinstance(execution, dict)
+        execution["budget"] = {"scheduling": {"workspaceAccess": {"readOnly": True}}}
     validate_json_value(request)
     return request
 
@@ -303,6 +311,7 @@ def lower_runtime_tool(
                 wait_ms=0,
                 stdout_tail_bytes=65_536,
                 stderr_tail_bytes=stderr_limit_bytes,
+                workspace_read_only=True,
             )
         except ValueError as error:
             raise ToolBridgeError(

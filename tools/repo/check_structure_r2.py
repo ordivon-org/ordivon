@@ -7,6 +7,12 @@ from pathlib import Path
 from typing import Any
 
 
+if __package__:
+    from .selector_source_contract import deployed_source_moves, matches_source_path
+else:
+    from selector_source_contract import deployed_source_moves, matches_source_path
+
+
 class StructureR2Error(ValueError):
     pass
 
@@ -151,6 +157,7 @@ def validate_plan(value: dict[str, Any]) -> None:
         raise StructureR2Error("mappings must be a non-empty list")
     ids: set[str] = set()
     covered_legacy_roots: set[str] = set()
+    former_roots: set[str] = set()
     for mapping in mappings:
         if not isinstance(mapping, dict):
             raise StructureR2Error("every mapping must be an object")
@@ -199,6 +206,16 @@ def validate_plan(value: dict[str, Any]) -> None:
                     f"{mapping_id}: target root is not admitted by Structure R2: {target_root}"
                 )
 
+        if "renamedFrom" in mapping:
+            try:
+                deployed_source_moves(mapping)
+            except ValueError as exc:
+                raise StructureR2Error(f"{mapping_id}: invalid renamedFrom: {exc}") from exc
+            former = mapping["renamedFrom"]
+            if former in former_roots:
+                raise StructureR2Error(f"duplicate renamedFrom: {former}")
+            former_roots.add(former)
+
         if (
             mode == "split"
             and mapping.get("standing") in {"DEPLOYED", "PARTIALLY_DEPLOYED"}
@@ -213,7 +230,7 @@ def validate_plan(value: dict[str, Any]) -> None:
                 placement = _repo_relative_path(
                     placement, field=f"{mapping_id}.currentPlacementPath"
                 )
-                if not any(placement.startswith(target) for target in target_paths):
+                if not any(matches_source_path(placement, target) for target in target_paths):
                     raise StructureR2Error(
                         f"{mapping_id}: placed prefix is outside declared targets: {placement}"
                     )
@@ -234,6 +251,9 @@ def validate_plan(value: dict[str, Any]) -> None:
         expected_standing = "DEPLOYED" if s1b_deployed else "PARTIALLY_DEPLOYED"
         if composition.get("standing") != expected_standing:
             raise StructureR2Error(f"composition standing must be {expected_standing}")
+
+    if any(path in former_roots for item in mappings for path in item["sourcePaths"]):
+        raise StructureR2Error("renamedFrom must not also name a mapped source")
 
     missing_legacy = REQUIRED_LEGACY_ROOTS - covered_legacy_roots
     if missing_legacy:

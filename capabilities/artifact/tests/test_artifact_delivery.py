@@ -2019,55 +2019,39 @@ out.write_text(os.environ.get('SOURCE_DATE_EPOCH','ABSENT'))
         }))
         return request
 
-    def test_pandoc_docx_build_records_and_passes_source_date_epoch(self) -> None:
+    def test_pandoc_docx_source_date_epoch_contract(self) -> None:
         if importlib.util.find_spec("jsonschema") is None:
             self.skipTest("jsonschema is unavailable")
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            pandoc = self._fake_pandoc_docx_builder(root)
-            request = self._document_build_request(root)
-            with mock.patch.dict(os.environ, {"ARTIFACT_PANDOC": str(pandoc), "SOURCE_DATE_EPOCH": "1234567890"}, clear=False):
-                result = DirectPythonOperationProvider().execute_build_stage(request, root / "build")
-            self.assertEqual(result["status"], "PASS", result)
-            fact = result["adapterResult"]["reproducibleBuildEnvironment"]
-            self.assertEqual(fact["name"], "SOURCE_DATE_EPOCH")
-            self.assertTrue(fact["present"])
-            self.assertEqual(fact["value"], "1234567890")
-            self.assertEqual(fact["unixSeconds"], 1234567890)
-            self.assertIn("reproducible-builds.org", fact["standard"])
-            self.assertEqual(Path(result["artifact"]["path"]).read_text(), "1234567890")
-
-    def test_pandoc_docx_build_records_source_date_epoch_absence_without_new_policy_gate(self) -> None:
-        if importlib.util.find_spec("jsonschema") is None:
-            self.skipTest("jsonschema is unavailable")
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            pandoc = self._fake_pandoc_docx_builder(root)
-            request = self._document_build_request(root)
-            with mock.patch.dict(os.environ, {"ARTIFACT_PANDOC": str(pandoc)}, clear=False):
-                os.environ.pop("SOURCE_DATE_EPOCH", None)
-                result = DirectPythonOperationProvider().execute_build_stage(request, root / "build")
-            self.assertEqual(result["status"], "PASS", result)
-            fact = result["adapterResult"]["reproducibleBuildEnvironment"]
-            self.assertFalse(fact["present"])
-            self.assertIsNone(fact["value"])
-            self.assertNotIn("unixSeconds", fact)
-            self.assertEqual(Path(result["artifact"]["path"]).read_text(), "ABSENT")
-
-    def test_pandoc_docx_build_rejects_invalid_source_date_epoch_before_provider_effect(self) -> None:
-        if importlib.util.find_spec("jsonschema") is None:
-            self.skipTest("jsonschema is unavailable")
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            pandoc = self._fake_pandoc_docx_builder(root)
-            request = self._document_build_request(root)
-            with mock.patch.dict(os.environ, {"ARTIFACT_PANDOC": str(pandoc), "SOURCE_DATE_EPOCH": "not-an-epoch"}, clear=False):
-                result = DirectPythonOperationProvider().execute_build_stage(request, root / "build")
-            self.assertEqual(result["status"], "FAIL", result)
-            self.assertEqual(result["adapterResult"]["status"], "FAIL")
-            self.assertIn("SOURCE_DATE_EPOCH", result["adapterResult"]["error"])
-            self.assertTrue(result["adapterResult"]["reproducibleBuildEnvironment"]["present"])
-            self.assertIsNone(result["artifact"])
+        for epoch in (None, "0", "123", "1234567890", "0007", "", "bad", "not-an-epoch", "-1", "1.5", "１２"):
+            with self.subTest(epoch=epoch), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                pandoc = self._fake_pandoc_docx_builder(root)
+                request = self._document_build_request(root)
+                with mock.patch.dict(os.environ, {"ARTIFACT_PANDOC": str(pandoc)}, clear=False):
+                    if epoch is None:
+                        os.environ.pop("SOURCE_DATE_EPOCH", None)
+                    else:
+                        os.environ["SOURCE_DATE_EPOCH"] = epoch
+                    result = DirectPythonOperationProvider().execute_build_stage(request, root / "build")
+                adapter = result["adapterResult"]
+                fact = adapter["reproducibleBuildEnvironment"]
+                self.assertEqual(fact["name"], "SOURCE_DATE_EPOCH")
+                self.assertEqual(fact["present"], epoch is not None)
+                self.assertEqual(fact["value"], epoch)
+                self.assertEqual(fact["standard"], "https://reproducible-builds.org/docs/source-date-epoch/")
+                valid = epoch is None or (epoch.isascii() and epoch.isdecimal())
+                self.assertEqual(result["status"], "PASS" if valid else "FAIL", result)
+                self.assertEqual(adapter["status"], "PASS" if valid else "FAIL")
+                if valid:
+                    self.assertEqual(Path(result["artifact"]["path"]).read_text(), "ABSENT" if epoch is None else epoch)
+                else:
+                    self.assertIn("SOURCE_DATE_EPOCH", adapter["error"])
+                    self.assertIsNone(result["artifact"])
+                    self.assertEqual(list((root / "build").iterdir()), [])
+                if valid and epoch is not None:
+                    self.assertEqual(fact["unixSeconds"], int(epoch))
+                else:
+                    self.assertNotIn("unixSeconds", fact)
 
     def _fake_pandoc(self, root: Path) -> Path:
         path = root / "pandoc"

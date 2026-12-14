@@ -15,7 +15,7 @@ from ordivon_harness.protocol import (
     HarnessToolStepReceipt,
     HarnessToolStepStatus,
 )
-from tests.test_provider_call_protocol import _initial_record
+from tests.provider_call_fixtures import _initial_record
 
 
 def _digest(label: str) -> str:

@@ -16,12 +16,12 @@ def test_shared_coverage_never_promotes_missing_unknown_failed_or_contradictory(
     required = {"decoded", "readback"}
     observed = {"decoded": "PASS"}
     missing = assess_required_statuses(required, observed)
-    assert missing["verificationStatus"] == "UNKNOWN"
+    assert missing["verificationStatus"] == "REQUIRED_EVIDENCE_MISSING"
     assert missing["missing"] == ["readback"]
     assert missing["complete"] is False
 
     not_evaluated = assess_required_statuses(required, {"decoded": "PASS", "readback": "NOT_EVALUATED"})
-    assert not_evaluated["verificationStatus"] == "UNKNOWN"
+    assert not_evaluated["verificationStatus"] == "REQUIRED_CHECKS_NOT_EVALUATED"
     assert not_evaluated["notEvaluated"] == ["readback"]
 
     failed = assess_required_statuses(required, {"decoded": "FAIL", "readback": "PASS"})
@@ -32,14 +32,14 @@ def test_shared_coverage_never_promotes_missing_unknown_failed_or_contradictory(
         required, {"decoded": "PASS", "readback": "PASS"},
         issues=("native pointer does not match",),
     )
-    assert contradicted["verificationStatus"] == "UNKNOWN"
+    assert contradicted["verificationStatus"] == "EVIDENCE_REJECTED"
     assert contradicted["complete"] is False
 
     disputed_failure = assess_required_statuses(
         required, {"decoded": "FAIL", "readback": "PASS"},
         issues=("reported FAIL has no independent matching native witness",),
     )
-    assert disputed_failure["verificationStatus"] == "UNKNOWN"
+    assert disputed_failure["verificationStatus"] == "EVIDENCE_REJECTED"
     assert disputed_failure["failed"] == ["decoded"]
     assert disputed_failure["complete"] is False
 
@@ -83,7 +83,7 @@ def test_v1_legacy_stage_preserves_pass_but_exposes_missing_gate_coverage() -> N
             )
         assert result["status"] == "PASS"
         assert result["profileVerificationComplete"] is False
-        assert result["standingCoverage"]["verificationStatus"] == "UNKNOWN"
+        assert result["standingCoverage"]["verificationStatus"] == "REQUIRED_EVIDENCE_MISSING"
         assert result["standingCoverage"]["missing"] == ["target"]
         assert result["standingCoverage"]["complete"] is False
 
@@ -239,7 +239,7 @@ def test_v1_invalid_failed_receipt_does_not_prove_falsification() -> None:
             )
         assert result["status"] == "FAIL"
         assert result["receipts"]["structural"]["status"] == "FAIL"
-        assert result["standingCoverage"]["verificationStatus"] == "UNKNOWN"
+        assert result["standingCoverage"]["verificationStatus"] == "EVIDENCE_REJECTED"
         assert result["standingCoverage"]["complete"] is False
 
 

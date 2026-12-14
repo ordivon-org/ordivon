@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import unittest
 
+import pytest
+
 from anc_canonical import canonical_digest
 
 from ordivon_harness.ordivon.loop import RunStopCode
@@ -181,6 +183,103 @@ class DomainToolBridgeTests(unittest.TestCase):
         self.assertNotEqual(first.digest, second.digest)
         self.assertFalse(hasattr(first, "select"))
         self.assertFalse(hasattr(first, "granted_digest"))
+
+
+class _ObservationActionBridge:
+    catalog = DomainToolCatalog(
+        domain_id="domain:maze-gate-test",
+        revision="observation-action-v1",
+        tools=tuple(
+            AgentToolDefinition(name, name, {"type": "object", "additionalProperties": False})
+            for name in ("read_workspace", "apply_result", "ungranted_action")
+        ),
+    )
+    bridge_identity = {"bridgeId": "bridge:maze-gate-test"}
+
+    def __init__(self):
+        self.calls = []
+
+    def execute(self, call, *, step_id):
+        self.calls.append(call.name)
+        return HarnessToolObservation(
+            call.tool_call_id, call.name, "observed", {"value": "fixed"}
+        )
+
+
+@pytest.mark.parametrize(
+    "second,tool_budget,no_progress_limit,expected_calls,expected_surface",
+    [
+        ("apply_result", 2, 3, ["read_workspace", "apply_result"], ("apply_result",)),
+        ("read_workspace", 2, 3, ["read_workspace"], ("apply_result",)),
+        ("ungranted_action", 2, 3, ["read_workspace"], ("apply_result",)),
+        ("apply_result", 1, 3, ["read_workspace"], ()),
+    ],
+)
+def test_observation_only_gate_retains_granted_action_not_more_reads(
+    second, tool_budget, no_progress_limit, expected_calls, expected_surface
+):
+    bridge = _ObservationActionBridge()
+    adapter = ScriptedTurnAdapter((
+        _result("maze-read", calls=(AgentToolCall("tool-call:maze-read", "read_workspace", {}),)),
+        _result("maze-action", calls=(AgentToolCall("tool-call:maze-action", second, {}),)),
+        _result("maze-done", conclusion=AgentRunConclusion("candidate_completed", "Fixture result")),
+    ))
+    plan = DomainToolLoopPlan(
+        harness_run_id="harness-run:maze-gate",
+        assignment_id="assignment:maze-gate",
+        context_digest=canonical_digest({"task": "observe then act"}),
+        initial_messages=({"role": "user", "content": "Observe then apply."},),
+        allowed_tools=("read_workspace", "apply_result"),
+        budget=RunBudget(3, tool_budget, 32768, 30000,
+                         max_observation_only_turns=1,
+                         max_no_progress_turns=no_progress_limit),
+    )
+    result = DomainToolLoopRunner(adapter, bridge).run(plan)
+    assert bridge.calls == expected_calls
+    assert tuple(t.name for t in adapter.requests[1].tools) == expected_surface
+    if second == "apply_result" and tool_budget == 2:
+        assert result.stop_code is RunStopCode.CANDIDATE_COMPLETED
+    else:
+        assert result.stop_code is RunStopCode.NO_PROGRESS
+
+
+@pytest.mark.parametrize("no_progress_limit,expected_calls,expected_third_surface", [
+    (1, ["read_workspace", "read_workspace"], ()),
+    (3, ["read_workspace", "read_workspace", "apply_result"], ("apply_result",)),
+])
+def test_no_progress_gate_remains_stronger_than_observation_only_limit(
+    no_progress_limit, expected_calls, expected_third_surface
+):
+    bridge = _ObservationActionBridge()
+    adapter = ScriptedTurnAdapter(tuple(
+        _result(f"maze-strong-{i}", calls=(AgentToolCall(
+            f"tool-call:maze-strong-{i}", name, {},
+        ),))
+        for i, name in enumerate(("read_workspace", "read_workspace", "apply_result"))
+    ) + (_result("maze-strong-done", conclusion=AgentRunConclusion(
+        "candidate_completed", "Fixture result",
+    )),))
+    plan = DomainToolLoopPlan(
+        harness_run_id="harness-run:maze-strong",
+        assignment_id="assignment:maze-strong",
+        context_digest=canonical_digest({"task": "repeated observation"}),
+        initial_messages=({"role": "user", "content": "Observe then apply."},),
+        allowed_tools=("read_workspace", "apply_result"),
+        budget=RunBudget(4, 4, 32768, 30000,
+                         max_observation_only_turns=2,
+                         max_no_progress_turns=no_progress_limit),
+    )
+    result = DomainToolLoopRunner(adapter, bridge).run(plan)
+    assert bridge.calls == expected_calls
+    assert tuple(t.name for t in adapter.requests[2].tools) == expected_third_surface
+    if no_progress_limit == 1:
+        assert result.stop_code is RunStopCode.NO_PROGRESS
+    else:
+        assert result.stop_code is RunStopCode.CANDIDATE_COMPLETED
+        assert tuple(t.name for t in adapter.requests[3].tools) == (
+            "read_workspace", "apply_result",
+        )
+
 
 
 if __name__ == "__main__":

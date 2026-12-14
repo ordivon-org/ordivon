@@ -673,7 +673,7 @@ def test_actual_gateway_to_native_pg_mcp_job_and_artifact() -> None:
                     verify_issuer_adapter,
                 )
                 return
-            request_id, receipt = await verify_direct_execution(gateway)
+            request_id, receipt = await verify_direct_execution(gateway, caller)
             await verify_northbound(
                 gateway,
                 caller,

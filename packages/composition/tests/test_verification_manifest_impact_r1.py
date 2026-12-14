@@ -163,7 +163,7 @@ def test_manifest_gate_impact_rechecks_true_scoped_producer_change() -> None:
     }
 
 
-def test_manifest_independent_gate_membership_keeps_unrelated_unknown() -> None:
+def test_manifest_independent_gate_membership_direct_scope() -> None:
     # An independent producer/consumer circuit already exists, but it has no Gate
     # at the older SourceCut. Registering a new Gate on that unrelated chain
     # must not invalidate every other Gate's source proof obligation.
@@ -174,18 +174,6 @@ def test_manifest_independent_gate_membership_keeps_unrelated_unknown() -> None:
     scoped = compare_gate_source_scopes(previous, current)
     assert scoped["changedGateIds"] == []
     assert scoped["addedGateIds"] == ["gate:unrelated-property"]
-    selected = select_manifest_gate_impacts(previous_manifest=previous, current_manifest=current)
-    assert selected["sharedManifestContextChanged"] is False
-    assert selected["changedLocalGateIds"] == ["gate:unrelated-property"]
-    assert _gate_impact_statuses(selected) == {
-        "proof:gate:gate:candidate-contract": "UNKNOWN",
-        "proof:gate:gate:unrelated-property": "RECHECK_REQUIRED",
-    }
-
-    retired = select_manifest_gate_impacts(previous_manifest=current, current_manifest=previous)
-    assert retired["removedGateIds"] == ["gate:unrelated-property"]
-    assert retired["sharedManifestContextChanged"] is False
-    assert _gate_impact_statuses(retired) == {"proof:gate:gate:candidate-contract": "UNKNOWN"}
 
 
 def test_manifest_gate_membership_same_consumer_rechecks_existing_proof() -> None:

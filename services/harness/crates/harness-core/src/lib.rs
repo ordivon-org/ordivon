@@ -174,22 +174,12 @@ impl<'a> Parser<'a> {
         if self.input.as_bytes().get(self.position) != Some(&b'"') {
             return Err(CanonicalError::InvalidJson);
         }
-        let start = self.position;
-        let mut at = start + 1;
-        let bytes = self.input.as_bytes();
-        while at < bytes.len() {
-            match bytes[at] {
-                b'\\' => at += 2,
-                b'"' => {
-                    let value = serde_json::from_str::<String>(&self.input[start..=at])
-                        .map_err(|_| CanonicalError::InvalidJson)?;
-                    self.position = at + 1;
-                    return Ok(value);
-                }
-                _ => at += 1,
-            }
-        }
-        Err(CanonicalError::InvalidJson)
+        let mut stream = serde_json::Deserializer::from_str(self.remaining()).into_iter::<String>();
+        let Some(Ok(value)) = stream.next() else {
+            return Err(CanonicalError::InvalidJson);
+        };
+        self.position += stream.byte_offset();
+        Ok(value)
     }
     fn parse_integer(&mut self) -> Result<CanonicalValue, CanonicalError> {
         let begin = self.position;
@@ -478,6 +468,38 @@ pub fn canonical_digest_from_json(input: &str) -> Result<String, CanonicalError>
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn string_cursor_consumes_exactly_one_encoded_token() {
+        for text in ["", "文🦀", "a\"\\", "\0\n\t", "\\u0061"] {
+            let token = serde_json::to_string(text).unwrap();
+            for tail in [":1", ",", "]", "}", " \"next\""] {
+                let input = format!("[{token}{tail}");
+                let mut parser = Parser {
+                    input: &input,
+                    position: 1,
+                };
+                assert_eq!(parser.parse_string().unwrap(), text);
+                assert_eq!(parser.remaining(), tail);
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_string_preserves_cursor_and_error_class() {
+        for token in ["", " \"x\"", "\"x\\", r#""\q""#, r#""\ud800""#, "\"a\nb\""] {
+            let input = format!("[{token}");
+            let mut parser = Parser {
+                input: &input,
+                position: 1,
+            };
+            assert_eq!(parser.parse_string(), Err(CanonicalError::InvalidJson));
+            assert_eq!(parser.position, 1);
+        }
+        for input in [r#"{"键""值"}"#, r#"["a""b"]"#, r#""first""second""#] {
+            assert_eq!(loads_strict(input), Err(CanonicalError::InvalidJson));
+        }
+    }
 
     #[test]
     fn rejects_duplicate_unescaped_key() {

@@ -9,7 +9,12 @@ from typing import Any
 import psycopg
 
 from .attention_sql import ATTENTION_DELTA_SQL
-from .collection_pagination import DEFAULT_COLLECTION_MAX_BYTES, bounded_page, validate_max_bytes
+from .collection_pagination import (
+    COLLECTION_MAX_ITEMS,
+    DEFAULT_COLLECTION_MAX_BYTES,
+    bounded_page,
+    validate_max_bytes,
+)
 from .errors import ConflictError, InvalidArgumentError
 from .postgres_bounds import HOST_WIRE_INT_MAX
 from .references.actor_refs import ActorReferenceLookup
@@ -45,7 +50,7 @@ class AttentionDeltaQueries:
 
     @staticmethod
     def _validate_delta_page(*, limit: int, max_bytes: int) -> None:
-        if type(limit) is not int or not 1 <= limit <= 500:
+        if type(limit) is not int or not 1 <= limit <= COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,500]")
         validate_max_bytes(max_bytes)
 
@@ -84,19 +89,25 @@ class AttentionDeltaQueries:
         )
         if after_sequence > high:
             raise ConflictError("after_sequence cannot exceed current change horizon")
-        if after_sequence == high:
+
+        def envelope(last: dict[str, Any] | None, has_more: bool) -> dict[str, Any]:
+            position = int(last["changeSequence"]) if has_more and last is not None else high
             return {
                 "schemaVersion": 1,
                 "kind": "ordivon.host-attention-delta-r1",
                 "actorRef": actor_ref,
                 "afterSequence": after_sequence,
                 "snapshotHighSequence": high,
-                "events": [],
-                "hasMore": False,
-                "nextAfterSequence": high,
+                "hasMore": has_more,
+                "nextAfterSequence": position,
+                "nextCursor": {"actorRef": actor_ref, "afterSequence": position},
                 "rankingApplied": False,
                 "truthBoundary": "rebuildable actor-scoped navigation over owner rows; not inbox truth, priority, assignment, or authority",
             }
+
+        if after_sequence == high:
+            return bounded_page([], max_bytes=max_bytes, collection_key="events",
+                                envelope=envelope, source_has_more=False)
         rows = conn.execute(
             ATTENTION_DELTA_SQL,
             {
@@ -130,21 +141,6 @@ class AttentionDeltaQueries:
                     "navigationRef": row["navigation_ref"],
                 }
             )
-
-        def envelope(last: dict[str, Any] | None, has_more: bool) -> dict[str, Any]:
-            return {
-                "schemaVersion": 1,
-                "kind": "ordivon.host-attention-delta-r1",
-                "actorRef": actor_ref,
-                "afterSequence": after_sequence,
-                "snapshotHighSequence": high,
-                "hasMore": has_more,
-                "nextAfterSequence": int(last["changeSequence"])
-                if has_more and last is not None
-                else high,
-                "rankingApplied": False,
-                "truthBoundary": "rebuildable actor-scoped navigation over owner rows; not inbox truth, priority, assignment, or authority",
-            }
 
         return bounded_page(
             candidates,

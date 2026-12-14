@@ -69,19 +69,6 @@ def test_coordination_intent_is_explicitly_bounded() -> None:
         bad.validate_window()
 
 
-def test_social_graph_migration_does_not_reference_legacy_board_or_tasks() -> None:
-    text = (
-        ROOT / "migrations" / "versions" / "0007_social_work_fabric_social_graph.py"
-    ).read_text()
-    schema = text.split('_SCHEMA_V7_DELTA = r"""', 1)[1].split('"""', 1)[0]
-    assert "REFERENCES tasks" not in schema
-    assert "REFERENCES board_messages" not in schema
-    assert "CREATE TABLE spaces" in schema
-    assert "CREATE TABLE topics" in schema
-    assert "CREATE TABLE messages" in schema
-    assert "CREATE TABLE coordination_intents" in schema
-
-
 def test_social_graph_schema_has_no_authority_priority_or_lock_fields() -> None:
     text = (
         (ROOT / "migrations" / "versions" / "0007_social_work_fabric_social_graph.py")

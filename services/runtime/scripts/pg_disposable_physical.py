@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import os
 import json
-import re
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+if __package__:
+    from . import verify_formal_trace as native
+else:
+    import verify_formal_trace as native
 
 ROOT = Path(__file__).resolve().parents[1]
 # One native Cargo build profile for every PG lane. Selection uses native inventory.
@@ -34,16 +38,13 @@ CARGO_ARGS = (
 # a Windows production Writer or a second persistent test authority.
 WINDOWS_PG_WITNESS_CASE = "windows_pg_bundle_consumer_reads_real_admission_without_claiming_process"
 STAGE_CASE = "historical_pg_stage_is_not_an_admission_authority"
+QUINT_CASE = "pg18_quint_connect_native_refinement"
 
 # Distinct native capability lanes, not an allowlist of PG test names.
 # Every other ignored test in the compiled PG-only Core is part of the
 # disposable PG portfolio, even when its module or business name changes.
 SYSTEMD_ONLY_CASE = "native_systemctl_missing_unit_is_explicit_negative_evidence"
 SEPARATE_LANES = frozenset({STAGE_CASE, WINDOWS_PG_WITNESS_CASE, SYSTEMD_ONLY_CASE})
-
-PG18_LISTED_CASE = re.compile(r"^(\S+): test$", re.M)
-PG18_EXECUTED_CASE = re.compile(r"^test (\S+) \.\.\. ok$", re.M)
-PG18_RESULT = re.compile(r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored;", re.M)
 
 
 def fixture_environment(original: dict[str, str], socket_dir: Path, port: int) -> dict[str, str]:
@@ -75,9 +76,7 @@ def listed_pg18_tests(output: str) -> frozenset[str]:
     and systemd-only lanes. New ordinary ignored tests cannot silently
     escape by changing their names. Duplicate separate lanes fail closed.
     """
-    cases = PG18_LISTED_CASE.findall(output)
-    if not cases or len(cases) != len(set(cases)):
-        raise ValueError("physical PG18 native inventory missing or duplicate")
+    cases = native.listed_native_tests(output)
     excluded = [case for case in cases if case.rsplit("::", 1)[-1] in SEPARATE_LANES]
     if len(excluded) != len({case.rsplit("::", 1)[-1] for case in excluded}):
         raise ValueError("physical PG18 separate lane identity is ambiguous")
@@ -87,28 +86,11 @@ def listed_pg18_tests(output: str) -> frozenset[str]:
     return expected
 
 
-def exact_test_count(output: str, expected: frozenset[str]) -> int:
-    """Require every natively listed test actually pass once, including new modules."""
-    observed = PG18_EXECUTED_CASE.findall(output)
-    summaries = [int(n) for n in PG18_RESULT.findall(output)]
-    if (
-        not expected
-        or len(observed) != len(expected)
-        or len(observed) != len(set(observed))
-        or set(observed) != expected
-        or summaries != [len(expected)]
-    ):
-        raise ValueError(
-            f"physical PG18 result unqualified: expected={len(expected)} observed={len(observed)} summaries={summaries}"
-        )
-    return len(observed)
-
-
 def listed_single_case(output: str, identity: str) -> frozenset[str]:
-    cases = PG18_LISTED_CASE.findall(output)
-    if len(cases) != 1 or cases[0].rsplit("::", 1)[-1] != identity:
+    cases = frozenset(case for case in native.listed_native_tests(output) if case.rsplit("::", 1)[-1] == identity)
+    if len(cases) != 1:
         raise ValueError("physical native Cargo inventory must contain exactly the named witness")
-    return frozenset(cases)
+    return cases
 
 
 def required_pg_physical_witnesses(inventory: frozenset[str]) -> frozenset[str]:
@@ -117,38 +99,29 @@ def required_pg_physical_witnesses(inventory: frozenset[str]) -> frozenset[str]:
     The general inventory remains dynamic; removing one required witness
     must not look green merely because the remaining selected tests pass.
     """
-    if __package__:
-        from .verify_formal_trace import TRACE, native_profile_trace, validate_pg_witnesses, _native_witness_name
-    else:
-        from verify_formal_trace import TRACE, native_profile_trace, validate_pg_witnesses, _native_witness_name
-
-    trace = json.loads(TRACE.read_text(encoding="utf-8"))
-    errors = validate_pg_witnesses(trace)
+    trace = json.loads(native.TRACE.read_text(encoding="utf-8"))
+    errors = native.validate_pg_witnesses(trace)
     if errors:
         raise ValueError("PG formal physical obligations unqualified: " + "; ".join(errors))
     return frozenset(
-        _native_witness_name(row, set(inventory))
-        for row in native_profile_trace(trace, "pg")["conditionalAcceptanceTests"]
+        native._native_witness_name(row, inventory)
+        for row in native.native_profile_trace(trace, "pg")["conditionalAcceptanceTests"]
     )
 
 
-def compile_pg_test_binary(cargo: str, env: dict[str, str]) -> tuple[Path, str]:
+def compile_pg_test_binary(cargo: str, env: dict[str, str], *, quint: bool = False) -> tuple[Path, str]:
     """Build once using Cargo's original artifact identity; no test DSN at build time."""
-    if __package__:
-        from .verify_formal_trace import _native_cargo_test_artifact, sha256
-    else:
-        from verify_formal_trace import _native_cargo_test_artifact, sha256
-
     build_env = dict(env)
     build_env.pop("ORDIVON_PG_TEST_DSN", None)
     build_env.pop("ORDIVON_PG_STAGE_TEST_DSN", None)
+    args = (*CARGO_ARGS[:-1], "quint-model-trace") if quint else CARGO_ARGS
     built = subprocess.run(
-        [cargo, *CARGO_ARGS, "--no-run", "--message-format=json"], cwd=ROOT,
+        [cargo, *args, "--no-run", "--message-format=json"], cwd=ROOT,
         env=build_env, capture_output=True, text=True, timeout=400,
     )
     if built.returncode:
         raise RuntimeError(f"native Cargo compilation failed (exit={built.returncode})")
-    artifact = _native_cargo_test_artifact(built.stdout, "pg")
+    artifact = native._native_cargo_test_artifact(built.stdout, "pg")
     expected_source = ROOT / "crates/ordivon-runtime-core/src/lib.rs"
     if Path(artifact["target"]["src_path"]).resolve() != expected_source.resolve():
         raise ValueError("Cargo emitted an unexpected PG artifact source module")
@@ -161,7 +134,7 @@ def compile_pg_test_binary(cargo: str, env: dict[str, str]) -> tuple[Path, str]:
         or not binary.resolve().is_relative_to(target.resolve())
     ):
         raise ValueError("Cargo emitted PG artifact outside qualified build target")
-    return binary, sha256(binary)
+    return binary, native.sha256(binary)
 
 
 def verify_native_selection(
@@ -169,11 +142,6 @@ def verify_native_selection(
     *, identity: str | None = None,
 ) -> int:
     """List and execute one Cargo-selected libtest artifact without rebuilding."""
-    if __package__:
-        from .verify_formal_trace import sha256
-    else:
-        from verify_formal_trace import sha256
-
     binary, digest = compiled
     # Keep upstream libtest capture enabled: test-body diagnostics are
     # not execution receipts. Ignore inherited opt-out as well as explicit flags.
@@ -181,7 +149,7 @@ def verify_native_selection(
     test_env.pop("RUST_TEST_NOCAPTURE", None)
 
     def unchanged() -> None:
-        if binary.is_symlink() or sha256(binary) != digest:
+        if binary.is_symlink() or native.sha256(binary) != digest:
             raise ValueError("PG native artifact changed after compilation")
 
     def run(*libtest_args: str) -> subprocess.CompletedProcess[str]:
@@ -196,7 +164,7 @@ def verify_native_selection(
 
     # Discover all ignored cases of this exact binary before partitioning.
     # The explicit historical-stage/Windows witness remains a single lane.
-    listed = run(*([identity] if identity is not None else []), "--ignored", "--list")
+    listed = run("--ignored", "--list")
     if listed.returncode:
         raise RuntimeError(f"native libtest inventory failed (exit={listed.returncode})")
     expected = (
@@ -211,7 +179,7 @@ def verify_native_selection(
             print(line[:230])
     if result.returncode:
         raise RuntimeError(f"native PostgreSQL test failed (exit={result.returncode})")
-    count = exact_test_count(result.stdout, expected)
+    count = native.exact_test_count(result.stdout, expected)
     print(f"PG_LIBTEST_ARTIFACT_SHA256={digest}")
     if required:
         print(f"PG_FORMAL_CONDITIONAL_WITNESSES_PASS={len(required)}/{len(required)}")
@@ -220,6 +188,7 @@ def verify_native_selection(
 
 def explicit_lane(lane: str) -> int:
     stage = lane == "--stage"
+    quint = lane == "--quint-physical"
     variable = "ORDIVON_PG_STAGE_TEST_DSN" if stage else "ORDIVON_PG_TEST_DSN"
     if not os.environ.get(variable, "").strip():
         print(f"{variable} is required for PostgreSQL qualification", file=sys.stderr)
@@ -229,11 +198,15 @@ def explicit_lane(lane: str) -> int:
         raise RuntimeError("cargo must be installed")
     env = cargo_environment(os.environ)
     env.pop("ORDIVON_PG_TEST_DSN" if stage else "ORDIVON_PG_STAGE_TEST_DSN", None)
+    if quint and not shutil.which("quint", path=env.get("PATH")):
+        raise RuntimeError("Quint must be provided by the existing pinned formal toolchain")
     count = verify_native_selection(
-        compile_pg_test_binary(cargo, env),
-        env, identity=STAGE_CASE if stage else None,
+        compile_pg_test_binary(cargo, env, quint=quint),
+        env,
+        identity=QUINT_CASE if quint else STAGE_CASE if stage else None,
     )
-    print(f"{'STAGE' if stage else 'PHYSICAL'}_PG18_PASS={count}/{count}")
+    label = "QUINT_PHYSICAL" if quint else "STAGE" if stage else "PHYSICAL"
+    print(f"{label}_PG18_PASS={count}/{count}")
     return 0
 
 
@@ -249,6 +222,7 @@ def run_checked(command: list[str], *, timeout: int = 90) -> None:
 def prepare_harness_python(original: dict[str, str], private_root: Path) -> dict[str, str]:
     """Resolve the real Harness source fixture without using a global Python site."""
     env = dict(original)
+    harness = ROOT.parent / "harness"
     python = env.get("HARNESS_PG_PYTHON", "").strip()
     if not python:
         uv = shutil.which("uv", path=env.get("PATH"))
@@ -257,7 +231,7 @@ def prepare_harness_python(original: dict[str, str], private_root: Path) -> dict
         project_env = private_root / "venv"
         sync_env = {**env, "UV_PROJECT_ENVIRONMENT": str(project_env)}
         result = subprocess.run(
-            [uv, "sync", "--project", str(ROOT.parent / "harness"), "--locked",
+            [uv, "sync", "--project", str(harness), "--locked",
              "--no-default-groups", "--no-install-project"],
             env=sync_env, capture_output=True, text=True, timeout=120,
         )
@@ -267,11 +241,13 @@ def prepare_harness_python(original: dict[str, str], private_root: Path) -> dict
                 f"{result.stderr[-1500:]}"
             )
         python = str(project_env / "bin" / "python")
-    # The original fixture supplies its own source PYTHONPATH. Qualify the
-    # actual dependencies in isolation before creating a PostgreSQL instance.
+    # Match issuer_cases.rs source resolution. Load the actual imports without
+    # invoking the issuer's __main__ or inheriting an operator test DSN.
+    probe_env = {k: v for k, v in env.items() if k not in ("ORDIVON_PG_TEST_DSN", "ORDIVON_PG_STAGE_TEST_DSN")}
     result = subprocess.run(
-        [python, "-I", "-c", "import jsonschema, psycopg, httpx"],
-        env=env, capture_output=True, text=True, timeout=20,
+        [python, "-I", "-B", "-c", "import runpy, sys; sys.path[:0] = sys.argv[1:3]; runpy.run_path(sys.argv[3])",
+         str(harness / "src"), str(harness), str(harness / "tests/original_pg_issuer_native_fixture.py")],
+        env=probe_env, capture_output=True, text=True, timeout=20,
     )
     if result.returncode:
         raise RuntimeError(
@@ -282,7 +258,7 @@ def prepare_harness_python(original: dict[str, str], private_root: Path) -> dict
     return env
 
 
-def main() -> int:
+def main(*, quint: bool = False) -> int:
     if sys.platform != "linux":
         raise RuntimeError("disposable PG18 fixture supports Linux only")
     initdb = shutil.which("initdb")
@@ -290,6 +266,8 @@ def main() -> int:
     cargo = shutil.which("cargo")
     if not all((initdb, pg_ctl, cargo)):
         raise RuntimeError("initdb, pg_ctl and cargo must be installed")
+    if quint and not shutil.which("quint"):
+        raise RuntimeError("Quint must be provided by the existing pinned formal toolchain")
     prefix: list[str] = []
     with (
         tempfile.TemporaryDirectory(prefix="ordivon-pg18-", dir="/var/tmp") as raw,
@@ -347,13 +325,17 @@ def main() -> int:
             dirty = bool(subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"], text=True).strip())
             print(f"sourceCut={source} standing={'DIRTY_UNQUALIFIED' if dirty else 'CLEAN'}")
             fixture_env = fixture_environment(qualified_env, root, port)
-            compiled = compile_pg_test_binary(cargo, fixture_env)
-            n = verify_native_selection(compiled, fixture_env)
-            print(f"DISPOSABLE_PG18_PASS={n}/{n}")
-            n = verify_native_selection(
-                compiled, fixture_env, identity=WINDOWS_PG_WITNESS_CASE
-            )
-            print(f"DISPOSABLE_WINDOWS_PG_WITNESS_PASS={n}/{n}")
+            compiled = compile_pg_test_binary(cargo, fixture_env, quint=quint)
+            if quint:
+                n = verify_native_selection(compiled, fixture_env, identity=QUINT_CASE)
+                print(f"DISPOSABLE_QUINT_PG18_PASS={n}/{n}")
+            else:
+                n = verify_native_selection(compiled, fixture_env)
+                print(f"DISPOSABLE_PG18_PASS={n}/{n}")
+                n = verify_native_selection(
+                    compiled, fixture_env, identity=WINDOWS_PG_WITNESS_CASE
+                )
+                print(f"DISPOSABLE_WINDOWS_PG_WITNESS_PASS={n}/{n}")
         finally:
             if started:
                 run_checked(
@@ -369,9 +351,11 @@ if __name__ == "__main__":
         args = sys.argv[1:]
         if not args:
             raise SystemExit(main())
-        if args in (["--physical"], ["--stage"]):
+        if args == ["--quint"]:
+            raise SystemExit(main(quint=True))
+        if args in (["--physical"], ["--stage"], ["--quint-physical"]):
             raise SystemExit(explicit_lane(args[0]))
-        print("usage: pg_disposable_physical.py [--physical | --stage]", file=sys.stderr)
+        print("usage: pg_disposable_physical.py [--physical | --stage | --quint | --quint-physical]", file=sys.stderr)
         raise SystemExit(2)
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"PG18_VERIFICATION_UNQUALIFIED: {exc}", file=sys.stderr)

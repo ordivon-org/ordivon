@@ -247,7 +247,8 @@ class BrowserlessImagePromotionTests(unittest.TestCase):
             admission.write_text("{}")
 
         @contextlib.contextmanager
-        def fence(commit):
+        def fence(commit, repo):
+            self.assertEqual(repo, promotion.CANONICAL_SOURCE_REPO)
             calls.append(("fence", commit))
             yield was_closed
 

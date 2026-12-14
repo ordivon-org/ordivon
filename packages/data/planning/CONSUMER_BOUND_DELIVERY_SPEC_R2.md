@@ -21,7 +21,7 @@ This is NOT: building a universal data service, migrating storage, adding a new 
 - `packages/data/src/ordivon_data/catalog.py`: selected distribution local observation; `inspect_catalog` inspects full projection, some unrelated malformed checksum shapes reject whole catalog.
 - `packages/data/scripts/inspect_federation.py`: separate CLI consumer for human/automation inspection; no traced non-test internal call by Research. In R1, selected-port CLI admission uses only selected verdicts but parses all catalog entries before selection.
 - `studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/deliver_research.py`: real task-local Research consumer, independent re-open and receipt checks, current outcome `ACCEPTED/HOLD` (qualified input, no causal generalization evidence).
-- `domains/capital/scripts/consume_crypto_public_shadow_product_r1.py`: Capital native independent shadow consumer, not automatic financial execution.
+- `domains/finance/scripts/consume_crypto_public_shadow_product_r1.py`: Capital native independent shadow consumer, not automatic financial execution.
 - Existing `packages/data/formal/{DataProduct,DataPublication,DataMultiVersion}.lean`: abstract laws, no automatic Python or installed-filesystem refinement.
 - Existing `mise run data:verify` = Data unit + lifecycle pytest + Research task-local suite. `mise run data:formal:verify` = Lean + bounded CrossHair.
 

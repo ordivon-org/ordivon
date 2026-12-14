@@ -31,10 +31,14 @@ class NativeClaimFixture:
         self.lost_reserve_reply = False
         self.response_gap = False
         self.fail_reserve_without_commit = False
+        self.opening = False
 
     def call_tool(self, name, arguments):
         if name == "workspace.get":
             assert arguments["workspaceId"] == self.workspace_id
+            if self.opening:
+                return True, {"error": {"code": "WORKSPACE_STATE_MISMATCH",
+                                        "commitState": "not_committed"}}
             return False, {"workspaceId": self.workspace_id, "sourceStateDigest": self.source_digest,
                            "activeJobIds": []}
         if name == "workspace.claim.get":
@@ -132,6 +136,26 @@ class NativeWorkspaceClaimBirthTests(PostgresAgentRunCase, unittest.TestCase):
         )
         return run, binding
 
+    def test_committed_claim_without_published_workspace_cannot_birth_run(self):
+        from ordivon_harness.postgres_store import PostgresHarnessStore
+
+        native = NativeClaimFixture()
+        value = contract("combined-birth-opening", tools=True)
+        claim = WorkspaceRunClaim(value, native.workspace_id, native)
+        original = claim.reserve_or_recover()
+        native.opening = True
+        with self.assertRaises(HarnessWorkspaceAdmissionUnavailable):
+            self._create("combined-birth-opening", native)
+        with PostgresHarnessStore(self.pg_dsn, schema=self.pg_schema) as store:
+            with self.assertRaises(KeyError):
+                store.load_run(value.harness_run_id)
+        self.assertEqual(native.claim["claimId"], original["claimId"])
+        self.assertEqual(native.reserve_count, 1)
+        native.opening = False
+        run, _ = self._create("combined-birth-opening", native)
+        self.assertEqual(run.harness_run_id, value.harness_run_id)
+        self.assertEqual(native.reserve_count, 1)
+
     def test_active_run_after_terminal_job_keeps_mutable_workspace(self):
         native = NativeClaimFixture()
         value = contract("physical-pin", tools=True)
@@ -178,53 +202,22 @@ class NativeWorkspaceClaimBirthTests(PostgresAgentRunCase, unittest.TestCase):
                 workspace_claim_client=native,
             )
 
-    def test_original_workspace_never_releases_from_caller_ack_or_callback(self):
+    def test_ordinary_run_completion_never_releases_original_workspace(self):
         native = NativeClaimFixture()
         run, _ = self._create("release", native)
-        calls: list[str] = []
-
-        def caller_self_certified(_source, _ack):
-            calls.append("unsafe-caller-verifier-invoked")
-            return True
-
-        # Even a trivial unconditional True must not be invoked; normal
-        # Harness Run code has no independently authenticated finalizer.
-        with self.assertRaisesRegex(
-            HarnessWorkspaceAdmissionUnavailable, "remains HELD",
-        ):
-            run.release_workspace_after_delivery(
-                recipient_ack={}, verify_delivered_and_drained=caller_self_certified,
-            )
-        self.assertEqual(calls, [])
+        self.assertFalse(hasattr(run, "release_workspace_after_delivery"))
         self.assertEqual(native.claim["state"], "held")
 
         result = run.run(({"role": "user", "content": "finish"},))
         self.assertEqual(result.loop_result.stop_code.value, "candidate_completed")
         finalization = run.inspect_finalization_source()
         self.assertEqual(finalization["sourceStanding"], "source-settled")
+        self.assertEqual(native.claim["state"], "held")
         with tempfile.TemporaryDirectory() as tmp:
-            destination = Path(tmp) / "not-real-domain-recipient.txt"
-            destination.write_text("caller-controlled accepted bytes", encoding="utf-8")
-            ack = {
-                "harnessRunId": run.harness_run_id,
-                "runReceiptDigest": finalization["runReceiptDigest"],
-                "accepted": True,
-                "outputDigest": canonical_digest({"bytes": destination.read_text()}),
-            }
-            for verifier in (caller_self_certified, lambda _source, _ack: True):
-                with self.assertRaisesRegex(
-                    HarnessWorkspaceAdmissionUnavailable, "remains HELD",
-                ):
-                    run.release_workspace_after_delivery(
-                        recipient_ack=ack,
-                        verify_delivered_and_drained=verifier,
-                    )
-                self.assertEqual(native.claim["state"], "held")
-                marker = Path(tmp) / "valuable-uncommitted-output.txt"
-                marker.write_text("irreplaceable", encoding="utf-8")
-                self.assertFalse(native.ordinary_close(marker))
-                self.assertEqual(marker.read_text(), "irreplaceable")
-        self.assertEqual(calls, [])
+            marker = Path(tmp) / "valuable-uncommitted-output.txt"
+            marker.write_text("irreplaceable", encoding="utf-8")
+            self.assertFalse(native.ordinary_close(marker))
+            self.assertEqual(marker.read_text(), "irreplaceable")
 
     def test_unconfirmed_reserve_never_exposes_executable_run_and_recovers_same_pg_run(self):
         native = NativeClaimFixture()

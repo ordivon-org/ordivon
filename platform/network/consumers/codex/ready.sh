@@ -9,7 +9,7 @@ proxy=http://127.0.0.1:19982
 systemctl is-active --quiet "$target"
 systemctl is-active --quiet "$proxy_service"
 systemctl is-active --quiet "$relay_service"
-ss -ltn '( sport = :19982 )' | grep -q '127.0.0.1:19982'
+ss -ltn '( sport = :19982 )' | grep '127.0.0.1:19982' >/dev/null
 
 # The proxy policy is the network boundary, not proof the already-running
 # Windows Codex process consumed ~/.codex/.env (loaded on process startup).

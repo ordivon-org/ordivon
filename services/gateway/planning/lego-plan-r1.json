@@ -17,7 +17,9 @@
       "src/ordivon_gateway/capabilities/execution/observations.py",
       "src/ordivon_gateway/logic/execution_refs.py",
       "src/ordivon_gateway/logic/capability_projection.py",
-      "src/ordivon_gateway/logic/owner_protocol.py"
+      "src/ordivon_gateway/logic/owner_protocol.py",
+      "src/ordivon_gateway/security/authorization_targets.py",
+      "src/ordivon_gateway/security/access_auth.py"
     ],
     "consumerLeadExternalSource": "extensions/ordivon-control-plane/mcp.json"
   },
@@ -29,6 +31,12 @@
       "responsibility": "Expose a replaceable, non-authoritative MCP northbound interface for existing Runtime, Host and registered capability providers; adapt but never duplicate their semantic truth.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/mcp_server.py"
+      },
       "inputs": [
         "Authenticated MCP call and explicitly configured owner capability routes."
       ],
@@ -74,6 +82,12 @@
       "responsibility": "Map public capabilities to explicit natural-owner routes while preventing advertised/target identity substitution and implicit expansion of an empty configuration.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/logic/routing.py"
+      },
       "inputs": [
         "Configured CapabilityRoute map or None default catalog, source-owned research capability references."
       ],
@@ -112,6 +126,12 @@
       "responsibility": "Project an on-demand, read-only qualified capability view by observing selected Runtime and Host owners; keep unavailability distinct from missing configuration and never cache owner truth across requests.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/capabilities/discovery.py"
+      },
       "inputs": [
         "Qualified G01 route selection, configured owner endpoints, owner runtime.describe or host.status responses, bounded observation budget."
       ],
@@ -154,6 +174,12 @@
       "responsibility": "Lower execution submit/resolve/get/cancel to the selected Runtime owner and preserve exact Job, request and operation reference identity, including terminal and artifact state uncertainty.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/logic/execution_refs.py"
+      },
       "inputs": [
         "Admitted Runtime execution capability, caller request id / exact public operationRef, provider-defined execution context."
       ],
@@ -213,6 +239,12 @@
       "responsibility": "Route artifact.read to the exact Runtime operation owner while preserving artifact identity and rejecting invented or owner-mismatched artifact evidence.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/capabilities/execution/observations.py"
+      },
       "inputs": [
         "Qualified Runtime operationRef and artifactId, existing Runtime artifact.read provider response."
       ],
@@ -256,6 +288,12 @@
       "responsibility": "Expose stable Host Work/Social/Attention operations as thin northbound read/write routing without recreating Host state or reinterpretation of WorkingCheckpoint schema.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/service.py"
+      },
       "inputs": [
         "Explicit Host continuation/social tool request and opaque owner-managed checkpoint/message or pagination arguments."
       ],
@@ -294,6 +332,12 @@
       "responsibility": "Derive an exact protected Runtime-artifact authorization resource from trusted Gateway operation reference semantics before invoking the existing Security authorizer; reject unknown targets closed.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/security/authorization_targets.py"
+      },
       "inputs": [
         "Verified ingress request state; artifact.read tool name; exact Runtime operationRef/artifactId; trusted Security policy interface."
       ],
@@ -308,6 +352,7 @@
         "Native Security PEP tests cover server-derived resource identity, malformed/foreign references, principal mismatch, denial and unavailable authorizer."
       ],
       "evidence": [
+        "src/ordivon_gateway/security/authorization_targets.py",
         "src/ordivon_gateway/security/capability_authz.py",
         "src/ordivon_gateway/security/authzen_authorizer.py",
         "tests/test_capability_authz_middleware.py",
@@ -343,6 +388,12 @@
       "responsibility": "Verify the declared northbound Cloudflare Access or loopback service identity and inject bounded authenticated request identity for subsequent optional authorization/routing.",
       "authority": "Gateway source projection only",
       "state": "IMPLEMENTED",
+      "nextAction": {
+        "effects": [
+          "read"
+        ],
+        "path": "src/ordivon_gateway/security/access_auth.py"
+      },
       "inputs": [
         "Incoming Gateway request headers, configured verifier issuer/audience/key material or local loopback token file."
       ],
@@ -381,62 +432,6 @@
           "standing": "SOURCE_REQUEST_STATE_CONSUMER_NATIVE_TESTED_NOT_INSTALLED; DYNAMIC_AUTHORITY_AND_FORMAL_REFINEMENT_UNKNOWN"
         }
       ]
-    },
-    {
-      "id": "G08",
-      "label": "ExactResearchSkillRecipeResolution",
-      "kind": "source_bound_resolver",
-      "responsibility": "Resolve a named source-owned research capability into an exact scoped Skill/Tool invocation recipe; unlike G01 route identity and G02 availability this returns binding, not execution.",
-      "authority": "Gateway delegated interface/optional local worker; natural downstream owner retains facts",
-      "state": "IMPLEMENTED",
-      "inputs": [
-        "Capability name, optional Agent/workspace scope",
-        "Current research recipe and optional qualified Skills Owner view"
-      ],
-      "outputs": [
-        "CapabilityResolution with exact Skill ID and resource binding or typed UNKNOWN/error; no invoked Skill effect"
-      ],
-      "behavioralContract": [
-        "Unsupported ordinary execution capabilities do not falsely acquire a composition resolver.",
-        "Absent/unconfigured Skills Owner remains observation UNKNOWN; a resolved recipe does not run it or grant a Tool capability."
-      ],
-      "acceptance": [
-        "test_research_resolve_binds_exact_current_skill_without_executing_it must preserve source/current Skill identity.",
-        "test_research_resolve_preserves_unknown_skills_owner_as_observation_gap must not invent availability."
-      ],
-      "evidence": [
-        "src/ordivon_gateway/logic/research_routes.py",
-        "src/ordivon_gateway/service.py",
-        "src/ordivon_gateway/mcp_server.py",
-        "tests/test_research_capability_resolution.py",
-        "src/ordivon_gateway/capabilities/discovery.py"
-      ],
-      "consumerEvidence": [
-        "src/ordivon_gateway/mcp_server.py",
-        "tests/test_research_capability_resolution.py"
-      ],
-      "dependencies": [],
-      "sharedRefs": [],
-      "mustNotOwn": [
-        "Runtime/Host/Skills semantic truth",
-        "Universal Agent approval or execution authority",
-        "Undeclared installed/currentness guarantees"
-      ],
-      "replacementConditions": [
-        "Preserve exact Skill identity, caller scope, unknown standing and non-executing resolution even if recipe provider changes."
-      ],
-      "formalObligations": [
-        "Bind concrete Skill source digest, caller visibility, effective installed gateway/skill versions before asserting active ability.",
-        "Abstract discovery/resolution does not imply actual Tool/Harness realization."
-      ],
-      "environmentQualification": {
-        "source": "EXACT_SOURCE_CONSUMER_REFERENCES",
-        "configured": "UNKNOWN",
-        "installed": "UNKNOWN",
-        "executed": "SOURCE_TEST_ONLY",
-        "formal": "NOT_ESTABLISHED",
-        "currentness": "SOURCE_CUT_ONLY"
-      }
     }
   ],
   "edges": [
@@ -517,12 +512,6 @@
       "to": "G04",
       "type": "CONTROL",
       "label": "optional narrow Security PEP gates Runtime artifact read"
-    },
-    {
-      "from": "G00",
-      "to": "G08",
-      "type": "COMPOSITION",
-      "label": "Native bounded research resolver; discovery projection does not authorize Skill execution"
     }
   ],
   "slices": [],
@@ -531,8 +520,7 @@
     "Gateway Windows R2 is a separate historical deployment carrier. Its GW* task-planning labels, sourceVersion and historical installed observations are not general Gateway LEGO identity or CURRENTNESS authority.",
     "Gateway external.pull was retired with its SQLite carrier; it is no longer an admitted Owner or alternate Runtime Job store. Live installed SourceCut and provider effects remain separate qualification.",
     "Cross-owner dynamic callers and qualified runtime effects remain UNKNOWN until exact installed Gateway, Runtime, Host, Security, external principal and source-cut receipts are bound.",
-    "Proof obligations: G06 cannot access G04 without trusted G07 principal and exact resource, G03 cannot substitute Runtime Job identity, G02 observation never grants G03 execution; abstract positive examples are not an implementation-wide proof.",
-    "G08 Skills resolution uses a source-side recipe and optional natural Skills owner: current verified binding/version and dynamic Agent consumers UNKNOWN."
+    "Proof obligations: G06 cannot access G04 without trusted G07 principal and exact resource, G03 cannot substitute Runtime Job identity, G02 observation never grants G03 execution; abstract positive examples are not an implementation-wide proof."
   ],
   "doNotOwn": [
     "Runtime Job/Attempt/Artifact physical authority",

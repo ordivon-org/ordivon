@@ -9,8 +9,8 @@ metadata:
 # Finance Paper Risk Review
 
 Natural source owner is Risk CA03. Human-facing instructions live at
-`domains/capital/docs/FINANCE_HUMAN_GUIDE_R1.md`; the authoritative
-CA01–CA10 mapping is `domains/capital/planning/lego-plan-r1.json`.
+`domains/finance/docs/FINANCE_HUMAN_GUIDE_R1.md`; the authoritative
+CA01–CA10 mapping is `domains/finance/planning/lego-plan-r1.json`.
 Do not load unrelated Finance procedures unless the task requires them.
 Do not create another broker, Finance Agent service, ledger or risk engine.
 
@@ -26,7 +26,7 @@ Do not create another broker, Finance Agent service, ledger or risk engine.
    neither creates an account nor synthesizes a valuation:
 
        export ORDIVON_CAPITAL_PAPER_PG_DSN='...dedicated paper-only DSN...'
-       cd domains/capital
+       cd domains/finance
        scripts/run-capability-python -m ordivon_capital.accounting.postgres_paper_close --account ACCOUNT --read-latest
 
    `COMMITTED_PAPER_HEAD` contains the stored receipt and its latest session.
@@ -41,7 +41,7 @@ Do not create another broker, Finance Agent service, ledger or risk engine.
 
 
        export ORDIVON_CAPITAL_PAPER_PG_DSN='...paper-only DSN...'
-       cd domains/capital
+       cd domains/finance
        scripts/run-capability-python -m ordivon_capital.applications.paper_risk_cli --account ACCOUNT --session YYYY-MM-DD --snapshot snapshot.json --binding binding.json
 
    The alternative --receipt FILE reads a caller-provided JSON file
@@ -62,7 +62,7 @@ observations; use `effectiveTailObservationWeight` rather than treating
 statistic into an automated risk-budget approval.
 
 Formal/real-consumer split: run
-`mise run //domains/capital:verify:paper-amounts` for the pinned Lean
+`mise run //domains/finance:verify:paper-amounts` for the pinned Lean
 integer abstraction of NAV conservation, bounded settlement and the
 same-day sale-proceeds exclusion funding identity. Run the native Capital
 Python tests for the actual `value_session` funding behavior. Lean success
@@ -71,18 +71,18 @@ receipt; keep these evidence classes separate. This extends the existing CA07
 Accounting contract instead of registering a duplicate risk/ledger LEGO.
 
 For CA03 gross/net exposure (not Paper settlement), consult the source-adjacent
-`domains/capital/formal/RiskExposureBound.md` and
-`mise run //domains/capital:verify:formal:risk-exposure`. The pinned Lean
+`domains/finance/formal/RiskExposureBound.md` and
+`mise run //domains/finance:verify:formal:risk-exposure`. The pinned Lean
 kernel proves `|net| <= gross` and concatenation laws for arbitrary finite
 **mathematical integer** signed positions. Record `modelProof=PROVED` only
 after observing the proof run; `implementationRefinement=UNKNOWN` for actual
 Python Decimal and `marketDataAuthority=UNKNOWN` without provider evidence.
-Use `mise run //domains/capital:verify` as separate actual Risk consumer
+Use `mise run //domains/finance:verify` as separate actual Risk consumer
 validation, including the precision/cancellation counterexample regressions.
 Do not remove its mixed-position source test on the strength of a
 model-only theorem. No new CA03 implementation, risk service, or Skill is needed.
 
-Qualification: mise run //domains/capital:verify plus actual isolated
+Qualification: mise run //domains/finance:verify plus actual isolated
 PostgreSQL paper receipt readback under disposable
 ORDIVON_CAPITAL_PAPER_PG_TEST_DSN against database ordivon_paper.
 

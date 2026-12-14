@@ -7,14 +7,18 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import os
 import shlex
 import subprocess
 import tempfile
 import tomllib
 import unittest
+from functools import cache
 from pathlib import Path
 from unittest.mock import patch
+
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +29,17 @@ SPEC = importlib.util.spec_from_file_location(
 assert SPEC is not None and SPEC.loader is not None
 formal = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(formal)
+DECLARED_FILES = json.loads((FORMAL / "source-files.json").read_text())
+
+
+@cache
+def _formal_verification_step(workflow: str) -> tuple[str, tuple[str, ...]]:
+    steps = yaml.safe_load(workflow)["jobs"]["root-preflight"]["steps"]
+    step, = (s for s in steps if s.get("name") == "Verify changed core Formal source")
+    run = step["run"]
+    if not isinstance(run, str):
+        raise ValueError("Formal verification step must contain native shell")
+    return run, tuple(sorted(step["env"]))
 
 
 def _verify_formal_task_behavior(run: str) -> None:
@@ -70,13 +85,13 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
             (FORMAL / "mise.toml").read_text(encoding="utf-8")
         )
         self.assertEqual(
-            root["tasks"]["formal:verify"]["run"],
-            "cd tools/formal && mise run verify",
+            root["tasks"]["formal:verify"]["depends"],
+            ["//tools/formal:verify"],
         )
         _verify_formal_task_behavior(formal_tasks["tasks"]["verify"]["run"])
         ci_script = root["tasks"]["repo:ci"]["run"]
         self.assertIn(
-            "python3 -m unittest tools/repo/test_formal_source_contract.py",
+            "uv run --with pyyaml==6.0.3 python -m unittest tools/repo/test_formal_source_contract.py tools/repo/test_dependency_update_ownership.py",
             ci_script,
         )
         # Repo CI performs a bounded source admission, not the entire
@@ -93,7 +108,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
         self.assertIn("theorem newly_live_consumer_defeats_old_negative_witness", text)
         self.assertIn(
             "tools/formal/RecursiveLegoRetirementChallenge.lean",
-            formal.SOURCE_FILES,
+            DECLARED_FILES,
         )
         runner = (FORMAL / "verify.py").read_text(encoding="utf-8")
         self.assertIn("str(retirement_challenge)", runner)
@@ -162,25 +177,30 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
     def test_ci_receipt_tracks_exact_native_formal_consumer_duties(self) -> None:
         """The CI receipt validator must not silently lag new Formal proofs."""
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        def extract(start, stop):
-            self.assertEqual(workflow.count(start), 1)
-            return ast.literal_eval(workflow.split(start, 1)[1].split(stop, 1)[0].strip())
-
-        probes = extract(
-            "          EXPECTED_PROBES = ",
-            "\n          REQUIRED_SOURCE_FILES = ",
+        run, _ = _formal_verification_step(workflow)
+        body = run.split('python3 - "$receipt" <<\'PY\'\n', 1)[1].split('\nPY\n', 1)[0]
+        declared = {node.targets[0].id: ast.literal_eval(node.value)
+                    for node in ast.parse(body).body if isinstance(node, ast.Assign)}
+        probes, tools = declared["EXPECTED_PROBES"], declared["REQUIRED_TOOLS"]
+        source = subprocess.check_output(
+            ["git", "--no-replace-objects", "show", "HEAD:" + declared["SOURCE_SCOPE"]], cwd=ROOT,
         )
-        sources = extract(
-            "          REQUIRED_SOURCE_FILES = ",
-            "\n          REQUIRED_TOOLS = ",
-        )
-        tools = extract(
-            "          REQUIRED_TOOLS = ",
-            "\n\n          def reject_duplicate_keys",
-        )
-        self.assertEqual(set(sources), set(formal.SOURCE_FILES))
+        self.assertEqual(set(json.loads(source)), set(formal.qualified_source_cut()["sourceBlobs"]))
         self.assertEqual(set(tools), set(formal.TOOL_NAMES) | {"leanchecker"})
+        # Every literal native run must have a corresponding consumer duty.
+        # Keep CI's independent expectations for negative and dynamic probes.
+        producer = ast.parse((FORMAL / "verify.py").read_text(encoding="utf-8"))
+        for call in ast.walk(producer):
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                    and call.func.id == "run" and call.args
+                    and isinstance(call.args[0], ast.Constant)):
+                label = call.args[0].value
+                rc = next((ast.literal_eval(k.value) for k in call.keywords
+                           if k.arg == "expected_rc"), 0)
+                self.assertEqual(probes.get(label), rc, label)
         for label, rc in {
+            "Lean kernel Composition claim support and withdrawal": 0,
+            "Leanchecker replays Composition claim support": 0,
             "Lean kernel consumer-owned R2.1 retirement closure challenge": 0,
             "Leanchecker replays R2.1 core declarations": 0,
             "Leanchecker replays R2.1 variation declarations": 0,
@@ -474,43 +494,83 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
     def test_selected_formal_verus_rustup_toolchain_is_provisioned(self) -> None:
         """Cold Linux CI must establish Verus's pinned rustup toolchain."""
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        step = workflow.split(
-            "      - name: Verify changed core Formal source\n", 1
-        )[1].split(
-            "      - name: Runtime supply-chain policy\n", 1
-        )[0]
-        runtime = tomllib.loads(
-            (ROOT / "services/runtime/mise.toml").read_text(encoding="utf-8")
-        )
-        version = runtime["tools"]["rust"]["version"]
-        admission = f"rustup toolchain install {version} --profile minimal"
-        self.assertIn(admission, step)
+        step, env = _formal_verification_step(workflow)
+        query = 'verus_toolchain="$(python3 -I tools/formal/verify.py --verus-toolchain)"'
+        admission = 'rustup toolchain install "$verus_toolchain" --profile minimal'
+        self.assertEqual(step.count(query), 1)
+        self.assertEqual(step.count(admission), 1)
+        self.assertLess(step.index("mise install"), step.index(query))
+        self.assertLess(step.index(query), step.index(admission))
         self.assertLess(step.index(admission), step.index("mise run formal:verify"))
-        self.assertIn("KANI_HOME:", step)
+        self.assertIn("KANI_HOME", env)
+
+    def test_verus_selects_its_own_exact_compiler_before_any_install(self) -> None:
+        ver = "0.2026.12.06.d8ac11a"
+        channel = "1.100.1-x86_64-unknown-linux-gnu"
+        metadata = dict(version=ver, profile="release", commit="d8ac11a" + "1" * 33,
+                        platform={"os": "linux", "arch": "x86_64"}, toolchain=channel)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe, sidecar = root / "verus", root / "version.json"
+            exe.touch()
+            def select(**changes):
+                sidecar.write_text(json.dumps({"verus": {**metadata, **changes}}))
+                return formal.verus_toolchain(root, exe, ver)
+            self.assertEqual(select(), channel)
+            note = " (overridden by environment variable RUSTUP_TOOLCHAIN)"
+            self.assertEqual(select(toolchain=channel + note), channel)
+            for bad in ({"version": "0.2026.12.06.fffffff"}, {"commit": "1" * 40},
+                        {"platform": {"os": "linux", "arch": "arm64"}},
+                        {"toolchain": "stable"}, {"toolchain": channel + " --force"},
+                        {"toolchain": channel + "\n"}, {"toolchain": "1.100.1"}):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    select(**bad)
+            select()
+            with self.assertRaises(ValueError):
+                formal.verus_toolchain(root, root.parent / "verus", ver)
+            sidecar.unlink()
+            sidecar.symlink_to(exe)
+            with self.assertRaises(ValueError):
+                formal.verus_toolchain(root, exe, ver)
 
     def test_formal_kani_proxy_prepared_before_time_bounded_proofs(self) -> None:
         """Kani 0.68.0 cold-start setup cannot consume a proof's 90s budget."""
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        step = workflow.split(
-            "      - name: Verify changed core Formal source\n", 1
-        )[1].split("      - name: Runtime supply-chain policy\n", 1)[0]
+        step, env = _formal_verification_step(workflow)
         pinned_prewarm = "mise -C tools/formal exec -- kani --version"
         self.assertEqual(step.count(pinned_prewarm), 1)
         self.assertLess(step.index("mise install"), step.index(pinned_prewarm))
-        runtime = tomllib.loads(
-            (ROOT / "services/runtime/mise.toml").read_text(encoding="utf-8")
-        )
-        pinned_rust = runtime["tools"]["rust"]["version"]
         self.assertLess(
-            step.index(f"rustup toolchain install {pinned_rust} --profile minimal"),
+            step.index('rustup toolchain install "$verus_toolchain" --profile minimal'),
             step.index(pinned_prewarm),
         )
         self.assertLess(step.index(pinned_prewarm), step.index("mise run formal:verify"))
-        self.assertIn("KANI_HOME:", step)
+        self.assertIn("KANI_HOME", env)
         # The pinned Kani mathematical proof and negative falsifier MUST remain.
         formal_source = (ROOT / "tools/formal/verify.py").read_text(encoding="utf-8")
         self.assertIn('must_contain="VERIFICATION:- SUCCESSFUL", timeout=90', formal_source)
         self.assertIn('str(bad_kani)', formal_source)
+
+    def test_formal_step_projection_ignores_adjacent_step_representation(self) -> None:
+        workflow = """jobs:
+  root-preflight:
+    steps:
+      - name: Verify changed core Formal source
+        env: {KANI_HOME: /kani, GITHUB_TOKEN: fixture}
+        run: |
+          mise -C tools/formal exec -- kani --version
+"""
+        changed = workflow.replace(
+            "{KANI_HOME: /kani, GITHUB_TOKEN: fixture}",
+            "{GITHUB_TOKEN: fixture, KANI_HOME: /kani}",
+        ) + "      - run: mise -C tools/formal exec -- kani --version\n"
+        self.assertEqual(_formal_verification_step(workflow), _formal_verification_step(changed))
+        duplicate = workflow + (
+            "      - name: Verify changed core Formal source\n"
+            "        run: echo unrelated\n"
+        )
+        with self.assertRaises(ValueError):
+            _formal_verification_step(duplicate)
 
     def test_timeout_source_anchor_reader_rejects_changed_explicit_syntax(self) -> None:
         """Anchor observation rejects changed syntax without proving code semantics."""
@@ -677,6 +737,26 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "timeout|frame|effect"):
                         formal.qualified_timeout_adapter_fragment()
 
+    def test_producer_reloads_reviewed_scope_at_each_commit(self) -> None:
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", tmp, *args], text=True)
+            paths = ["tools/formal/verify.py", "tools/formal/source-files.json"]
+            (repo / "tools/formal").mkdir(parents=True)
+            (repo / paths[0]).write_text("# verifier fixture")
+            git("init", "-q")
+            git("config", "user.name", "Scope test")
+            git("config", "user.email", "scope@example.invalid")
+            for name in ("first.lean", "second.lean"):
+                (repo / name).write_text(name)
+                (repo / paths[1]).write_text(json.dumps([*paths, name]))
+                git("add", ".")
+                git("commit", "-qm", name)
+                with patch.object(formal, "REPO", repo):
+                    self.assertEqual(set(formal.qualified_source_cut()["sourceBlobs"]), {*paths, name})
+
     def test_exact_git_source_readset_is_qualified(self) -> None:
         current = formal.qualified_source_cut()
         self.assertEqual(
@@ -686,7 +766,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
                 text=True, cwd=ROOT,
             ).strip(),
         )
-        self.assertEqual(set(current["sourceBlobs"]), set(formal.SOURCE_FILES))
+        self.assertEqual(set(current["sourceBlobs"]), set(DECLARED_FILES))
         # The source-scoped Formal proof now binds the actual Harness
         # execution adapter and the selected Media producer/model, in the
         # same exact Git source-bound proof readset.
@@ -705,7 +785,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
         # SOURCE_FILES and the existing Git selector must cover each input.
         from tools.repo.affected_owners import requires_core_formal_verification
 
-        for source in formal.SOURCE_FILES:
+        for source in DECLARED_FILES:
             with self.subTest(source=source):
                 self.assertTrue(requires_core_formal_verification((source,)))
 
@@ -747,7 +827,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
             self.assertEqual(git(real, "rev-parse", "HEAD:source.lean"),
                              git(foreign, "rev-parse", "HEAD:source.lean"))
             with patch.object(formal, "REPO", real), patch.object(
-                formal, "SOURCE_FILES", ("source.lean",)
+                formal, "_declared_sources", return_value=("source.lean",)
             ):
                 expected = formal.qualified_source_cut()
                 for override in (
@@ -792,7 +872,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
             )
             wrapper.chmod(0o755)
             with patch.object(formal, "REPO", real), patch.object(
-                formal, "SOURCE_FILES", ("proof.lean",)
+                formal, "_declared_sources", return_value=("proof.lean",)
             ):
                 expected = formal.qualified_source_cut()
                 foreign_head = subprocess.check_output(
@@ -931,10 +1011,12 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
             git(root, "config", "user.email", "formal-test@invalid.example")
             source = root / "source.lean"
             source.write_text("def identity (n : Nat) := n\n", encoding="utf-8")
-            git(root, "add", "source.lean")
+            other = root / "other.lean"
+            other.write_text("def other := true\n", encoding="utf-8")
+            git(root, "add", "source.lean", "other.lean")
             git(root, "commit", "-qm", "immutable formal input")
             with patch.object(formal, "REPO", root), patch.object(
-                formal, "SOURCE_FILES", ("source.lean",)
+                formal, "_declared_sources", return_value=("source.lean",)
             ):
                 evidence = formal.qualified_source_cut()
                 self.assertEqual(set(evidence["sourceBlobs"]), {"source.lean"})
@@ -943,9 +1025,24 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
                     formal.qualified_source_cut()
                 source.write_text("def identity (n : Nat) := n\n", encoding="utf-8")
                 self.assertEqual(evidence, formal.qualified_source_cut())
+                # Git tree order need not match the requested hash order.
+                with patch.object(formal, "_declared_sources", return_value=("source.lean", "other.lean")):
+                    expected = {
+                        name: git(root, "rev-parse", f"HEAD:{name}")
+                        for name in ("source.lean", "other.lean")
+                    }
+                    self.assertEqual(formal.qualified_source_cut()["sourceBlobs"], expected)
+                    source_bytes, other_bytes = source.read_bytes(), other.read_bytes()
+                    source.write_bytes(other_bytes)
+                    other.write_bytes(source_bytes)
+                    with self.assertRaisesRegex(ValueError, "differs from SourceCut"):
+                        formal.qualified_source_cut()
+                    source.write_bytes(source_bytes)
+                    other.write_bytes(other_bytes)
+                    self.assertEqual(formal.qualified_source_cut()["sourceBlobs"], expected)
                 untracked = root / "new-proof.lean"
                 untracked.write_text("def x := 1\n", encoding="utf-8")
-                with patch.object(formal, "SOURCE_FILES", ("new-proof.lean",)):
+                with patch.object(formal, "_declared_sources", return_value=("new-proof.lean",)):
                     with self.assertRaisesRegex(ValueError, "nonregular or untracked"):
                         formal.qualified_source_cut()
                 source.unlink()

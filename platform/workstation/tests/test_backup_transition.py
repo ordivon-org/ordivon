@@ -1,9 +1,12 @@
 """Schedule contract: independent finite calendar model and fail-closed effects."""
 from __future__ import annotations
 
+import csv
+import os
+import subprocess
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
-from itertools import combinations
+from itertools import combinations, product
 
 import pytest
 
@@ -116,23 +119,66 @@ def test_native_inventory_fails_closed(case):
         policy.choose_kind(doc, at(2))
 
 
-@pytest.mark.parametrize("case", ["expired","far","disk","memory"])
-def test_capacity_and_deadline(case):
-    now=at(1); plan=policy.choose_kind(inventory(),now)
-    deadline=now+timedelta(days=7);free=100*policy.GIB;memory=2*policy.GIB
-    if case=="expired": deadline=now
-    elif case=="far": deadline=now+timedelta(days=15)
-    elif case=="disk": free=1
-    elif case=="memory": memory=1
-    with pytest.raises(policy.Unqualified):
-        policy.transition_args(plan,now,deadline,free,memory)
+@pytest.mark.parametrize(("days", "free_gib", "memory_gib", "accepted"), [
+    (0, 100, 2, False), (15, 100, 2, False), (7, 0, 2, False),
+    (7, 100, 0, False), (7, 100, 2, True),
+])
+def test_capacity_and_deadline(days, free_gib, memory_gib, accepted):
+    now = at(1)
+    args = (policy.choose_kind(inventory(), now), now, now + timedelta(days=days),
+            max(1, free_gib * policy.GIB), max(1, memory_gib * policy.GIB))
+    if accepted:
+        assert policy.transition_args(*args)[-5:] == (
+            "--type=incr", "--no-expire-auto", "--process-max=1",
+            "--log-level-console=info", "backup")
+    else:
+        with pytest.raises(policy.Unqualified):
+            policy.transition_args(*args)
 
 
-def test_execution_args_have_no_expiry_or_shell():
-    now=at(1); plan=policy.choose_kind(inventory(),now)
-    args=policy.transition_args(plan,now,now+timedelta(days=7),100*policy.GIB,2*policy.GIB)
-    assert args[-5:]==("--type=incr","--no-expire-auto","--process-max=1",
-                       "--log-level-console=info","backup")
+def test_capacity_matrix(tmp_path):
+    factors = {
+        "kind": ("full", "diff", "incr"), "size": ("small", "medium", "large"),
+        "deadline": ("elapsed", "valid", "limit", "far", "naive"),
+        "disk": ("below", "exact", "above"), "memory": ("below", "exact", "above"),
+    }
+    full = set(product(*factors.values()))
+    rows = sorted(full)
+    if executable := os.environ.get("ORDIVON_PICT_EXECUTABLE"):
+        model = tmp_path / "capacity.pict"
+        model.write_text("\n".join(f"{k}: {', '.join(v)}" for k, v in factors.items()) + "\n")
+        result = subprocess.run([executable, str(model), "/o:3"], capture_output=True,
+                                text=True, check=True, timeout=30)
+        header, *rows = csv.reader(result.stdout.splitlines(), delimiter="\t")
+        assert header == list(factors)
+        def triples(values):
+            return {(idx, tuple(row[i] for i in idx)) for row in values
+                    for idx in combinations(range(len(factors)), 3)}
+        assert set(map(tuple, rows)) <= full
+        assert triples(rows) == triples(full)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    deadlines = {
+        "elapsed": now, "valid": now + timedelta(days=1), "limit": now + timedelta(days=14),
+        "far": now + timedelta(days=14, seconds=1), "naive": now.replace(tzinfo=None),
+    }
+    sizes = {"small": 1, "medium": 7_000_000_000, "large": 50_000_000_000}
+    offsets = {"below": -1, "exact": 0, "above": 1}
+    accepted = 0
+    for kind, size_name, deadline, disk, memory in rows:
+        size = sizes[size_name]
+        free = 3 * size + 8 * (1 << 30) + offsets[disk]
+        available = (1 << 30) + offsets[memory]
+        args = ({"type": kind, "size": size}, now, deadlines[deadline], free, available)
+        if deadline in {"valid", "limit"} and disk != "below" and memory != "below":
+            assert policy.transition_args(*args)[-5:] == (
+                f"--type={kind}", "--no-expire-auto", "--process-max=1",
+                "--log-level-console=info", "backup")
+            accepted += 1
+        else:
+            with pytest.raises(policy.Unqualified):
+                policy.transition_args(*args)
+    assert 0 < accepted < len(rows)
+    print(f"capacity matrix: {len(rows)}/{len(full)} rows, {accepted} accepted")
 
 
 @pytest.mark.parametrize(("case", "reason"), [

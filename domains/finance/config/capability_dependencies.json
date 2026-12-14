@@ -1,0 +1,86 @@
+{
+  "capabilities": {
+    "binanceUsdmFutures": {
+      "credentialPolicy": "credentials remain external; Ordivon Capital Trading-domain preflight must not load them",
+      "interpreter": "/root/external/binance-sdk-usdm/17.4.0/.venv/bin/python",
+      "nonResponsibility": "does not grant account/product eligibility, TradFi agreement acceptance, live execution authority, investment suitability or external-write admission",
+      "package": "binance-sdk-derivatives-trading-usds-futures",
+      "provider": "Binance Official USDⓈ-M Futures Python SDK",
+      "responsibility": "official /fapi REST, WebSocket API and WebSocket Streams client mechanics for Binance USDⓈ-M Futures",
+      "version": "17.4.0"
+    },
+    "binanceWallet": {
+      "credentialPolicy": "private qualification must use a bounded credential carrier; repository code must not discover ambient secrets",
+      "interpreter": "/root/external/binance-sdk-wallet/13.4.0/.venv/bin/python",
+      "nonResponsibility": "does not grant Futures product eligibility, TradFi agreement acceptance, live execution authority or external-write admission",
+      "package": "binance-sdk-wallet",
+      "provider": "Binance Official Wallet Python SDK",
+      "responsibility": "official SAPI wallet/account client mechanics, including GET /sapi/v1/account/apiRestrictions permission truth",
+      "version": "13.4.0"
+    },
+    "capitalAccounting": {
+      "provider": "PostgreSQL native via psycopg",
+      "interpreter": "./.venv/bin/python",
+      "pythonVersion": "3.15.1",
+      "responsibility": "bounded single-host atomic accounting, reservation/post/void, idempotency and restart durability",
+      "nonResponsibility": "does not establish settlement finality, legal ownership, deployability, venue execution truth, external-write admission, distributed replication or consensus",
+      "currentRuntimeAdmission": "PG_NATIVE_NONLIVE_QUALIFIED_INSTALLED_CUTOVER_PENDING",
+      "historicalRuntime": "Python 3.14.7 / SQLite 3.53.1 bounded mechanics qualification (migration source only)",
+      "postgresClient": "psycopg 3.3.9",
+      "qualifiedPostgresServer": "18.7"
+    },
+    "research": {
+      "dependencyGroup": "research",
+      "duckdbBinary": "/opt/ordivon/external/duckdb/1.5.5-1/duckdb",
+      "duckdbVersion": "1.5.5",
+      "interpreter": "./.venv/bin/python",
+      "nonResponsibility": "does not implement a generic Research/Data platform, experiment-tracking server, lineage graph, scientific-method authority, Wave-A research pipeline, or borrow the ordivon-research-v2 virtualenv",
+      "provider": "PyArrow / DuckDB / NumPy / SciPy / scikit-learn primitives consumed directly by the Capital Risk/Research domains",
+      "pythonVersion": "3.15.1",
+      "requiredPythonModules": [
+        "numpy",
+        "pyarrow",
+        "scikit-learn",
+        "scipy"
+      ],
+      "responsibility": "bounded monitoring-evidence materialization/readback plus admitted numerical/model primitives; fixed Risk/Research document contracts are validated by domain-local bounded validators",
+      "removedBroadDependencies": {
+        "mlflow": "NO_ACTIVE_EXPERIMENT_TRACKING_CONTRACT",
+        "pandera": "SINGLE_BOUNDED_SCHEMA_REPLACED_AFTER_400_CASE_ZERO_MISMATCH_DIFFERENTIAL",
+        "pandas": "NO_REMAINING_DIRECT_CONSUMER",
+        "jsonschema": "TWO_FIXED_SCHEMAS_REPLACED_BY_DOMAIN_LOCAL_VALIDATORS_AFTER_R18_6000_CASE_ZERO_MISMATCH_DIFFERENTIAL"
+      },
+      "parquetQualificationContract": "contracts/parquet-materialization-readback-v1.json",
+      "parquetOwnerStanding": "PYARROW_26_R17_TECHNICAL_QUALIFIED_NOT_INDEPENDENT_ADMITTED",
+      "independentReadbackOwnerStanding": "DUCKDB_1_5_5_R17_TECHNICAL_QUALIFIED",
+      "boundedDocumentValidators": {
+        "riskBudget": "src/ordivon_capital/risk/risk_budget_validation.py",
+        "quantitativeInventory": "src/ordivon_capital/research/quantitative_inventory_validation.py",
+        "standing": "R18_LOCAL_EXACT_CONTRACT_VALIDATORS"
+      },
+      "duckdbLauncher": "/opt/ordivon/external/duckdb/1.5.5-1/duckdb",
+      "duckdbLauncherSha256": "9268d6c7b8853d3b78a38c806da4b6c3905bbdb76d76429ca0994af3eae4b2d0",
+      "duckdbEngineBinary": "/opt/ordivon/external/duckdb/1.5.5-1/rootfs/usr/bin/duckdb",
+      "duckdbEngineSha256": "02f1b93ff8b0dc40f3600b04d55b5f2ca4e968ef22e8c1a3cc49dcf34f880a06",
+      "duckdbPackageSha256": "81a5ec42e26876ba0161fde1a29b6b7bf822ccbbc08bb063a05842016a728136",
+      "duckdbPackageSignatureSha256": "d912cb65f4268911b03879b6b947c9e4055e91a9ad8366f0a65df379e0727ddd",
+      "duckdbPackageSignatureVerification": "PASS_REVERIFIED_VIA_PACMAN_KEY_2026-09-21",
+      "pyarrowCp314ManylinuxX8664WheelSha256": "9171748cdf796972d85a4b60157c279913e242992e350c90c7450182a9838b2a",
+      "historicalParquetQualification": "R16 PyArrow 25.0.1 / DuckDB 1.5.5 frozen cross-engine source"
+    },
+    "publicWebSocketProtocol": {
+      "provider": "websockets",
+      "version": "17.4",
+      "interpreter": "./.venv/bin/python",
+      "pythonVersion": "3.15.1",
+      "qualificationContract": "contracts/websocket-client-mechanics-v1.json",
+      "standing": "WEBSOCKETS_17_4_LOCAL_QUALIFIED_LIVE_REQUALIFICATION_PENDING",
+      "historicalStanding": "WEBSOCKETS_17_1_REQUALIFIED_R17",
+      "responsibility": "bounded RFC 6455 client handshake/framing/control-frame/close/message-limit mechanics plus proxy/TLS integration",
+      "nonResponsibility": "does not own Network v2 route selection, venue payload semantics, snapshot qualification, stream health policy or financial-effect authority"
+    }
+  },
+  "kind": "ordivon.capital.capability-dependencies",
+  "principle": "direct dependency compatibility constraints are owned by Capital; uv.lock is the exact delivery version authority; evidence-bound pins require explicit requalification; cross-domain capabilities use explicit contracts; external providers remain responsibility owners",
+  "schemaVersion": 1
+}

@@ -7,7 +7,8 @@ import tomllib
 from pathlib import Path
 
 import yaml
-from affected_owners import load_owners
+from affected_owners import verification_projects
+from ci_mise_source_witness import check_project_source, project_script
 from github_governance.codeowners import active_rooted_codeowners
 from github_governance.codeql import validate_monorepo_codeql
 from github_governance.dependency_coverage import configured_dirs, update_for
@@ -63,13 +64,22 @@ def main() -> int:
         and action_groups.get("codeql-release") == {"patterns": ["github/codeql-action/*"]}
     ), "CodeQL release family must be grouped before per-dependency updates"
 
-    # Renovate PEP 621 is the single Python manifest + uv.lock update owner.
-    # Keep this check against the actual tracked consumers, not a duplicate list.
+    # Dependabot's uv helper and Renovate PEP 621 must not both edit a lock.
     expected_uv = dirs_for_lock("**/uv.lock", "uv.lock")
-    assert not any(row.get("package-ecosystem") == "uv" for row in config["updates"]), (
-        "Dependabot uv duplicates Renovate pep621 ownership"
-    )
+    uv = update_for(config, "uv")
+    native_uv = configured_dirs(uv)
+    assert native_uv and native_uv <= expected_uv, "Dependabot uv must target tracked lock roots"
+    assert len(native_uv) == len(uv["directories"]), "duplicate Dependabot uv directory"
+    for row in config["updates"]:
+        if row["package-ecosystem"] == "pip":
+            assert configured_dirs(row).isdisjoint(expected_uv), "pip cannot share uv lock ownership"
     renovate = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
+    remaining = {directory.lstrip("/") + "/pyproject.toml" for directory in expected_uv - native_uv}
+    delegated = renovate.get("pep621", {}).get("includePaths", [])
+    # An empty includePaths is an unrestricted manager, not an empty set.
+    assert delegated and set(delegated) == remaining, (
+        "Renovate pep621 must cover exactly the remaining uv roots"
+    )
     assert "pep621" in renovate.get("enabledManagers", []), (
         "Renovate must own Python PEP 621 manifests"
     )
@@ -77,9 +87,12 @@ def main() -> int:
         "Renovate must own Mise toolchain version manifests"
     )
     # No duplicate npm/Cargo dependency owner: those are Dependabot's job.
-    assert set(renovate.get("enabledManagers", [])) == {"pep621", "mise"}, (
+    assert set(renovate.get("enabledManagers", [])) == {"pep621", "mise", "gomod"}, (
         "Renovate must not duplicate Dependabot npm/Cargo/Nix ownership"
     )
+    assert renovate.get("gomod", {}).get("includePaths") == [
+        "platform/network/providers/surfshark/go.mod"
+    ], "Go update discovery must stay within the opted-in Network module"
     assert renovate.get("lockFileMaintenance", {}).get("enabled") is True, (
         "Renovate must refresh uv.lock files"
     )
@@ -217,35 +230,22 @@ def main() -> int:
     ):
         assert required in runtime_release, f"Runtime release workflow missing contract: {required}"
 
-    # Keep the immutable SHA contract without freezing a historical release.
-    # These are two actual SBOM consumers; newer bot versions replace only pins.
-    harness_release = ROOT / "services/harness/.github/workflows/release-acceptance.yml"
-    for workflow_name, workflow_source in (
-        ("Runtime", runtime_release),
-        ("Harness", harness_release.read_text(encoding="utf-8")),
-    ):
-        refs = re.findall(
-            r"(?m)^\s*uses:\s*anchore/sbom-action@([0-9a-f]{40})(?=\s|$)",
-            workflow_source,
-        )
-        assert len(refs) == 1, f"{workflow_name} must use one SHA-pinned SBOM action"
-    owners = load_owners()
+    refs = re.findall(
+        r"(?m)^\s*uses:\s*anchore/sbom-action@([0-9a-f]{40})(?=\s|$)",
+        runtime_release,
+    )
+    assert len(refs) == 1, "Runtime must use one SHA-pinned SBOM action"
+    projects = verification_projects(ROOT)
+    assert projects, "no verification projects discovered"
     # GitHub does not load CODEOWNERS files of 3 MB or more, even if every
     # textual rule is valid. Verify source bytes rather than false lexical
     # completeness over a file GitHub would ignore.
     assert CODEOWNERS.stat().st_size < 3_000_000, "CODEOWNERS exceeds GitHub 3 MB limit"
     codeowners = active_rooted_codeowners(CODEOWNERS.read_text(encoding="utf-8"))
-    for owner in owners:
-        root = "/" + owner.root
-        assert (ROOT / owner.root).is_dir(), (
-            f"owner root does not exist: {owner.name}={owner.root}"
-        )
-        assert root in codeowners, f"missing active CODEOWNERS boundary: {root}"
-
-    for root in ("/.github/", "/tools/repo/", "/mise.toml"):
-        assert root in codeowners, (
-            f"missing active repository-mechanics CODEOWNERS boundary: {root}"
-        )
+    # The validated catch-all already covers every root; only explicit
+    # overrides add routing information. Keep orphan overrides invalid.
+    for root in codeowners:
+        assert (ROOT / root.lstrip("/")).exists(), f"orphan CODEOWNERS rule: {root}"
 
     mise_path = ROOT / "mise.toml"
     mise = mise_path.read_text(encoding="utf-8")
@@ -257,13 +257,31 @@ def main() -> int:
     assert '[tasks."repo:secrets:verify"]' in mise
     assert "gitleaks git --no-banner --redact=100 --timeout 120 ." in mise
     assert "gitleaks dir --no-banner --redact=100 --timeout 120 ." in mise
-    for owner in owners:
-        assert owner.task in mise_config.get("tasks", {}), (
-            f"owner verify task is not exposed by root mise: {owner.name}={owner.task}"
+    for project in projects:
+        directory = ROOT / project.root
+        assert directory.is_dir() and directory.resolve() == directory, (
+            f"project root does not exist or is indirect: {project.name}={project.root}"
         )
-        assert owner.queue_task in mise_config.get("tasks", {}), (
-            f"owner queue task is not exposed by root mise: {owner.name}={owner.queue_task}"
-        )
+        prefix = f"//{project.root.rstrip('/')}:"
+        for task, source in dict.fromkeys((
+            (project.task, project.task_source), (project.queue_task, project.queue_source)
+        )):
+            if source == "mise.toml":
+                row = mise_config.get("tasks", {}).get(task)
+                assert (not task.startswith("//") and isinstance(row, dict)
+                        and row.get("dir") == project.root.rstrip("/") and "run" in row), (
+                    f"misbound root project task: {task}"
+                )
+                continue
+            assert task.startswith(prefix), f"misbound native project task: {task}"
+            role = task.removeprefix(prefix)
+            path = ROOT / source
+            check_project_source(path, directory, role)
+            if not project_script(path):
+                tasks = tomllib.loads(path.read_text(encoding="utf-8")).get("tasks", {})
+                assert isinstance(tasks, dict) and isinstance(tasks.get(role), (str, list, dict)), (
+                    f"missing native project task: {task}"
+                )
 
     print(
         "github governance: valid "

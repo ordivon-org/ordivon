@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,18 +37,7 @@ class ProviderSnapshot:
 
 class Gh(GitHubWorkflowReader):
     def paginated_list(self, endpoint: str) -> list[dict[str, Any]]:
-        cmd = [
-            "gh",
-            "api",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "--paginate",
-            "--slurp",
-            endpoint,
-        ]
-        pages = json.loads(
-            subprocess.run(cmd, check=True, text=True, capture_output=True).stdout
-        )
+        pages = self._api_json("--paginate", "--slurp", endpoint)
         return [item for page in pages for item in page]
 
     def collect(self, limit: int) -> ProviderSnapshot:

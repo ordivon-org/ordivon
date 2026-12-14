@@ -77,7 +77,7 @@ A mere report is a valid artifact only when the task itself requests a report. A
 ## 7. Testing decisions and release gates
 
 - Use the highest existing real consumer seam first; independent expected outputs must not call the implementation under test to manufacture expectations.
-- Finance native verification: `cd domains/capital && mise run verify`; Composition native verification: `cd packages/composition && mise run verify`; root CI/merge queue for a cross-owner change.
+- Finance native verification: `cd domains/finance && mise run verify`; Composition native verification: `cd packages/composition && mise run verify`; root CI/merge queue for a cross-owner change.
 - Positive: a real bounded contribution input produces deterministic allocations and preserves exact cash/reserve. Negative: an unknown/forged/empty result does not become completed economic advice or authorized order; altered SourceCut/gate owner/scope fails; research result without holdout stays UNKNOWN.
 - Proof: use established Capital Lean/Z3 and Composition TLC only where they express relevant laws. If a new theorem is added, include reachable counterexamples and distinguish mathematical abstraction from implementation refinement.
 - Proof carrier: output SourceCut, command, observed result and real consumer; do not mark skipped provider tests PASS.
@@ -370,7 +370,7 @@ Claude-specific hooks or a blanket coverage percentage.
 
 T02 is **already implemented** by merged `2b265d63607b` at
 `packages/composition/tests/test_finance_research_frozen_consumer.py`,
-using the real `domains/capital/scripts/finance_lego.py` and
+using the real `domains/finance/scripts/finance_lego.py` and
 `research/experiment_protocol.py`; matching
 `TEST_ONLY_SOURCE_CONTRACT selection_scope=PATH` edges already exist.
 The remaining evidenced gap is witness precision: a missing holdout's
@@ -447,7 +447,7 @@ native pytest/jsonschema; subsequent native tests must be observed anew.
 
 | Work | Exact implementation / consumer seam | RED/negative expectation | GREEN/evidence | Decision rule |
 | --- | --- | --- | --- | --- |
-| T01 | `packages/composition/tests/test_finance_contractual_execution_consumer.py` → `domains/capital/scripts/strategic_contribution_brief.py` | equality-preserving float cents or newly granted field must fail | focused Composition pytest and whole Owner `mise run verify` | one exact read-only consumer, no extra optimizer |
+| T01 | `packages/composition/tests/test_finance_contractual_execution_consumer.py` → `domains/finance/scripts/strategic_contribution_brief.py` | equality-preserving float cents or newly granted field must fail | focused Composition pytest and whole Owner `mise run verify` | one exact read-only consumer, no extra optimizer |
 | T02 | `packages/composition/tests/test_finance_research_frozen_consumer.py` → Finance `freeze-experiment` and `assess-holdout` CLI | no holdout + fabricated REVIEW_REQUIRED/empty reasons must fail | source protocol SATISFIED; prospective economic UNKNOWN | duplicate implementation forbidden; PR `2b265d` already merged |
 | T03 | existing Composition verification obligation and Capital native research owner | stale/unqualified verifier cannot discharge a required obligation | real verifier/SourceCut if a named consumer requires it | otherwise close as evidenced NOT_NEEDED, no new bridge |
 | T04 | existing `docs/architecture/AGENT_CONTRACT_EXECUTION_SPEC_R1.md` and selected Host/Harness caller | runnable task with no outcome does not become domain completion | actual native Work/caller effect or qualified blocker | avoid overriding cross-Owner ongoing PRs |

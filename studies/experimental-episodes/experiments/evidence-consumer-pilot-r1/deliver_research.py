@@ -9,16 +9,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import sys
 from pathlib import Path
 from typing import Any
-
-ROOT = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(ROOT / "packages/data/src"))
 
 from ordivon_data.catalog import inspect_distribution
 from ordivon_data.local_evidence import LocalEvidenceBinding
 from ordivon_data.odps_projection import project_odps
+
+ROOT = Path(__file__).resolve().parents[4]
 
 PRODUCT = Path("catalogs/data-products/experimental-episode-corpus-r1/odps.json")
 ANALYSIS = Path(

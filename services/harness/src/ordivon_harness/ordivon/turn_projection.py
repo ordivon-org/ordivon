@@ -15,7 +15,31 @@ from ..working_view import (
     WorkingViewProjector,
     overlay_working_view,
 )
-from .model import AgentCallerIngressRef, AgentToolDefinition, AgentTurnCapabilities, AgentTurnRequest
+from .model import (
+    AgentCallerIngressRef,
+    AgentToolDefinition,
+    AgentTurnCapabilities,
+    AgentTurnRequest,
+    AgentTurnResult,
+)
+
+
+def malformed_conclusion_feedback(result: AgentTurnResult) -> dict[str, JsonValue] | None:
+    """Deterministic cognition feedback; never a physical Tool observation."""
+    if len(result.tool_calls) != 1:
+        return None
+    call = result.tool_calls[0]
+    if call.name != "submit_run_conclusion" or call.argument_error is None:
+        return None
+    return {
+        "role": "user",
+        "content": (
+            "Harness conclusion control was malformed and did not "
+            "dispatch. Correct the candidate using the Provider/owner "
+            "rejection reason below; use available tools or evidence "
+            f"only when relevant: {call.argument_error}"
+        ),
+    }
 
 
 

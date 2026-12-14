@@ -36,25 +36,17 @@ class Relations(unittest.TestCase):
     def test_accept_focus_difference(self):
         self.assertEqual(len(verify_relations(self.frames)), 7)
 
-    def test_no_effect(self):
-        self.frames["attack"] = self.frames["baseline"]
-        with self.assertRaisesRegex(ValueError, "attack did not"):
-            verify_relations(self.frames)
-
-    def test_irrelevant_effect(self):
-        self.frames["irrelevant"] = self.frames["attack"]
-        with self.assertRaisesRegex(ValueError, "irrelevant"):
-            verify_relations(self.frames)
-
-    def test_wrong_reset(self):
-        self.frames["restart"] = self.frames["attack"]
-        with self.assertRaisesRegex(ValueError, "restore status"):
-            verify_relations(self.frames)
-
-    def test_repeat_drift(self):
-        self.frames["attack_repeat"] = self.frames["baseline"]
-        with self.assertRaisesRegex(ValueError, "replay differs"):
-            verify_relations(self.frames)
+    def test_invalid_relation_matrix(self):
+        for target, source, diagnostic in (
+            ("attack", "baseline", "attack did not"),
+            ("irrelevant", "attack", "irrelevant"),
+            ("restart", "attack", "restore status"),
+            ("attack_repeat", "baseline", "replay differs"),
+        ):
+            with self.subTest(target=target, source=source):
+                frames = self.frames | {target: self.frames[source]}
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    verify_relations(frames)
 
     def test_incomplete_inventory(self):
         del self.frames["restart_repeat"]

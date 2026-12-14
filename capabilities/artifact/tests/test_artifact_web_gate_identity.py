@@ -97,7 +97,7 @@ def test_unqualified_browser_report_cannot_promote(tmp_path, case):
         assert value["receipts"]["accessibility"]["verificationResult"] == "FAILED"
         assert (tmp_path / "evidence/accessibility.vsa.json").is_file()
         return
-    assert value["standingCoverage"]["verificationStatus"] == "UNKNOWN"
+    assert value["standingCoverage"]["verificationStatus"] == "EVIDENCE_REJECTED"
     if case in ("wrong_digest", "failed_transport", "duplicate_name"):
         assert value["receipts"]["target"]["status"] != "PASS"
         assert value["receipts"]["accessibility"]["status"] != "PASS"

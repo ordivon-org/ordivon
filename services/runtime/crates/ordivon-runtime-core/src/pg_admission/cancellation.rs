@@ -17,7 +17,7 @@ pub(crate) fn pre_dispatch_stop_fence(
          FROM job_events WHERE job_id=$1 AND attempt_id=$2 AND event_type='STOP_REQUESTED'
          AND NOT EXISTS(SELECT 1 FROM job_events e WHERE e.job_id=$1 AND e.attempt_id=$2
              AND (e.event_type IN ('DISPATCH_ISSUED','RUNNER_BOUND','WINDOWS_NATIVE_JOB_DRAIN_OBSERVED')
-                  OR ($3::bigint IS NULL AND e.event_type IN ('NATIVE_HANDOFF_PREVENTED','PROCESS_EXITED','JOB_TERMINAL'))))
+                  OR ($3::bigint IS NULL AND e.event_type IN ('NATIVE_HANDOFF_PREVENTED','PROCESS_EXITED','RESERVATION_HELD_ORPHANED','JOB_TERMINAL'))))
          LIMIT 2",
         &[&job, &attempt, &terminal_sequence],
     )?;

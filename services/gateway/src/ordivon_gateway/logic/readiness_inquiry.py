@@ -15,12 +15,14 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..contracts import (
+    EXECUTION_READS,
     CapabilityDescriptor,
     CapabilityRoute,
     ReadinessCheck,
     ReadinessFact,
     ReadinessInquiry,
     ReadinessOwnerStatusWitness,
+    status_arguments,
 )
 from .runtime_status import (
     valid_runtime_execution_context_inventory,
@@ -38,42 +40,32 @@ def status_witness(
     *,
     configured: bool,
     observation: OwnerObservation,
+    server: str | None = None,
 ) -> ReadinessOwnerStatusWitness:
     """Bind native result bytes without returning unchecked/sensitive Owner JSON."""
-    response, _error = observation
+    binding = dict(owner_id=owner_id, tool_name=tool_name, server=server or owner_id)
     if not configured:
-        return ReadinessOwnerStatusWitness(
-            owner_id=owner_id,
-            tool_name=tool_name,  # type: ignore[arg-type]
-            disposition="skipped_unconfigured",
-        )
-    if response is None:
-        return ReadinessOwnerStatusWitness(
-            owner_id=owner_id,
-            tool_name=tool_name,  # type: ignore[arg-type]
-            disposition="no_result",
-        )
-    try:
-        payload = json.dumps(
-            response,
-            sort_keys=True,
-            allow_nan=False,
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    except TypeError, ValueError, OverflowError:
-        return ReadinessOwnerStatusWitness(
-            owner_id=owner_id,
-            tool_name=tool_name,  # type: ignore[arg-type]
-            disposition="no_result",
-        )
-    return ReadinessOwnerStatusWitness(
-        owner_id=owner_id,
-        tool_name=tool_name,  # type: ignore[arg-type]
-        disposition="response_received",
-        payload_digest="sha256:" + hashlib.sha256(payload).hexdigest(),
-        payload_bytes=len(payload),
-    )
+        return ReadinessOwnerStatusWitness(**binding, disposition="skipped_unconfigured")
+    response, _error = observation
+    if response is not None:
+        try:
+            payload = json.dumps(
+                response,
+                sort_keys=True,
+                allow_nan=False,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        except TypeError, ValueError, OverflowError:
+            pass
+        else:
+            return ReadinessOwnerStatusWitness(
+                **binding,
+                disposition="response_received",
+                payload_digest="sha256:" + hashlib.sha256(payload).hexdigest(),
+                payload_bytes=len(payload),
+            )
+    return ReadinessOwnerStatusWitness(**binding, disposition="no_result")
 
 
 def _fact(owner_id: str, predicate: str, state: str, source: str) -> ReadinessFact:
@@ -89,18 +81,30 @@ def _check(
     direction: str,
     owner_id: str,
     action: str,
-    predicate: str,
+    expected_evidence: str,
     *,
-    request: dict[str, Any] | None = None,
-    effect: str = "read_only",
+    predicate: str | None = None,
+    server: str | None = None,
 ) -> ReadinessCheck:
+    fields: dict[str, Any] = {}
+    if predicate is not None:
+        arguments = status_arguments(action)
+        fields = dict(
+            predicate=predicate,
+            request=arguments,
+            probe={
+                "server": server or owner_id,
+                "method": "tools/call",
+                "params": {"name": action, "arguments": arguments},
+            },
+        )
     return ReadinessCheck(
-        direction=direction,  # type: ignore[arg-type]
+        direction=direction,
         owner_id=owner_id,
         action=action,
-        expected_evidence=predicate,
-        request=request,
-        effect=effect,  # type: ignore[arg-type]
+        expected_evidence=expected_evidence,
+        operation=EXECUTION_READS.get(action),
+        **fields,
     )
 
 
@@ -115,7 +119,7 @@ def _runtime_facts(
     candidates: list[str],
 ) -> None:
     """Inspect each raw observation as separate predicates, never Python truthiness."""
-    gateway_configured, _config_error = configured
+    gateway_configured, config_error = configured
     facts.append(
         _fact(
             owner_id,
@@ -128,13 +132,15 @@ def _runtime_facts(
     if not gateway_configured:
         facts.append(_fact(owner_id, "owner.status_observed", "unobserved", "runtime.describe"))
         unresolved.append(f"{owner_id}: natural Owner readiness not observed")
+        if config_error:
+            unresolved.append(f"{owner_id}: {config_error}")
         candidates.append(f"{owner_id}: route or Owner credential is not configured at Gateway")
         checks.append(
             _check(
                 "forward",
                 owner_id,
                 "inspect_owner_configuration",
-                "Gateway endpoint and machine identity exist",
+                config_error or "Gateway endpoint and machine identity exist",
             )
         )
         return
@@ -159,7 +165,7 @@ def _runtime_facts(
                 owner_id,
                 "runtime.describe",
                 "Independent owner status response with target inventory",
-                request={"schemaVersion": 1},
+                predicate="owner.status_observed",
             )
         )
         return
@@ -174,26 +180,12 @@ def _runtime_facts(
                 owner_id,
                 "runtime.describe",
                 "Native Runtime schemaVersion=1 status contract",
-                request={"schemaVersion": 1},
+                predicate="owner.status_envelope_valid",
             )
         )
         return
     facts.append(_fact(owner_id, "owner.status_envelope_valid", "supported", "runtime.describe"))
     targets = response.get("targets")
-    if not isinstance(targets, list):
-        facts.append(_fact(owner_id, "owner.target_inventory_valid", "invalid", "runtime.describe"))
-        unresolved.append(f"{owner_id}: target inventory is malformed; readiness unverified")
-        checks.append(
-            _check(
-                "reverse",
-                owner_id,
-                "runtime.describe",
-                "Versioned owner target inventory is well formed",
-                request={"schemaVersion": 1},
-            )
-        )
-        return
-
     facts.append(_fact(owner_id, "owner.target_inventory_is_list", "supported", "runtime.describe"))
     if not valid_runtime_target_inventory(targets):
         facts.append(
@@ -201,7 +193,7 @@ def _runtime_facts(
         )
         unresolved.append(f"{owner_id}: strict target inventory is invalid")
 
-    all_rows = [item for item in targets if isinstance(item, dict)]
+    all_rows = targets
     # Inventory identity uniqueness is a *global* Owner contract, even if
     # this capability uses only one selected target. A duplicate sibling
     # target must not be hidden by an otherwise healthy selected target.
@@ -265,27 +257,30 @@ def _runtime_facts(
 
     if len(matches) > 16:
         unresolved.append(f"{owner_id}: additional target rows omitted from bounded inquiry")
-    if (
-        (target_name is not None and not matches)
-        or duplicates
-        or any(f.state in {"invalid", "contradictory"} and f.owner_id == owner_id for f in facts)
-    ):
-        checks.append(
-            _check(
-                "reverse",
-                owner_id,
-                "runtime.describe",
-                "Confirm target identity and strict boolean/status contract",
-                request={"schemaVersion": 1},
+    for fact in facts:
+        if fact.owner_id == owner_id and (
+            fact.state in {"invalid", "contradictory"}
+            or (
+                fact.state == "refuted"
+                and fact.predicate == f"owner.target_advertised:{target_name}"
             )
-        )
+        ):
+            checks.append(
+                _check(
+                    "reverse",
+                    owner_id,
+                    "runtime.describe",
+                    "Confirm target identity and strict boolean/status contract",
+                    predicate=fact.predicate,
+                )
+            )
+            break
 
 
 def _record_invalid_payload_witness(
     observations: list[ReadinessOwnerStatusWitness],
     owner_observations: Mapping[str, OwnerObservation],
     facts: list[ReadinessFact],
-    unresolved: list[str],
     checks: list[ReadinessCheck],
 ) -> None:
     for witness in observations:
@@ -294,19 +289,14 @@ def _record_invalid_payload_witness(
             continue
         predicate = "owner.status_payload_canonicalizable"
         facts.append(_fact(witness.owner_id, predicate, "invalid", witness.tool_name))
-        unresolved.append(
-            f"{witness.owner_id}: {predicate} failed; a response was received "
-            "but cannot be bound to a JSON digest"
-        )
         checks.append(
             _check(
                 "reverse",
                 witness.owner_id,
                 witness.tool_name,
                 "Canonicalizable native status JSON",
-                request={"detail": "summary"}
-                if witness.tool_name == "host.status"
-                else {"schemaVersion": 1},
+                predicate=predicate,
+                server=witness.server,
             )
         )
 
@@ -317,6 +307,7 @@ def project_readiness_inquiry(
     *,
     owner_configurations: Mapping[str, OwnerConfiguration],
     owner_observations: Mapping[str, OwnerObservation],
+    host_transport: str = "host",
 ) -> ReadinessInquiry:
     """Produce a bounded evidence trail, not a second readiness classifier."""
     observations: list[ReadinessOwnerStatusWitness] = []
@@ -365,49 +356,69 @@ def project_readiness_inquiry(
                 ("runtime_release_admission_and_receipt", "runtime.release.get"),
             ):
                 facts.append(_fact(owner_id, predicate, "unobserved", "not_inspected"))
-                unresolved.append(f"{owner_id}: {predicate} not established by runtime.describe")
                 checks.append(
                     _check(
                         "reverse",
                         owner_id,
                         action,
                         predicate,
-                        effect="requires_authorized_context"
-                        if action != "inspect_installed_tools_list"
-                        else "read_only",
                     )
                 )
-        elif descriptor.readiness_state == "ready":
+        else:
+            # A new Job and a read of an existing Job have different preconditions.
             facts.append(
                 _fact(
                     owner_id,
-                    "owner.physical_job_spawned",
+                    "owner.job_snapshot_observed",
                     "unobserved",
-                    "status_read_is_not_execution",
+                    "status_read_is_not_inspection",
                 )
             )
-            checks.append(
-                _check(
-                    "forward",
+            facts.append(
+                _fact(
                     owner_id,
-                    "workspace.exec",
-                    "A particular authorized Job is accepted and physically observed",
-                    effect="requires_authorized_context",
+                    "owner.original_operation_resolved",
+                    "unobserved",
+                    "status_read_is_not_resolution",
                 )
             )
-            checks.append(
-                _check(
-                    "reverse",
-                    owner_id,
-                    "execution.get",
-                    "Existing OperationRef resolves to native Job/Attempt and process evidence",
-                    effect="requires_authorized_context",
+            if owner_configurations.get(owner_id, (False, None))[0]:
+                checks.append(
+                    _check(
+                        "reverse", owner_id, "execution.resolve", "Exact original request binding"
+                    )
                 )
-            )
+                checks.append(
+                    _check("reverse", owner_id, "execution.inspect", "Existing operation snapshot")
+                )
+            if descriptor.readiness_state == "ready":
+                facts.append(
+                    _fact(
+                        owner_id,
+                        "owner.physical_job_spawned",
+                        "unobserved",
+                        "status_read_is_not_execution",
+                    )
+                )
+                checks.append(
+                    _check(
+                        "forward",
+                        owner_id,
+                        "workspace.exec",
+                        "A particular authorized Job is accepted and physically observed",
+                    )
+                )
+                checks.append(
+                    _check(
+                        "reverse",
+                        owner_id,
+                        "execution.get",
+                        "Existing OperationRef resolves to native Job/Attempt and process evidence",
+                    )
+                )
 
     elif route.category == "artifact":
         scope = "multi_owner_status"
-        ready_owners = 0
         for owner_id in ("runtime.linux", "runtime.windows"):
             observations.append(
                 status_witness(
@@ -427,20 +438,11 @@ def project_readiness_inquiry(
                 checks,
                 candidates,
             )
-            response, error = owner_observations.get(owner_id, (None, None))
-            if response is not None and error is None:
-                targets = response.get("targets")
-                if (
-                    valid_runtime_target_inventory(targets)
-                    and targets
-                    and any(t["available"] and t["configured"] for t in targets)
-                ):
-                    ready_owners += 1
         facts.append(
             _fact(
                 "runtime.dynamic",
                 "owner.any_runtime_target_ready",
-                "supported" if ready_owners else "unobserved",
+                "supported" if descriptor.available else "unobserved",
                 "runtime.describe",
             )
         )
@@ -459,7 +461,6 @@ def project_readiness_inquiry(
                 "runtime.dynamic",
                 "artifact.read",
                 "Bytes returned by the producing Runtime for an existing operation",
-                effect="requires_authorized_context",
             )
         )
 
@@ -468,12 +469,13 @@ def project_readiness_inquiry(
             status_witness(
                 "host",
                 "host.status",
+                server=host_transport,
                 configured=owner_configurations.get("host", (False, None))[0],
                 observation=owner_observations.get("host", (None, None)),
             )
         )
-        configured, _ = owner_configurations.get("host", (False, "owner unconfigured"))
-        write_configured, _ = owner_configurations.get(
+        configured, config_error = owner_configurations.get("host", (False, "owner unconfigured"))
+        write_configured, write_error = owner_configurations.get(
             "host.write", (False, "write endpoint unconfigured")
         )
         facts.append(
@@ -493,7 +495,7 @@ def project_readiness_inquiry(
                     "forward",
                     "host",
                     "inspect_owner_write_configuration",
-                    "A separately authenticated Host write endpoint is available",
+                    write_error or "A separately authenticated Host write endpoint is available",
                 )
             )
         facts.append(
@@ -519,7 +521,18 @@ def project_readiness_inquiry(
                 "host.status",
             )
         )
-        if not valid:
+        if not configured:
+            if config_error:
+                unresolved.append(f"host: {config_error}")
+            checks.append(
+                _check(
+                    "forward",
+                    "host",
+                    "inspect_owner_configuration",
+                    config_error or "Gateway Host endpoint is qualified",
+                )
+            )
+        elif not valid:
             unresolved.append("Host status and Work/Message continuity require direct confirmation")
             if error:
                 candidates.append("Host status read may have timed out or failed at transport")
@@ -529,7 +542,8 @@ def project_readiness_inquiry(
                     "host",
                     "host.status",
                     "Valid versioned Host response",
-                    request={"detail": "summary"},
+                    predicate="host.status_envelope_valid",
+                    server=host_transport,
                 )
             )
         facts.append(
@@ -546,47 +560,9 @@ def project_readiness_inquiry(
                 "host",
                 "work.get",
                 "A caller-authorized exact Work read",
-                effect="requires_authorized_context",
             )
         )
 
-    elif route.category == "research":
-        scope = "route_metadata"
-        facts.append(
-            _fact(
-                "research.composition",
-                "gateway.recipe_metadata_defined",
-                "supported",
-                "research.routes",
-            )
-        )
-        facts.append(
-            _fact(
-                "research.composition",
-                "research.provider_effect_ready",
-                "unobserved",
-                "route_metadata",
-            )
-        )
-        unresolved.append("Research provider/tool and scientific completion are not observed")
-        checks.append(
-            _check(
-                "forward",
-                "skills",
-                "capability.resolve",
-                "Advisory exact Skill/recipe binding, not research completion",
-                effect="requires_authorized_context",
-            )
-        )
-        checks.append(
-            _check(
-                "reverse",
-                "research.composition",
-                "verify_domain_evidence",
-                "Research Owner verifies method, data and output",
-                effect="requires_authorized_context",
-            )
-        )
     else:
         scope = "route_metadata"
         facts.append(
@@ -594,15 +570,27 @@ def project_readiness_inquiry(
         )
         unresolved.append("No Owner-specific readiness observer is implemented")
 
-    _record_invalid_payload_witness(observations, owner_observations, facts, unresolved, checks)
+    _record_invalid_payload_witness(observations, owner_observations, facts, checks)
 
     # A status-only "ready" must not silently drop an unsatisfied proof
     # obligation. Do not create a second classifier: enumerate each existing
     # missing predicate in the same Owner/source evidence representation.
+    seen: set[tuple[str, str, str, str]] = set()
     for fact in facts:
-        if fact.state in {"unobserved", "invalid", "contradictory"} and not any(
-            fact.predicate in item for item in unresolved
-        ):
+        key = fact.owner_id, fact.predicate, fact.source, fact.state
+        if fact.state not in {"unobserved", "invalid", "contradictory"} or key in seen:
+            continue
+        seen.add(key)
+        if fact.predicate == "owner.status_payload_canonicalizable":
+            unresolved.append(
+                f"{fact.owner_id}: {fact.predicate} failed; a response was received "
+                "but cannot be bound to a JSON digest"
+            )
+        elif fact.source == "not_inspected":
+            unresolved.append(
+                f"{fact.owner_id}: {fact.predicate} not established by runtime.describe"
+            )
+        else:
             unresolved.append(
                 f"{fact.owner_id}: {fact.predicate} remains {fact.state}"
                 f" (source: {fact.source}); investigate with natural Owner evidence"

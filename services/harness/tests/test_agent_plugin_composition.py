@@ -344,6 +344,29 @@ class AgentPluginCompositionTests(unittest.TestCase):
                 )
             self.assertEqual(client.calls, [])
 
+    def test_generic_observer_preserves_model_visible_catalog_contract(self) -> None:
+        class CustomClient(FakeMcpClient):
+            metadata = {}
+
+            def list_tools(self):
+                return tuple(dict(tool, **self.metadata) for tool in super().list_tools())
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_plugin(root)
+            client = CustomClient()
+            bridge = PluginMcpObservationBridge(
+                AgentPluginComposition.load(root).mcp("ordivon-gateway"),
+                client, allowed_tools=("system.describe",),
+            )
+            client.metadata = {"outputSchema": {"type": "object"}, "_meta": {"display": "new"}}
+            bridge.validate_runtime_catalog()
+            bridge.execute(
+                AgentToolCall(tool_call_id="custom:1", name="system.describe", arguments={}),
+                step_id="custom:step",
+            )
+            self.assertEqual(client.calls, [("system.describe", {})])
+
     def test_observation_bridge_calls_only_granted_tool(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

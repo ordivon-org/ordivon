@@ -57,6 +57,58 @@ pub(super) fn require_recent_pg_job_consumer_continuation(
 // Durable admission generation persists even when terminal Job rows are pruned.
 use universal::WorkspaceAge24Fence;
 
+// One native witness query for the authoritative close and advisory proposal.
+pub(super) const WORKSPACE_ACTIVITY_SQL: &str =
+    "SELECT COALESCE(g.generation,0), g.last_created_at_ms,
+                        FLOOR(EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint,
+                        (SELECT COUNT(*)::bigint FROM jobs WHERE workspace_id=$1),
+                        (SELECT MAX(created_at_ms) FROM jobs WHERE workspace_id=$1)
+                   FROM (SELECT $1::text AS workspace_id) w
+                   LEFT JOIN workspace_job_activity g USING(workspace_id)";
+
+pub(super) struct WorkspaceActivityObservation {
+    generation: i64,
+    last_created_ms: Option<i64>,
+    server_now_ms: i64,
+}
+
+impl WorkspaceActivityObservation {
+    pub(super) fn from_row(row: &postgres::Row, offset: usize) -> RuntimeResult<Self> {
+        let generation: i64 = row.get(offset);
+        let last: Option<i64> = row.get(offset + 1);
+        let now: i64 = row.get(offset + 2);
+        let job_count: i64 = row.get(offset + 3);
+        let latest_job: Option<i64> = row.get(offset + 4);
+        if generation < 0
+            || (generation == 0) != last.is_none()
+            || last.is_some_and(|t| t < 0)
+            || now < 0
+            || generation < job_count
+            || latest_job.is_some_and(|t| last.is_none_or(|g| g < t))
+        {
+            return Err(RuntimeError::new(
+                RuntimeErrorCode::WorkspaceStateMismatch,
+                "missing or inconsistent durable Workspace admission generation",
+                Some("age24Fence"),
+                false,
+            ));
+        }
+        Ok(Self {
+            generation,
+            last_created_ms: last,
+            server_now_ms: now,
+        })
+    }
+
+    pub(super) fn fence(&self, created_ms: u128) -> WorkspaceAge24Fence {
+        WorkspaceAge24Fence {
+            created_ms,
+            activity_generation: self.generation,
+            last_created_ms: self.last_created_ms,
+        }
+    }
+}
+
 const WORKSPACE_AGE_24H_MS: u128 = 86_400_000;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -70,6 +122,7 @@ fn check_age24(
     expected: &WorkspaceAge24Fence,
     observed: &WorkspaceAge24Fence,
     server_now_ms: i64,
+    consumer_released: bool,
 ) -> Result<(), Age24Rejected> {
     if observed.activity_generation < 0
         || (observed.activity_generation == 0) != observed.last_created_ms.is_none()
@@ -84,8 +137,13 @@ fn check_age24(
     let last = observed
         .created_ms
         .max(observed.last_created_ms.map_or(0, |t| t as u128));
+    let minimum_age_ms = if consumer_released {
+        0
+    } else {
+        WORKSPACE_AGE_24H_MS
+    };
     if last
-        .checked_add(WORKSPACE_AGE_24H_MS)
+        .checked_add(minimum_age_ms)
         .is_some_and(|deadline| deadline <= server_now_ms as u128)
     {
         Ok(())
@@ -118,24 +176,15 @@ impl PgRuntime {
         // A Harness Run may be paused between Jobs for an arbitrary duration.
         // Its physical claim lives here, in this Runtime DB and lock domain.
         // This guard is NEVER bypassed by a caller's consumerReleased=true.
-        let claimed: i64 = tx
+        let root = self.config.executor.canonical_store_root().map_err(io)?;
+        let claimed: bool = tx
             .query_one(
-                "SELECT count(*) FROM workspace_consumer_claims
-             WHERE store_root=$1 AND workspace_id=$2 AND state='held'",
-                &[
-                    &self
-                        .config
-                        .executor
-                        .canonical_store_root()
-                        .map_err(io)?
-                        .to_string_lossy()
-                        .into_owned(),
-                    &workspace_id,
-                ],
+                HELD_WORKSPACE_CLAIM,
+                &[&workspace_id, &root.to_string_lossy().into_owned()],
             )
             .map_err(io)?
             .get(0);
-        if claimed != 0 {
+        if claimed {
             return Err(RuntimeError::new(
                 RuntimeErrorCode::ConcurrencyLimit,
                 "Workspace has Runtime-owned long-lived consumer Claims",
@@ -166,7 +215,12 @@ impl PgRuntime {
         let mut db = self.store()?;
         let mut tx = self.begin_workspace_effect_tx(&mut db)?;
         self.require_no_workspace_consumers(&mut tx, &request.workspace_id)?;
-        if !request.consumer_released {
+        // A direct, exact-source close is itself an explicit retirement request.
+        // The native PG consumer and dependency fences remain authoritative;
+        // an automated age-qualified scan still needs its original witness.
+        let explicit_source_close =
+            age24.is_none() && request.expected_source_state_digest.is_some();
+        if !request.consumer_released && !explicit_source_close {
             // The external lifecycle script's initial PG snapshot is
             // advisory only: a Job can start and complete during the scan.
             // This guard shares the native admission lock with workspace.close
@@ -188,41 +242,22 @@ impl PgRuntime {
         // Job admission, not from the earlier external scan.
         let age_observed = if age24.is_some() {
             let row = tx
-                .query_one(
-                    "SELECT COALESCE(g.generation,0), g.last_created_at_ms,
-                        FLOOR(EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint,
-                        (SELECT COUNT(*)::bigint FROM jobs WHERE workspace_id=$1),
-                        (SELECT MAX(created_at_ms) FROM jobs WHERE workspace_id=$1)
-                   FROM (SELECT $1::text AS workspace_id) w
-                   LEFT JOIN workspace_job_activity g USING(workspace_id)",
-                    &[&request.workspace_id],
-                )
+                .query_one(WORKSPACE_ACTIVITY_SQL, &[&request.workspace_id])
                 .map_err(io)?;
-            let generation: i64 = row.get(0);
-            let last: Option<i64> = row.get(1);
-            let now: i64 = row.get(2);
-            let job_count: i64 = row.get(3);
-            let latest_job: Option<i64> = row.get(4);
-            if generation < job_count || latest_job.is_some_and(|t| last.is_none_or(|g| g < t)) {
-                return Err(RuntimeError::new(
-                    RuntimeErrorCode::WorkspaceStateMismatch,
-                    "missing or inconsistent durable Workspace admission generation",
-                    Some("age24Fence"),
-                    false,
-                ));
-            }
-            Some((generation, last, now))
+            Some(WorkspaceActivityObservation::from_row(&row, 0)?)
         } else {
             None
         };
         let check = |created_ms: u128| {
-            if let (Some(expected), Some((generation, latest, now))) = (age24, &age_observed) {
-                let observed = WorkspaceAge24Fence {
-                    created_ms,
-                    activity_generation: *generation,
-                    last_created_ms: *latest,
-                };
-                check_age24(expected, &observed, *now).map_err(|reason| {
+            if let (Some(expected), Some(activity)) = (age24, &age_observed) {
+                let observed = activity.fence(created_ms);
+                check_age24(
+                    expected,
+                    &observed,
+                    activity.server_now_ms,
+                    request.consumer_released,
+                )
+                .map_err(|reason| {
                     universal::UniversalExecError::new(
                         universal::UniversalExecErrorCode::RevisionMismatch,
                         format!("age-qualified retirement rejected: {reason:?}"),
@@ -233,11 +268,14 @@ impl PgRuntime {
             }
             Ok(())
         };
-        let result = if age24.is_some() {
-            universal::remove_git_workspace_checked(&self.config.executor, request, Some(&check))
-        } else {
-            universal::remove_git_workspace(&self.config.executor, request)
-        }
+        let result = universal::remove_git_workspace_checked(
+            &self.config.executor,
+            request,
+            age24
+                .is_some()
+                .then_some(&check as &dyn Fn(u128) -> Result<(), universal::UniversalExecError>),
+            explicit_source_close,
+        )
         .map_err(super::super::error::map_universal_error)?;
         workspace_effect_commit(tx.commit(), "workspace.close")?;
         Ok(result)
@@ -298,25 +336,43 @@ mod age24_fence_tests {
         }
     }
     #[test]
+    fn explicit_release_retires_age_but_not_admission_generation_or_clock() {
+        let w = witness(1000, 1, Some(2000));
+        let same_time_new_job = witness(1000, 2, Some(2000));
+        assert_eq!(check_age24(&w, &w, 2000, true), Ok(()));
+        assert_eq!(
+            check_age24(&w, &w, 1999, true),
+            Err(Age24Rejected::NotExpired)
+        );
+        assert_eq!(
+            check_age24(&w, &same_time_new_job, 2000, true),
+            Err(Age24Rejected::StaleWitness)
+        );
+        assert_eq!(
+            check_age24(&w, &w, 2000, false),
+            Err(Age24Rejected::NotExpired)
+        );
+    }
+    #[test]
     fn never_job_creation_boundary() {
         let w = witness(1000, 0, None);
         assert_eq!(
-            check_age24(&w, &w, 86_400_999),
+            check_age24(&w, &w, 86_400_999, false),
             Err(Age24Rejected::NotExpired)
         );
-        assert_eq!(check_age24(&w, &w, 86_401_000), Ok(()));
+        assert_eq!(check_age24(&w, &w, 86_401_000, false), Ok(()));
     }
     #[test]
     fn last_birth_and_creation_max() {
         let w = witness(1000, 1, Some(2000));
         assert_eq!(
-            check_age24(&w, &w, 86_401_999),
+            check_age24(&w, &w, 86_401_999, false),
             Err(Age24Rejected::NotExpired)
         );
-        assert_eq!(check_age24(&w, &w, 86_402_000), Ok(()));
+        assert_eq!(check_age24(&w, &w, 86_402_000, false), Ok(()));
         let b = witness(2000, 1, Some(1000));
         assert_eq!(
-            check_age24(&b, &b, 86_401_999),
+            check_age24(&b, &b, 86_401_999, false),
             Err(Age24Rejected::NotExpired)
         );
     }
@@ -325,7 +381,7 @@ mod age24_fence_tests {
         let w = witness(1000, 1, Some(2000));
         let new = witness(1000, 2, Some(2000));
         assert_eq!(
-            check_age24(&w, &new, 999_000_000),
+            check_age24(&w, &new, 999_000_000, false),
             Err(Age24Rejected::StaleWitness)
         );
     }
@@ -334,7 +390,7 @@ mod age24_fence_tests {
         let w = witness(1000, 1, Some(2000));
         let new = witness(1000, 2, Some(2000));
         assert_eq!(
-            check_age24(&w, &new, 999_000_000),
+            check_age24(&w, &new, 999_000_000, false),
             Err(Age24Rejected::StaleWitness)
         );
     }
@@ -343,11 +399,11 @@ mod age24_fence_tests {
         let w = witness(1000, 1, Some(2000));
         let new = witness(1000, 2, Some(90_000_000));
         assert_eq!(
-            check_age24(&w, &new, 90_001_000),
+            check_age24(&w, &new, 90_001_000, false),
             Err(Age24Rejected::StaleWitness)
         );
         assert_eq!(
-            check_age24(&new, &new, 90_001_000),
+            check_age24(&new, &new, 90_001_000, false),
             Err(Age24Rejected::NotExpired)
         );
     }
@@ -356,7 +412,7 @@ mod age24_fence_tests {
         let w = witness(1000, 0, None);
         let new = witness(2000, 0, None);
         assert_eq!(
-            check_age24(&w, &new, 999_000_000),
+            check_age24(&w, &new, 999_000_000, false),
             Err(Age24Rejected::StaleWitness)
         );
     }
@@ -369,17 +425,20 @@ mod age24_fence_tests {
             witness(0, 1, Some(-1)),
         ] {
             assert_eq!(
-                check_age24(&w, &w, 999_000_000),
+                check_age24(&w, &w, 999_000_000, false),
                 Err(Age24Rejected::InvalidEvidence)
             );
         }
         let w = witness(u128::MAX, 0, None);
         assert_eq!(
-            check_age24(&w, &w, i64::MAX),
+            check_age24(&w, &w, i64::MAX, false),
             Err(Age24Rejected::NotExpired)
         );
         let w = witness(1000, 0, None);
-        assert_eq!(check_age24(&w, &w, -1), Err(Age24Rejected::InvalidEvidence));
+        assert_eq!(
+            check_age24(&w, &w, -1, false),
+            Err(Age24Rejected::InvalidEvidence)
+        );
     }
     #[test]
     fn monotone_deadline_boundaries() {
@@ -388,7 +447,10 @@ mod age24_fence_tests {
                 let w = witness(created, 1, Some(last));
                 let deadline = (created.max(last as u128) + WORKSPACE_AGE_24H_MS) as i64;
                 for delta in [-1, 0, 1, 1000] {
-                    assert_eq!(check_age24(&w, &w, deadline + delta).is_ok(), delta >= 0);
+                    assert_eq!(
+                        check_age24(&w, &w, deadline + delta, false).is_ok(),
+                        delta >= 0
+                    );
                 }
             }
         }

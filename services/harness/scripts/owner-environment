@@ -9,9 +9,10 @@ python_bin="$env_dir/bin/python"
 
 usage() {
   cat <<'TXT'
-usage: scripts/owner-environment bootstrap|doctor|test|cold-start
+usage: scripts/owner-environment bootstrap|bootstrap-offline|doctor|test|cold-start
 
 bootstrap   materialize the locked Harness base + dev profile
+bootstrap-offline  materialize the same profile without uv network access
 doctor      verify installed Harness, local canonical-compatibility shim, jsonschema, and dev tooling
 test        bootstrap, doctor, lint, and run the deterministic unit suite
 cold-start  prove the same test profile from a fresh temporary environment
@@ -36,7 +37,7 @@ require_uv() {
 }
 bootstrap() {
   require_uv
-  (cd "$repo" && UV_PROJECT_ENVIRONMENT="$env_dir" "$mise_bin" exec -- "$uv_bin" sync --locked --group dev --group test)
+  (cd "$repo" && UV_PROJECT_ENVIRONMENT="$env_dir" "$mise_bin" exec -- "$uv_bin" sync --locked --group dev --group test "$@")
 }
 doctor() {
   [[ -x "$python_bin" ]] || { echo "Harness owner environment is not materialized: $python_bin" >&2; exit 1; }
@@ -84,6 +85,7 @@ run_tests() {
 }
 case "$mode" in
   bootstrap) bootstrap ;;
+  bootstrap-offline) bootstrap --offline ;;
   doctor) doctor ;;
   test) run_tests ;;
   cold-start)

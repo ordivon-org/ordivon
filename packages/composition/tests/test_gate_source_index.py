@@ -2,10 +2,11 @@
 
 import copy
 import json
-import random
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from ordivon_composition.cognitive_circuit_r1 import canonical_digest, compile_manifest
 from ordivon_composition.verification_impact import _GateSourceIndex, compare_gate_source_scopes
@@ -92,38 +93,49 @@ def test_native_profile_scope_digests(manifest):
         assert index.digest(gate["id"]) == scalar_scope(manifest, gate["id"])
 
 
-@pytest.mark.parametrize("seed", range(12))
-def test_indexed_delta_matches_scan_on_reordered_sparse_graph(seed):
-    rng = random.Random(seed)
-    old = independent_branches(4)
+@pytest.mark.parametrize("change", ["stage", "add", "remove", "binding", "reorder"])
+@settings(max_examples=30, deadline=None)
+@given(branches=st.integers(min_value=1, max_value=5), data=st.data())
+def test_indexed_delta_matches_scan_on_reordered_sparse_graph(change, branches, data):
+    old = independent_branches(branches)
     new = copy.deepcopy(old)
-    # Mutate a stage, a gate membership or a capability contract; independently
-    # shuffle every table. Changes must stay local except shared bindings.
-    choice = seed % 4
-    if choice == 0:
-        rng.choice(new["stages"])["responsibility"] += " Changed."
-    elif choice == 1:
-        gate = copy.deepcopy(rng.choice(new["gateRequirements"]))
+    # Keep all mutation families reachable independently of the graph size.
+    if change == "stage":
+        data.draw(st.sampled_from(new["stages"]))["responsibility"] += " Changed."
+    elif change == "add":
+        gate = copy.deepcopy(data.draw(st.sampled_from(new["gateRequirements"])))
         gate["id"] += "-extra"
         new["gateRequirements"].append(gate)
-    elif choice == 2:
-        new["gateRequirements"].pop(rng.randrange(len(new["gateRequirements"])))
-    else:
-        rng.choice(new["capabilityBindings"])["truthBoundary"] += " Changed."
+    elif change == "remove":
+        index = data.draw(st.integers(min_value=0, max_value=len(new["gateRequirements"]) - 1))
+        new["gateRequirements"].pop(index)
+    elif change == "binding":
+        data.draw(st.sampled_from(new["capabilityBindings"]))["truthBoundary"] += " Changed."
     for key in ("stages", "edges", "gateRequirements", "methodBindings", "capabilityBindings"):
-        rng.shuffle(new[key])
-    compile_manifest(old)
-    compile_manifest(new)
-    common = sorted(
-        {row["id"] for row in old["gateRequirements"]}
-        & {row["id"] for row in new["gateRequirements"]}
-    )
+        new[key] = list(data.draw(st.permutations(new[key])))
+
+    old_ids = {row["id"] for row in old["gateRequirements"]}
+    new_ids = {row["id"] for row in new["gateRequirements"]}
+    common = old_ids & new_ids
     for manifest in (old, new):
+        compile_manifest(manifest)
         index = _GateSourceIndex(manifest)
         for gate in manifest["gateRequirements"]:
             assert index.digest(gate["id"]) == scalar_scope(manifest, gate["id"])
-    changed = [gate for gate in common if scalar_scope(old, gate) != scalar_scope(new, gate)]
+
+    changed = {gate for gate in common if scalar_scope(old, gate) != scalar_scope(new, gate)}
     observed = compare_gate_source_scopes(old, new)
-    assert observed["changedGateIds"] == changed
-    assert observed["unchangedGateIds"] == sorted(set(common) - set(changed))
+    assert observed["changedGateIds"] == sorted(changed)
+    assert observed["unchangedGateIds"] == sorted(common - changed)
+    assert observed["addedGateIds"] == sorted(new_ids - old_ids)
+    assert observed["removedGateIds"] == sorted(old_ids - new_ids)
     assert observed["proofReuseAdmissible"] is False
+    reverse = compare_gate_source_scopes(new, old)
+    assert reverse["changedGateIds"] == observed["changedGateIds"]
+    assert reverse["unchangedGateIds"] == observed["unchangedGateIds"]
+    assert reverse["addedGateIds"] == observed["removedGateIds"]
+    assert reverse["removedGateIds"] == observed["addedGateIds"]
+    assert reverse["proofReuseAdmissible"] is False
+    if change == "reorder":
+        assert not changed
+        assert old_ids == new_ids

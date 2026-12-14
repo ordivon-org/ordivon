@@ -34,7 +34,14 @@ def test_release_manifest_matches_exact_mcp_surface_and_package_identity() -> No
             assert spec is not None and spec.loader is not None
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            assert module.native_tool_contract_digest(listed.tools) == manifest["contractDigest"]
+            digest = module.native_tool_contract_digest
+            expected = manifest["contractDigest"]
+            assert digest(listed.tools) == expected
+            target = next(tool for tool in listed.tools if tool.name == "execution.inspect")
+            without_hint = target.model_copy(update={"annotations": None})
+            without_meta = target.model_copy(update={"meta": None})
+            for mutation in (without_hint, without_meta):
+                assert digest([mutation if t is target else t for t in listed.tools]) != expected
 
     asyncio.run(scenario())
 

@@ -44,6 +44,63 @@ def export_runtime_source(repo, commit, archive):
         "--format=tar", f"--output={archive}", commit, "services/runtime", cwd=repo)
 
 
+def toolchain_probe(toolchain, *, offline):
+    return (
+        "rustup", "run", *(() if offline else ("--install",)),
+        toolchain, "rustc", "--version",
+    )
+
+
+def publish_release_archive(
+    destination, commit, files, commitments, manifest_bytes, *, owner_commit=None, owner_tree=None,
+):
+    """Publish the verified ZIP and checksum together; failures leave no final directory."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        raise FileExistsError(destination)
+    with tempfile.TemporaryDirectory(prefix=".winpg-stage-", dir=destination.parent) as temporary:
+        staged = Path(temporary) / "release"
+        staged.mkdir()
+        archive = staged / f"ordivon-runtime-windows-pg-{commit}.zip"
+        with ZipFile(archive, mode="x", compression=ZIP_DEFLATED) as package:
+            for name, path in files.items():
+                package.write(path, name)
+            package.writestr("manifest.json", manifest_bytes)
+        with ZipFile(archive) as package:
+            if package.namelist() != [*files, "manifest.json"] or package.read("manifest.json") != manifest_bytes:
+                raise SystemExit("Windows release archive file set or manifest changed.")
+            for item in commitments:
+                with package.open(item["path"]) as stream:
+                    actual = hashlib.file_digest(stream, "sha256").hexdigest()
+                if actual != item["sha256"] or package.getinfo(item["path"]).file_size != item["size"]:
+                    raise SystemExit(f"Windows release archive commitment mismatch: {item['path']}")
+        checksum = digest(archive)
+        subjects = f"{checksum}  {archive.name}\n"
+        # The protected source gate resolves the owner in full Git history.
+        # Isolated builds intentionally publish only the unsigned archive.
+        if owner_commit is not None or owner_tree is not None:
+            source = json.loads(manifest_bytes)["source"]
+            if (not re.fullmatch("[a-f0-9]{40}", owner_commit or "")
+                    or not re.fullmatch("[a-f0-9]{40}", owner_tree or "")
+                    or source["commit"] != commit or source["runtimeTree"] != owner_tree):
+                raise ValueError("Protected Runtime owner does not match the Windows package.")
+            descriptor = staged / "candidate-manifest.json"
+            descriptor.write_bytes((json.dumps({
+                "schemaVersion": 1,
+                "kind": "ordivon.windows-pg-deployment-manifest",
+                "commit": owner_commit,
+                "repositoryCommit": commit,
+                "runtimeTree": owner_tree,
+                "windowsArchiveSha256": checksum,
+                "windowsBuilderManifestSha256": hashlib.sha256(manifest_bytes).hexdigest(),
+            }, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii"))
+            subjects += f"{digest(descriptor)}  {descriptor.name}\n"
+        (staged / "subjects.sha256").write_bytes(subjects.encode("ascii"))
+        # Same-volume directory rename; on Windows it refuses an existing target.
+        staged.rename(destination)
+        return destination / archive.name, checksum
+
+
 def prepare(args):
     if os.name != "nt":
         raise SystemExit("The Windows PG release requires a native Windows build host.")
@@ -68,10 +125,10 @@ def prepare(args):
         target_dir = args.cargo_target_directory.resolve() if args.cargo_target_directory else work / "target"
         with (source / "rust-toolchain.toml").open("rb") as stream:
             toolchain = tomllib.load(stream)["toolchain"]["channel"]
-        if not args.offline:
-            run("rustup", "toolchain", "install", toolchain, "--profile", "minimal", cwd=source)
         compiler = ("rustup", "run", toolchain)
-        rustc = output(*compiler, "rustc", "--version", cwd=source)
+        # Rustup owns toolchain discovery and installs only when absent.
+        # Explicit offline builds never request an installation.
+        rustc = output(*toolchain_probe(toolchain, offline=args.offline), cwd=source)
         build = [
             *compiler, "cargo", "build", "--release", "--locked", "--jobs", str(args.jobs),
             "--target", TARGET, "--target-dir", str(target_dir),
@@ -119,28 +176,18 @@ def prepare(args):
             "files": commitments,
         }
         manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode()
-        destination.mkdir(parents=True, exist_ok=False)
-        archive = destination / f"ordivon-runtime-windows-pg-{args.commit}.zip"
-        with ZipFile(archive, mode="x", compression=ZIP_DEFLATED) as package:
-            for name, path in files.items():
-                package.write(path, name)
-            package.writestr("manifest.json", manifest_bytes)
-        with ZipFile(archive) as package:
-            if package.namelist() != [*files, "manifest.json"] or package.read("manifest.json") != manifest_bytes:
-                raise SystemExit("Windows release archive file set or manifest changed.")
-            for item in commitments:
-                with package.open(item["path"]) as stream:
-                    actual = hashlib.file_digest(stream, "sha256").hexdigest()
-                if actual != item["sha256"] or package.getinfo(item["path"]).file_size != item["size"]:
-                    raise SystemExit(f"Windows release archive commitment mismatch: {item['path']}")
-        checksum = digest(archive)
-        (destination / "subjects.sha256").write_bytes(f"{checksum}  {archive.name}\n".encode("ascii"))
+        archive, checksum = publish_release_archive(
+            destination, args.commit, files, commitments, manifest_bytes,
+            owner_commit=args.owner_commit, owner_tree=args.owner_tree,
+        )
         print(json.dumps({"archive": str(archive), "sha256": checksum, "commit": args.commit}))
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--commit", required=True)
+    cli.add_argument("--owner-commit", help="Runtime owner resolved by the protected source job")
+    cli.add_argument("--owner-tree", help="Runtime tree resolved by the protected source job")
     cli.add_argument("--output", required=True, type=Path)
     cli.add_argument("--cargo-target-directory", type=Path)
     cli.add_argument("--jobs", type=int, default=2)

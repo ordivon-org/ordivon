@@ -325,6 +325,7 @@ class OperationalScriptTests(unittest.TestCase):
         self.assertIn('cargo_bin" fetch --locked)', owner)
         run_extended = owner.split("run_extended() {", 1)[1].split("\n}", 1)[0]
         self.assertIn("ensure_materialized_environment", run_extended)
+        self.assertIn("RUNTIME_TEST_PROFILE=reference-model mise run test:focused", run_extended)
         self.assertNotIn("\n  bootstrap\n", run_extended)
 
     def test_restore_rejects_symlinked_manifest_parent(self) -> None:

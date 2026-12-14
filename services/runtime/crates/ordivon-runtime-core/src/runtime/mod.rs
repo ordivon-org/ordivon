@@ -23,6 +23,8 @@ mod host_dependency;
 mod inspection;
 mod inspection_contract;
 mod job_attempt_state;
+#[cfg(feature = "runtime-contract")]
+pub mod release_dispatch;
 pub(crate) use job_attempt_state::AttemptLifecycleContract;
 #[cfg(feature = "transactional-runtime")]
 mod lifecycle_locks;
@@ -35,6 +37,8 @@ mod registry_storage;
 #[cfg(feature = "operator-tools")]
 mod repair;
 mod reservation_state;
+#[cfg(feature = "postgres-registry-admission")]
+pub(crate) use reservation_state::ReservationContract;
 mod supervisor;
 mod types;
 mod windows;

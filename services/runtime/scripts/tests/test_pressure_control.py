@@ -101,6 +101,19 @@ class PressureControlTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "schemaVersion"):
                 self.module["load_policy"](path)
 
+    def test_pressure_policy_requires_explicit_storage_carrier(self):
+        load = self.module["load_policy"]
+        with tempfile.TemporaryDirectory() as directory:
+            policy_file = Path(directory) / "policy.json"
+            for value in ({}, {"hostStoragePath": None}, {"hostStoragePath": "relative"}):
+                with self.subTest(value=value):
+                    policy_file.write_text(json.dumps(value), encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, "hostStoragePath must be absolute"):
+                        load(policy_file)
+            policy_file.write_text(json.dumps({"hostStoragePath": directory}), encoding="utf-8")
+            self.assertEqual(load(policy_file)["hostStoragePath"], directory)
+            self.assertEqual(load(POLICY)["hostStoragePath"], self.policy["hostStoragePath"])
+
     def test_policy_separates_hard_floor_from_soft_trigger(self):
         self.assertEqual(self.policy["hardFloorBytes"], 20 * 1024**3)
         self.assertEqual(self.policy["softTriggerBytes"], 28 * 1024**3)
@@ -118,6 +131,39 @@ class PressureControlTests(unittest.TestCase):
         update(state, now_ms=3_000, yield_bytes=self.policy["minimumEffectiveYieldBytes"], policy=self.policy)
         self.assertEqual(state["zeroYieldStreak"], 0)
         self.assertEqual(state["lastCooldownSeconds"], self.policy["baseCooldownSeconds"])
+
+    def test_unknown_yield_is_not_zero_yield_evidence(self):
+        update = self.module["update_backoff"]
+        for prior in (0, 1, 7, 20):
+            with self.subTest(prior=prior):
+                state = {"zeroYieldStreak": prior}
+                for now in (1000, 2000, 3000):
+                    update(state, now_ms=now, yield_bytes=None, policy=self.policy)
+                    self.assertEqual(state["zeroYieldStreak"], prior)
+                    self.assertIsNone(state["lastYieldBytes"])
+                    self.assertEqual(state["nextExpensiveProbeAfterMs"],
+                                     now + 1000 * self.policy["baseCooldownSeconds"])
+                update(state, now_ms=4000, yield_bytes=0, policy=self.policy)
+                self.assertEqual(state["zeroYieldStreak"], min(prior + 1, 20))
+
+    def test_incomplete_yield_deadline_is_consumed_by_native_planner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            free = self.module["physical_free_bytes"](root)
+            self.assertGreater(free, 2)
+            policy = dict(self.policy, hostStoragePath=directory,
+                          hardFloorBytes=free // 2, softTriggerBytes=free * 2)
+            signal = {"backend": "postgresql", "writerEpoch": "test", "jobsTotal": 2,
+                      "activeReservations": 0, "heldReservations": 0,
+                      "unfinishedTransitionAttempts": 0}
+            state = {"registrySignal": signal, "samples": []}
+            self.module["update_backoff"](state, now_ms=1000, yield_bytes=None, policy=policy)
+            deadline = state["nextExpensiveProbeAfterMs"]
+            plan = self.module["native_pressure_plan"]
+            before = plan(now_ms=deadline - 1, policy=policy, registry=signal, state=state)["decision"]
+            at = plan(now_ms=deadline, policy=policy, registry=signal, state=state)["decision"]
+            self.assertFalse(before["action"])
+            self.assertEqual((at["action"], at["reason"]), (True, "SOFT_PRESSURE_INCOMPLETE_RETRY"))
 
     def test_corrupted_backoff_streak_cannot_escape_bounded_integer_state(self):
         """A corrupt historical counter must not become a negative/float cooldown."""
@@ -317,45 +363,64 @@ class PressureControlTests(unittest.TestCase):
 
     def test_pg_cycle_uses_only_certified_native_reclaim_and_records_partial(self):
         cycle = self.module["cycle_pg"]
-        calls = []
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            policy = dict(self.policy, hostStoragePath=str(root))
-            signal = {"backend": "postgresql", "writerEpoch": "a" * 64,
-                      "storageCarrier": {"path": str(root), "device": root.stat().st_dev,
-                                         "inode": root.stat().st_ino}}
-            args = SimpleNamespace(lock_file=root / "pressure.lock", env_file=root / "pg.env",
-                env_overlay=[root / "overlay.env"], state_file=root / "state.json",
-                receipt_root=root / "receipts", reclaim_lock_file=root / "reclaim.lock",
-                retention_policy_file=root / "retention.json", source_repo=[root / "remote"],
-                local_source_repo=[root / "local"])
-            def sample(_args):
-                return {"observedAtMs": 10_000, "policy": policy,
-                        "decision": {"action": True, "freeBytes": 1, "registrySignal": signal},
-                        "state": {"registrySignal": signal, "samples": []}}
-            def run(command, accepted):
-                calls.append(command)
-                self.assertIn("ordivon-runtime-pg-reclaim", command[1])
-                self.assertIn("--require-owner-disposition", command)
-                self.assertIn("--apply", command)
-                self.assertNotIn("--force", command)
-                self.assertNotIn("--database", command)
-                self.assertEqual(command[command.index("--env-overlay") + 1], str(args.env_overlay[0]))
-                return {"status": "already_running"} if len(calls) == 2 else {
-                    "kind": "ordivon.pg-native-workspace-reclaim", "applied": True,
-                    "requireOwnerDisposition": True, "receipt": str(root / "native.json"),
-                    "errors": [], "closed": ["fixture"]}
-            with patch.dict(cycle.__globals__, {"observe": sample,
-                    "pg_registry_signal": lambda *a, **k: signal,
-                    "operator_program": lambda name: root / name,
-                    "physical_free_bytes": lambda _path: 2,
-                    "run_json": run}):
-                result = cycle(args)
-            self.assertEqual(len(calls), 2)
-            self.assertEqual(result["status"], "partial")
-            self.assertEqual(result["action"]["reclaim"][0]["closed"], ["fixture"])
-            self.assertEqual(json.loads(args.state_file.read_text())["lastYieldBytes"], 0)
-            self.assertEqual(json.loads((Path(result["receipt"]) / "result.json").read_text()), result)
+        for mode in ("busy", "legacy", "false", "qualified"):
+            with self.subTest(mode=mode):
+                calls = []
+                with tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    policy = dict(self.policy, hostStoragePath=str(root))
+                    signal = {"backend": "postgresql", "writerEpoch": "a" * 64,
+                              "storageCarrier": {"path": str(root), "device": root.stat().st_dev,
+                                                 "inode": root.stat().st_ino}}
+                    args = SimpleNamespace(lock_file=root / "pressure.lock", env_file=root / "pg.env",
+                        env_overlay=[root / "overlay.env"], state_file=root / "state.json",
+                        receipt_root=root / "receipts", reclaim_lock_file=root / "reclaim.lock",
+                        retention_policy_file=root / "retention.json", source_repo=[root / "remote"],
+                        local_source_repo=[root / "local"])
+                    def sample(_args):
+                        return {"observedAtMs": 10_000, "policy": policy,
+                                "decision": {"action": True, "freeBytes": 1, "registrySignal": signal},
+                                "state": {"registrySignal": signal, "samples": []}}
+                    def run(command, accepted):
+                        calls.append(command)
+                        self.assertIn("ordivon-runtime-pg-reclaim", command[1])
+                        self.assertIn("--require-owner-disposition", command)
+                        self.assertIn("--native-age24", command)
+                        self.assertEqual(command[command.index("--min-age-hours") + 1], "24")
+                        self.assertIn("--apply", command)
+                        self.assertNotIn("--force", command)
+                        self.assertNotIn("--database", command)
+                        self.assertEqual(command[command.index("--env-overlay") + 1], str(args.env_overlay[0]))
+                        report = {
+                            "kind": "ordivon.pg-native-workspace-reclaim", "applied": True,
+                            "requireOwnerDisposition": True, "nativeAge24": True,
+                            "receipt": str(root / "native.json"),
+                            "errors": [], "closed": ["fixture"]}
+                        if len(calls) == 2:
+                            if mode == "busy":
+                                return {"status": "already_running"}
+                            if mode == "legacy":
+                                report.pop("nativeAge24")
+                            if mode == "false":
+                                report["nativeAge24"] = False
+                        return report
+                    with patch.dict(cycle.__globals__, {"observe": sample,
+                            "pg_registry_signal": lambda *a, **k: signal,
+                            "operator_program": lambda name: root / name,
+                            "physical_free_bytes": lambda _path: 2,
+                            "run_json": run}):
+                        result = cycle(args)
+                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(result["status"], "completed" if mode == "qualified" else "partial")
+                    self.assertEqual(result["action"]["reclaim"][0]["closed"], ["fixture"])
+                    saved = json.loads(args.state_file.read_text())
+                    qualified = mode == "qualified"
+                    self.assertEqual(saved["lastYieldBytes"], 1 if qualified else None)
+                    self.assertEqual(saved["zeroYieldStreak"], 1 if qualified else 0)
+                    self.assertEqual(saved["lastCooldownSeconds"],
+                                     (2 if qualified else 1) * policy["baseCooldownSeconds"])
+                    self.assertEqual(result["action"]["observedFreeDeltaBytes"], 1)
+                    self.assertEqual(json.loads((Path(result["receipt"]) / "result.json").read_text()), result)
 
     def test_pg_cycle_no_action_and_epoch_drift_never_reclaim(self):
         cycle = self.module["cycle_pg"]

@@ -12,8 +12,10 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any
@@ -21,6 +23,9 @@ from typing import Any
 from relations import Reference, all_references
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT))
+from tools.repo.source_content_facets import MAX_READ_BYTES, batch_contents, batch_sizes
+
 SCHEMA = Path(__file__).with_name("schema.sql")
 SOURCES = (
     ("provider", "catalogs/capabilities/providers/*.md"),
@@ -51,7 +56,7 @@ SOURCES = (
     ),
     (
         "finance_qualification",
-        "domains/capital/docs/ORDIVON_CAPITAL_EXTERNAL_OWNER_CENSUS_R1.md",
+        "domains/finance/docs/ORDIVON_CAPITAL_EXTERNAL_OWNER_CENSUS_R1.md",
     ),
     (
         "research_qualification",
@@ -192,6 +197,7 @@ class SourceCorpus:
 def git_bytes(root: Path, *args: str) -> bytes:
     """Read original objects from the requested checkout, not ambient Git selectors."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
     return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=root, env=env)
 
 
@@ -221,16 +227,13 @@ def capture_source(root: Path = ROOT) -> SourceCorpus:
         tree[path.decode("utf-8")] = (mode, object_type, oid)
     studies: list[Study] = []
     seen: set[str] = set()
+    members: dict[str, list[tuple[str, str, str]]] = {}
+    paths = [(PurePosixPath(path), oid) for path, (mode, kind, oid) in sorted(tree.items())
+             if mode in {"100644", "100755"} and kind == "blob"]
     for kind, pattern in SOURCES:
         pattern_depth = len(PurePosixPath(pattern).parts)
-        for path, (mode, object_type, oid) in sorted(tree.items()):
-            file = PurePosixPath(path)
-            if (
-                mode not in {"100644", "100755"}
-                or object_type != "blob"
-                or len(file.parts) != pattern_depth
-                or not file.match(pattern)
-            ):
+        for file, oid in paths:
+            if len(file.parts) != pattern_depth or not file.match(pattern):
                 continue
             study_id = (
                 f"{kind}:{file.parent.name}/{file.stem}"
@@ -240,21 +243,29 @@ def capture_source(root: Path = ROOT) -> SourceCorpus:
             if study_id in seen:
                 raise ValueError(f"ELE study ID collision: {study_id}")
             seen.add(study_id)
-            raw = git_bytes(root, "cat-file", "blob", oid)
+            members.setdefault(oid, []).append((study_id, kind, str(file)))
+
+    # Bound the shared batch reader to 256 * 96 KiB of ordinary payloads.
+    # Larger studies retain their original one-object read, never silent omission.
+    for group in batched(members, 256):
+        sizes = batch_sizes(root, list(group))
+        small = [oid for oid in group if sizes[oid] <= MAX_READ_BYTES]
+        blobs = batch_contents(root, small, sizes) if small else {}
+        for oid in group:
+            raw = blobs[oid] if oid in blobs else git_bytes(root, "cat-file", "blob", oid)
+            # ELE source_cut accepts SHA-1 repositories. Do not confuse the
+            # lookup key with proof of content identity, or with the study SHA-256.
+            identity = hashlib.sha1(f"blob {len(raw)}\0".encode(), usedforsecurity=False)
+            identity.update(raw)
+            if len(raw) != sizes[oid] or identity.hexdigest() != oid:
+                raise ValueError("ELE Git blob identity mismatch")
             content = raw.decode("utf-8")
-            parts = json_sections(content) if file.suffix == ".json" else markdown_sections(content)
-            title = next((part.heading for part in parts if part.level == 1), file.stem)
-            studies.append(
-                Study(
-                    study_id,
-                    hashlib.sha256(raw).hexdigest(),
-                    kind,
-                    path,
-                    title,
-                    content,
-                    parts,
-                )
-            )
+            digest = hashlib.sha256(raw).hexdigest()
+            for study_id, kind, path in members[oid]:
+                file = PurePosixPath(path)
+                parts = json_sections(content) if file.suffix == ".json" else markdown_sections(content)
+                title = next((part.heading for part in parts if part.level == 1), file.stem)
+                studies.append(Study(study_id, digest, kind, path, title, content, parts))
     ordered = tuple(sorted(studies, key=lambda study: study.study_id))
     return SourceCorpus(revision, ordered, MappingProxyType(all_references(ordered, set(tree))))
 

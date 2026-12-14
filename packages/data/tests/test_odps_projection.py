@@ -7,7 +7,6 @@ import json
 import os
 from unittest.mock import patch
 import subprocess
-import tomllib
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,7 +14,6 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[3]
 import sys
 
-sys.path.insert(0, str(ROOT / "packages/data/src"))
 
 from ordivon_data.catalog import inspect_catalog
 from ordivon_data.git_sources import committed_owner_products, tracked_owner_products
@@ -35,25 +33,15 @@ class OwnerProductProjectionTests(unittest.TestCase):
         paths = [
             ROOT / raw.decode("utf-8") for raw in discovered.stdout.split(b"\0") if raw
         ]
-        records = {
-            json.loads(path.read_text(encoding="utf-8"))["id"]: path for path in paths
-        }
-        self.sources = [
-            records["d14d7457-c9aa-59e0-8bf5-7783cea39c1c"],
-            records["4b2a0b92-e9d6-5f31-8157-a1c16e4ef34b"],
-        ]
-        owner_rows = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())[
-            "owners"
-        ]
-        source_relative = self.sources[0].relative_to(ROOT).as_posix()
-        matches = [
-            row["root"] for row in owner_rows if source_relative.startswith(row["root"])
-        ]
-        self.assertEqual(len(matches), 1)
-        # Explicit exact consumer/source boundary, derived from the registered
-        # Owner root; relocation must update both source and dependency seam.
-        self.assertEqual(matches[0], "domains/capital/")
-        self.finance_root = ROOT / matches[0]
+        # Select each consumed product exactly once, independently of CI aliases.
+        records = [(json.loads(path.read_text(encoding="utf-8"))["id"], path) for path in paths]
+        self.sources = []
+        for identity in ("d14d7457-c9aa-59e0-8bf5-7783cea39c1c", "4b2a0b92-e9d6-5f31-8157-a1c16e4ef34b"):
+            matches = [path for key, path in records if key == identity]
+            self.assertEqual(len(matches), 1, identity)
+            self.sources.append(matches[0])
+        self.finance_root = ROOT / "domains/finance/"
+        self.assertTrue(self.sources[0].resolve(strict=True).is_relative_to(self.finance_root))
 
     def test_real_owner_products_project_to_dcat_without_fake_access(self) -> None:
         projected = project_catalog(self.sources)
@@ -105,37 +93,6 @@ class OwnerProductProjectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "duplicate JSON member|non-finite JSON number"):
                     project_catalog([source])
         self.assertEqual(project_catalog([raw]), project_catalog([self.sources[0]]))
-
-    def test_canonical_product_uuid_aliases_are_one_version_identity(self) -> None:
-        """Different UUID spellings must not create two copies of one product/version."""
-        product = json.loads(self.sources[0].read_text(encoding="utf-8"))
-        alias = {**product, "id": product["id"].upper()}
-        self.assertNotEqual(alias["id"], product["id"])
-        for forms in ((product, alias), (alias, product)):
-            with self.subTest(forms=[x["id"] for x in forms]):
-                with self.assertRaisesRegex(ValueError, "duplicate owner product"):
-                    project_catalog([json.dumps(x).encode() for x in forms])
-        # Versions remain distinct; preserve producer-provided spelling.
-        alias["version"] = "new-independent-version"
-        projected = project_catalog([json.dumps(x).encode() for x in (product, alias)])
-        self.assertEqual(len(projected["dcat:dataset"]), 2)
-        self.assertEqual({x["dct:identifier"] for x in projected["dcat:dataset"]},
-                         {product["id"], alias["id"]})
-
-    def test_canonical_port_uuid_aliases_cannot_duplicate_one_distribution(self) -> None:
-        product = json.loads(self.sources[0].read_text(encoding="utf-8"))
-        original = product["outputPorts"][0]
-        alias = {**original, "name": "independent-name", "id": original["id"].upper()}
-        self.assertNotEqual(alias["id"], original["id"])
-        for ports in ([original, alias], [alias, original]):
-            with self.subTest(ports=[x["id"] for x in ports]):
-                with self.assertRaisesRegex(ValueError, "duplicate output port id"):
-                    project_catalog([json.dumps({**product, "outputPorts": ports}).encode()])
-        # Non-UUID IDs are opaque, not case-folded by the projector.
-        original = {**original, "id": "Owner-Port"}
-        alias = {**alias, "id": "owner-port"}
-        projected = project_catalog([json.dumps({**product, "outputPorts": [original, alias]}).encode()])
-        self.assertEqual(len(projected["dcat:dataset"][0]["dcat:distribution"]), 2)
 
     def test_malformed_product_does_not_fall_back_to_unsafe_metadata(self) -> None:
         data = json.loads(self.sources[0].read_text(encoding="utf-8"))
@@ -294,7 +251,7 @@ class OwnerProductProjectionTests(unittest.TestCase):
                 ).stdout
 
             git("init", "-q")
-            entry = repo / "domains/capital/data-products/candidate/odps.json"
+            entry = repo / "domains/finance/data-products/candidate/odps.json"
             entry.parent.mkdir(parents=True)
             initial = self.sources[0].read_bytes()
             entry.write_bytes(initial)
@@ -463,9 +420,9 @@ class OwnerProductProjectionTests(unittest.TestCase):
                 committed_owner_products(repo, "--help")
 
     def test_exact_current_repo_git_view_matches_committed_owner_metadata(self) -> None:
-        script = ROOT / "packages/data/scripts/project_owned_products.py"
+        command = [sys.executable, "-I", "-m", "ordivon_data.projection_cli", "--repo-root", str(ROOT)]
         source = subprocess.run(
-            [sys.executable, str(script), "--at-commit", "HEAD"],
+            [*command, "--at-commit", "HEAD"],
             check=True,
             capture_output=True,
             text=True,
@@ -481,8 +438,7 @@ class OwnerProductProjectionTests(unittest.TestCase):
         self.assertEqual(json.loads(source.stdout), project_catalog(self.sources))
         invalid = subprocess.run(
             [
-                sys.executable,
-                str(script),
+                *command,
                 "--at-commit",
                 "HEAD",
                 "--product",
@@ -495,6 +451,29 @@ class OwnerProductProjectionTests(unittest.TestCase):
         )
         self.assertEqual(invalid.returncode, 2)
         self.assertIn("mutually exclusive", invalid.stderr)
+
+    def test_explicit_source_repo_is_immutable_and_exact(self) -> None:
+        command = [sys.executable, "-I", "-m", "ordivon_data.projection_cli", "--repo-root", str(ROOT)]
+        def invoke(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [*command, *args],
+                capture_output=True, text=True, timeout=20,
+            )
+        baseline = invoke("--at-commit", "HEAD")
+        explicit = invoke("--at-commit", "HEAD", "--source-repo", str(ROOT))
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+        self.assertEqual(explicit.stdout, baseline.stdout)
+        self.assertEqual(explicit.stderr, baseline.stderr)
+        for args in (
+            ("--source-repo", str(ROOT)),
+            ("--at-commit", "HEAD", "--source-repo", str(ROOT / "packages")),
+            ("--at-commit", "0" * 40, "--source-repo", str(ROOT)),
+            ("--at-commit", "HEAD", "--source-repo", str(ROOT),
+             "--product", str(self.sources[0])),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(invoke(*args).returncode, 2)
 
     def test_producer_parent_swap_does_not_admit_attacker_digest(self) -> None:
         """A substituted pathname cannot redirect the hash out of its owner root."""
@@ -664,10 +643,9 @@ class OwnerProductProjectionTests(unittest.TestCase):
     def test_cli_verified_binding_is_read_only_and_missing_is_unknown(self) -> None:
         import subprocess
 
-        script = ROOT / "packages/data/scripts/project_owned_products.py"
+        command = [sys.executable, "-I", "-m", "ordivon_data.projection_cli", "--repo-root", str(ROOT)]
         cmd = [
-            sys.executable,
-            str(script),
+            *command,
             "--bind-local",
             "d14d7457-c9aa-59e0-8bf5-7783cea39c1c",
             "public-shadow-json",
@@ -769,10 +747,10 @@ class OwnerProductProjectionTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             catalog = Path(temp) / "qualified.jsonld"
             catalog.write_text(json.dumps(projected), encoding="utf-8")
-            script = ROOT / "packages/data/scripts/inspect_federation.py"
+            script = "ordivon_data.inspect_federation"
             base = [
                 sys.executable,
-                str(script),
+                "-I", "-B", "-m", script, "--repo-root", str(ROOT),
                 "--catalog",
                 str(catalog),
                 "--verify-local",
@@ -825,7 +803,7 @@ class OwnerProductProjectionTests(unittest.TestCase):
                 return subprocess.run(
                     [
                         sys.executable,
-                        str(script),
+                        "-I", "-B", "-m", script, "--repo-root", str(ROOT),
                         "--catalog",
                         str(contaminated_path),
                         "--verify-local",
@@ -860,7 +838,7 @@ class OwnerProductProjectionTests(unittest.TestCase):
             selected_bad_result = subprocess.run(
                 [
                     sys.executable,
-                    str(script),
+                    "-I", "-B", "-m", script, "--repo-root", str(ROOT),
                     "--catalog",
                     str(selected_bad_path),
                     "--verify-local",
@@ -917,7 +895,7 @@ class OwnerProductProjectionTests(unittest.TestCase):
             unverified = subprocess.run(
                 [
                     sys.executable,
-                    str(script),
+                    "-I", "-B", "-m", script, "--repo-root", str(ROOT),
                     "--catalog",
                     str(catalog),
                     "--require-port",

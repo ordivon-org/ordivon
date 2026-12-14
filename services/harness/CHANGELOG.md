@@ -1,5 +1,7 @@
 # Changelog
 
+- Retire the unused structured-result summary encoder. Current result authoring uses `AgentStructuredResult`; retained terminal records remain readable.
+
 - Preserve confirmed model usage when a stop races a valid reply; a missing outcome still requires recovery. Classify the final allowed Runtime observation without resubmitting the job. Historical read-only runs can now be explained without granting resume.
 
 - live-verified R6.1 generic Browser Use cold-on-demand operation: Agent Automation release activation passed NO_OBSERVED_DRIFT qualification, a fresh Runtime-backed fixed click trial reconciled as BENCHMARK_EXECUTED/PASS, and browser-agent-22 returned to fully cold state after close; S5 is now blocked only by the Jev TypeSafe credential.

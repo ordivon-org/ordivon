@@ -16,7 +16,7 @@ from ordivon_harness.tool_program_recovery import (
     recover_tool_program_action,
 )
 
-from tests.test_p2_tool_program import Bridge, READ, WRITE, dependent_program
+from tests.tool_program_fixtures import Bridge, READ, WRITE, dependent_program
 
 
 def observed(call, content):

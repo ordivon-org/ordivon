@@ -7,6 +7,97 @@ from ordivon_composition.verification_obligation_r1 import (
     select_impacted_obligations,
 )
 
+# Hand-checked consumer vocabulary, independent of the selector and wire schema.
+RECOVERY_ACTIONS = {
+    "OBSERVATION_UNRESOLVED": "REOBSERVE_EXACT_REFERENCES",
+    "DEPENDENCY_READSET_INCOMPLETE": "QUALIFY_DEPENDENCY_READSET",
+    "RECURSIVE_ASSUMPTION": "DISCHARGE_RECURSIVE_OBLIGATIONS",
+    "UNINDEXED_REFERENCE": "QUALIFY_REFERENCE_MEMBERSHIP",
+}
+
+
+IMPACT_RANK = ("REUSE_CANDIDATE", "UNKNOWN", "RECHECK_REQUIRED")
+
+
+def assert_impact_model(actual, before, after, changed=(), unknown=()):
+    """Relational composition over a finite universe; no DFS/SCC/worklist."""
+    roots = set(after["authorityRefs"])
+    claims = {row["id"]: row for row in after["obligations"]}
+    prev_roots = set(before["authorityRefs"])
+    prev_claims = {row["id"]: row for row in before["obligations"]}
+    nodes = roots | claims.keys()
+    previous_nodes = prev_roots | prev_claims.keys()
+
+    def relation(row):
+        return None if row is None else (frozenset(row["dependsOn"]), row["dependenciesComplete"])
+
+    relations = roots ^ prev_roots
+    contracts = set()
+    for key in claims.keys() | prev_claims.keys():
+        a, b = prev_claims.get(key), claims.get(key)
+        if relation(a) != relation(b):
+            relations.add(key)
+        if (a or {}).get("obligationDigest") != (b or {}).get("obligationDigest"):
+            contracts.add(key)
+    changed = set(changed) | relations | contracts
+    unknown = set(unknown)
+    unindexed = ((changed - (previous_nodes - nodes)) | unknown) - nodes
+
+    direct = {(key, dep) for key, row in claims.items() for dep in row["dependsOn"]}
+    reach = direct.copy()
+    for k in sorted(nodes):
+        reach |= {(i, j) for i, m in reach for n, j in reach if m == k == n}
+    cycles = {key for key in claims if (key, key) in reach}
+    incomplete = {key for key, row in claims.items() if not row["dependenciesComplete"]}
+    result = {}
+    for key in nodes:
+        dependencies = {key} | {dep for src, dep in reach if src == key}
+        result[key] = IMPACT_RANK[
+            2
+            if dependencies & changed
+            else 1
+            if unindexed or dependencies & (unknown | incomplete | cycles)
+            else 0
+        ]
+    # Standing is a maximum, not a sufficient explanation. Preserve every
+    # unresolved seed even under a stronger recheck, and report direct edges only.
+    targets = {
+        "OBSERVATION_UNRESOLVED": unknown & nodes,
+        "DEPENDENCY_READSET_INCOMPLETE": incomplete,
+        "RECURSIVE_ASSUMPTION": cycles,
+        "UNINDEXED_REFERENCE": unindexed,
+    }
+    causes = [
+        {
+            "kind": kind,
+            "nextAction": RECOVERY_ACTIONS[kind],
+            "refs": sorted(refs),
+            **({"scope": "ALL_OBLIGATIONS"} if kind == "UNINDEXED_REFERENCE" else {}),
+        }
+        for kind, refs in targets.items()
+        if refs
+    ]
+    expected = {
+        "standingByObligation": [{"id": k, "standing": result[k]} for k in sorted(claims)],
+        "cyclicObligationIds": sorted(cycles),
+        "unindexedChangeRefs": sorted(unindexed),
+        "derivedRelationChangedRefs": sorted(relations),
+        "derivedContractChangedRefs": sorted(contracts),
+        "derivedChangedRefs": sorted(relations | contracts),
+        "resolutionFrontier": {
+            "causes": causes,
+            "affectedDependencyEdges": [
+                {"dependency": dep, "consumer": key}
+                for key, dep in sorted(direct)
+                if causes and result[dep] != "REUSE_CANDIDATE"
+            ],
+        },
+    }
+    for field, value in expected.items():
+        assert actual[field] == value, field
+    assert actual["proofReuseAdmissible"] is False
+    assert actual["proofAcceptanceEstablished"] is False
+
 
 def _digest(label: str) -> str:
     return canonical_digest({"fixture": label})

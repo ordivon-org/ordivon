@@ -13,10 +13,12 @@ import ast
 import json
 import re
 import subprocess
+import textwrap
 from pathlib import Path
 from typing import Any
 
 import convergence_plan
+from affected_owners import FORMAL_SCOPE, parse_formal_scope
 from evidence_check_decision import _decision, _standing
 from evidence_formal_archive import (
     ARCHIVE_PROVENANCE,
@@ -28,8 +30,20 @@ from evidence_github_checks import (
     bounded_provider_rows,
     observe_check,
 )
-from evidence_source_policy import qualify_current_selector
+from formal_github_origin import (
+    KIND as ORIGIN_KIND,
+)
+from formal_github_origin import (
+    ORIGIN_QUALIFICATION,
+    WORKFLOW,
+    regular_git_blob,
+    artifact_identity,
+    git_witness,
+    qualify_origin,
+)
 from github_workflow_observation import GitHubWorkflowReader
+from selector_source_contract import qualify_selector_source
+from source_content_facets import _local_git
 from source_history_legos import current_tree, require_ancestral_source_cuts
 from source_history_legos import git as git_native
 
@@ -38,13 +52,24 @@ REPO_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 SHA_PATTERN = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
 
-def _exact_commit(sha: str) -> str:
+def _exact_commit(sha: str, *, repo: Path | None = None) -> str:
     if not isinstance(sha, str) or not SHA_PATTERN.fullmatch(sha):
         raise ValueError("evidence SourceCut requires a literal full Git commit SHA")
-    actual = convergence_plan._git("rev-parse", f"{sha}^{{commit}}")
+    actual = (
+        convergence_plan._git("rev-parse", f"{sha}^{{commit}}")
+        if repo is None
+        else git_native(repo, "--no-replace-objects", "rev-parse", f"{sha}^{{commit}}").strip()
+    )
     if actual != sha:
         raise ValueError("evidence SourceCut does not match native Git commit")
     return sha
+
+
+def qualify_current_selector(repo: Path, source_cut: str) -> None:
+    repo = repo.resolve()
+    if repo != Path(__file__).resolve().parents[2]:
+        raise ValueError("selector policy checkout differs from requested SourceCut")
+    qualify_selector_source(repo, source_cut, scope="evidence")
 
 
 def decide(
@@ -54,6 +79,7 @@ def decide(
     prior_sha: str | None = None,
     check_name: str = "root-verification",
     github: GitHubWorkflowReader | None = None,
+    git_repo: Path | None = None,
     current_workflow_run_id: int | None = None,
     prior_workflow_run_id: int | None = None,
 ) -> dict[str, Any]:
@@ -61,9 +87,9 @@ def decide(
         raise ValueError("GitHub repository must be the canonical Ordivon owner/name")
     if not check_name or len(check_name) > 128:
         raise ValueError("Check Run name must be nonempty and bounded")
-    current_sha = _exact_commit(current_sha)
+    current_sha = _exact_commit(current_sha, repo=git_repo)
     if prior_sha is not None:
-        prior_sha = _exact_commit(prior_sha)
+        prior_sha = _exact_commit(prior_sha, repo=git_repo)
     gh = github or GitHubWorkflowReader(repo)
     current = observe_check(
         gh, repo, current_sha,
@@ -89,10 +115,15 @@ def decide(
     ):
         try:
             # Use existing native Git ancestry check, not a sibling PR diff.
-            require_ancestral_source_cuts(Path.cwd(), prior_sha, current_sha)
-            qualify_current_selector(Path.cwd(), current_sha)
+            source_repo = git_repo or Path.cwd()
+            require_ancestral_source_cuts(source_repo, prior_sha, current_sha)
+            # The existing selector reads the executing checkout and cwd.
+            # Do not silently reinterpret an explicitly different source repo.
+            if source_repo.resolve() != Path.cwd().resolve():
+                raise ValueError("selector cwd differs from explicit source repository")
+            qualify_current_selector(source_repo, current_sha)
             impact = convergence_plan.build_plan(base=prior_sha, head=current_sha)
-            qualify_current_selector(Path.cwd(), current_sha)
+            qualify_current_selector(source_repo, current_sha)
         except (ValueError, subprocess.CalledProcessError):
             # Nonancestral or unqualified selection is UNKNOWN, not "no hit".
             impact = None
@@ -108,10 +139,50 @@ def decide(
     return result
 
 
+class MissingFormalGitBlob(ValueError):
+    def __init__(self, cut: str, path: str, oid: str):
+        super().__init__("Exact regular Git member has no locally readable blob")
+        self.input = {
+            "reason": "EXACT_GIT_MEMBER_BLOB_MISSING_LOCALLY",
+            "sourceCut": cut, "path": path, "blobOid": oid,
+            "nextOperation": "materialize-exact-blob-from-separately-verified-source",
+        }
+
+
+def _formal_git_content(repo: Path, cut: str, path: str, *args: str) -> str:
+    try:
+        return git_native(repo, "--no-replace-objects", *args)
+    except subprocess.CalledProcessError as exc:
+        # Diagnose only the failed read. A bad declaration, symlink, missing
+        # member, unavailable tree or corrupt store is not a request to fetch.
+        try:
+            member = current_tree(repo, cut, paths=(path,)).get(path) or ""
+            match = re.fullmatch(r"100(?:644|755):blob:([0-9a-f]{40}|[0-9a-f]{64})", member)
+            if match:
+                oid = match[1]
+                reply = _local_git(repo, "cat-file", "--batch-check", data=(oid + "\n").encode("ascii"))
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
+        else:
+            if match and reply == (oid + " missing\n").encode("ascii"):
+                raise MissingFormalGitBlob(cut, path, oid) from exc
+        raise
+
+
 def _formal_declared_files(repo: Path, sha: str) -> tuple[str, ...]:
-    """Parse the historical native Formal SOURCE_FILES, never execute it."""
-    code = git_native(
-        repo, "--no-replace-objects", "show", f"{sha}:tools/formal/verify.py"
+    """Read the declaration from the inspected tree, never from a receipt or working copy."""
+    entry = git_native(repo, "--no-replace-objects", "ls-tree", sha, "--", FORMAL_SCOPE).strip()
+    if entry:
+        if re.fullmatch(r"100(?:644|755) blob (?:[0-9a-f]{40}|[0-9a-f]{64})\t"
+                        + re.escape(FORMAL_SCOPE), entry) is None:
+            raise ValueError("nonregular historical Formal source scope")
+        return parse_formal_scope(_formal_git_content(
+            repo, sha, FORMAL_SCOPE, "show", f"{sha}:{FORMAL_SCOPE}"
+        ))
+    # Immutable pre-migration cuts used a literal tuple. Computed declarations,
+    # including a migrated verifier with its manifest removed, still fail closed.
+    code = _formal_git_content(
+        repo, sha, "tools/formal/verify.py", "show", f"{sha}:tools/formal/verify.py"
     )
     source = ast.parse(code, filename=f"{sha}:tools/formal/verify.py")
     declarations = [
@@ -148,6 +219,31 @@ def _formal_declared_files(repo: Path, sha: str) -> tuple[str, ...]:
     return paths
 
 
+def _formal_member_delta(
+    repo: Path, prior_sha: str, current_sha: str
+) -> tuple[tuple[str, ...], tuple[str, ...], list[str]]:
+    """Compare declared members, not unrelated entries in the containing trees."""
+    old = _formal_declared_files(repo, prior_sha)
+    new = old if current_sha == prior_sha else _formal_declared_files(repo, current_sha)
+    old_tree = current_tree(repo, prior_sha, paths=old)
+    new_tree = old_tree if current_sha == prior_sha else current_tree(repo, current_sha, paths=new)
+    old_members = {path: old_tree.get(path) for path in old}
+    new_members = {path: new_tree.get(path) for path in new}
+    if any(
+        value is None or not value.startswith(("100644:blob:", "100755:blob:"))
+        for members in (old_members, new_members)
+        for value in members.values()
+    ):
+        raise ValueError(
+            "Formal source comparison contains unqualified Git member (missing/non-regular)"
+        )
+    changed = [
+        path for path in sorted(old_members.keys() | new_members.keys())
+        if old_members.get(path) != new_members.get(path)
+    ]
+    return old, new, changed
+
+
 def declared_formal_source_delta(
     *,
     repo: Path,
@@ -156,31 +252,18 @@ def declared_formal_source_delta(
 ) -> dict[str, Any]:
     """Evidence about SOURCE_FILES Git members, NOT proof/toolchain reuse.
 
-    Reuse the existing Formal producer's literal declaration at BOTH
+    Read the relevant native Formal declaration at BOTH
     cuts, and the native immutable Git source-history membership query.
     Dynamic tool/loader, environment and consumer closure stay UNKNOWN.
     """
-    prior_sha = _exact_commit(prior_sha)
-    current_sha = _exact_commit(current_sha)
+    prior_sha = _exact_commit(prior_sha, repo=repo)
+    current_sha = _exact_commit(current_sha, repo=repo)
     require_ancestral_source_cuts(repo, prior_sha, current_sha)
-    old = _formal_declared_files(repo, prior_sha)
-    new = _formal_declared_files(repo, current_sha)
-    prior_tree = current_tree(repo, prior_sha)
-    current = current_tree(repo, current_sha)
-    all_paths = sorted(set(old) | set(new))
-    if any(
-        not prior_tree.get(path, "").startswith(("100644:blob:", "100755:blob:"))
-        for path in old
-    ) or any(
-        not current.get(path, "").startswith(("100644:blob:", "100755:blob:"))
-        for path in new
-    ):
-        raise ValueError("formal declared readset has missing/non-regular Git members")
-    changed = [path for path in all_paths if prior_tree.get(path) != current.get(path)]
+    old, new, changed = _formal_member_delta(repo, prior_sha, current_sha)
     return {
         "schemaVersion": 1,
         "kind": "ordivon.formal-declared-git-readset-delta",
-        "producer": "tools/formal/verify.py::SOURCE_FILES",
+        "producer": "tools/formal/verify.py",
         "sourceCuts": {"prior": prior_sha, "current": current_sha},
         "standing": (
             "UNCHANGED_DECLARED_SOURCE_INPUTS"
@@ -201,8 +284,50 @@ def declared_formal_source_delta(
     }
 
 
+def _cut_tool_inventory(repo: Path, cut: str) -> frozenset[str]:
+    """Read the executable receipt validator's literal; never run historical code."""
+    blob = regular_git_blob(repo, cut, WORKFLOW)
+    workflow = _formal_git_content(repo, cut, WORKFLOW, "cat-file", "blob", blob)
+    pattern = r"""(?ms)^(?P<indent> *)python3 - "\$receipt" <<'PY'\n(?P<body>.*?)^(?P=indent)PY[ ]*$"""
+    try:
+        import yaml  # Optional archive inspection; shared with the existing GitHub CI tooling.
+    except ModuleNotFoundError as exc:
+        raise ValueError("historical Formal report workflow validator requires PyYAML") from exc
+    try:
+        lane = yaml.safe_load(workflow)["jobs"]["root-preflight"]
+        steps = [step for step in lane["steps"] if step.get("name") == "Verify changed core Formal source"]
+        if (lane.get("name") != "repo-preflight" or len(steps) != 1 or steps[0].get("shell") != "bash"
+                or steps[0].get("if") != "steps.affected.outputs.formal == 'true'"
+                or not isinstance(steps[0].get("run"), str)):
+            raise ValueError("historical Formal report workflow validator step is unsupported")
+    except (yaml.YAMLError, AttributeError, TypeError, KeyError) as exc:
+        raise ValueError("historical Formal report workflow validator structure is unsupported") from exc
+    blocks = list(re.finditer(pattern, steps[0]["run"]))
+    if len(blocks) != 1:
+        raise ValueError("historical Formal report workflow validator is not uniquely identifiable")
+    try:
+        body = ast.parse(textwrap.dedent(blocks[0]["body"])).body
+    except SyntaxError as exc:
+        raise ValueError("historical Formal report validator source is unsupported") from exc
+    consumers = [n for n in body if isinstance(n, ast.FunctionDef) and n.name == "qualified_report"]
+    if (len(consumers) != 1 or not any(isinstance(n, ast.Compare) and
+            ast.unparse(n) == "set(tools) == REQUIRED_TOOLS" for n in ast.walk(consumers[0]))):
+        raise ValueError("historical Formal report validator has no native tool inventory check")
+    nodes = [n.value for n in body
+             if isinstance(n, ast.Assign) and len(n.targets) == 1
+             and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "REQUIRED_TOOLS"]
+    if len(nodes) != 1 or not isinstance(nodes[0], ast.Set):
+        raise ValueError("historical Formal report lacks a literal tool inventory")
+    members = [n.value for n in nodes[0].elts if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    if (len(members) != len(nodes[0].elts) or len(set(members)) != len(members)
+            or not {"z3", "alloy"} <= set(members)
+            or not all(re.fullmatch(r"[a-z0-9-]+", name) for name in members)):
+        raise ValueError("historical Formal report tool inventory unsupported")
+    return frozenset(members)
+
+
 def inspect_historical_formal_report(
-    *, repo: Path, source_sha: str, report: dict[str, Any]
+    *, repo: Path, source_sha: str, report: dict[str, Any],
 ) -> dict[str, Any]:
     """Bind local historical report contents to immutable Git inputs only.
 
@@ -210,7 +335,7 @@ def inspect_historical_formal_report(
     authenticity, verifier execution, domain correctness or toolchain
     equivalence. Those remain separate proof obligations.
     """
-    source_sha = _exact_commit(source_sha)
+    source_sha = _exact_commit(source_sha, repo=repo)
     if not isinstance(report, dict) or report.get("kind") != (
         "source-scoped-native-formal-toolchain-check"
     ):
@@ -228,7 +353,7 @@ def inspect_historical_formal_report(
     blobs = report.get("sourceBlobs")
     if not isinstance(blobs, dict) or set(blobs) != set(files):
         raise ValueError("historical Formal report source membership mismatch")
-    tree = current_tree(repo, source_sha)
+    tree = current_tree(repo, source_sha, paths=files)
     for path in files:
         oid = blobs[path]
         if not isinstance(oid, str) or tree.get(path) not in (
@@ -246,21 +371,17 @@ def inspect_historical_formal_report(
             not isinstance(probe, dict)
             or probe.get("result") != "PASS"
             or not isinstance(probe.get("probe"), str)
+            or not probe["probe"].strip()
+            or probe["probe"] != probe["probe"].strip()
             for probe in probes
         )
+        or len({probe["probe"] for probe in probes}) != len(probes)
     ):
         raise ValueError("historical Formal report probe inventory invalid")
     tools = report.get("toolBinaries")
-    if not isinstance(tools, dict) or set(tools) != {
-        "lean",
-        "z3",
-        "cvc5",
-        "verus",
-        "dafny",
-        "kani",
-        "quint",
-        "alloy",
-    }:
+    # Do not let a submitted report choose its own required membership.
+    expected_tools = _cut_tool_inventory(repo, source_sha)
+    if not isinstance(tools, dict) or set(tools) != expected_tools:
         raise ValueError("historical Formal report tool inventory mismatch")
     for record in tools.values():
         if (
@@ -354,28 +475,11 @@ def compare_formal_execution_inputs_to_candidate(
     An actual PR synthetic merge is often NOT ancestor of PR Head; exact
     Git input equivalence is distinct from historical proof reuse.
     """
-    execution_sha = _exact_commit(execution_sha)
-    candidate_sha = _exact_commit(candidate_sha)
-    original = _formal_declared_files(repo, execution_sha)
-    current = _formal_declared_files(repo, candidate_sha)
-    old_tree = current_tree(repo, execution_sha)
-    new_tree = current_tree(repo, candidate_sha)
-    if any(
-        not old_tree.get(path, "").startswith(("100644:blob:", "100755:blob:"))
-        for path in original
-    ) or any(
-        not new_tree.get(path, "").startswith(("100644:blob:", "100755:blob:"))
-        for path in current
-    ):
-        raise ValueError("Formal source comparison contains unqualified Git member")
-    old_set = set(original)
-    new_set = set(current)
-    changed = [
-        path
-        for path in sorted(old_set | new_set)
-        if (old_tree[path] if path in old_set else None)
-        != (new_tree[path] if path in new_set else None)
-    ]
+    execution_sha = _exact_commit(execution_sha, repo=repo)
+    candidate_sha = _exact_commit(candidate_sha, repo=repo)
+    original, current, changed = _formal_member_delta(
+        repo, execution_sha, candidate_sha
+    )
     return {
         "schemaVersion": 1,
         "kind": "ordivon.formal-execution-inputs-vs-candidate",
@@ -416,21 +520,27 @@ def _workflow_formal_artifact(
     Reconstruct the exact two-parent Git relationship before accepting
     the merge SourceCut as a historical execution context.
     """
-    prefix = "ordivon-core-formal-"
+    attempt = run.get("run_attempt", 1)
     rows = bounded_provider_rows(
         gh, f"repos/{repo}/actions/runs/{run_id}/artifacts",
         key="artifacts", label="historical Formal Artifact",
     )
-    matching = [
-        row
-        for row in rows
-        if isinstance(row.get("name"), str) and row["name"].startswith(prefix)
-    ]
+    matching = []
+    for row in rows:
+        identity = artifact_identity(row.get("name"))
+        if identity is not None and (
+            identity[1] == attempt or (attempt == 1 and identity[1] is None)
+        ):
+            matching.append((row, identity[0]))
+    if not matching and attempt != 1:
+        raise CheckObservationError(
+            "UNKNOWN_FORMAL_ARTIFACT_ATTEMPT",
+            "no original Formal artifact for the exact current workflow attempt",
+        )
     if len(matching) != 1:
         raise ValueError("historical Formal Artifact must have one exact producer")
-    artifact = matching[0]
-    actual_sha = artifact["name"][len(prefix) :]
-    _exact_commit(actual_sha)
+    artifact, actual_sha = matching[0]
+    _exact_commit(actual_sha, repo=git_repo)
     workflow = artifact.get("workflow_run")
     if (
         artifact.get("expired") is not False
@@ -483,6 +593,33 @@ def _workflow_formal_artifact(
     return artifact, actual_sha, relation, witness
 
 
+def _origin_producer_job(gh, repo, run_id, attempt, head_sha):
+    """Independently observe the actual publication step in the same Attempt."""
+    jobs = bounded_provider_rows(
+        gh, f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs",
+        key="jobs", label="Formal producer Attempt Jobs",
+    )
+    matches = [job for job in jobs if job.get("name") == "repo-preflight"]
+    if len(matches) != 1:
+        raise ValueError("original Formal producer Attempt Job not unique")
+    job = matches[0]
+    steps = job.get("steps")
+    if (
+        job.get("run_id") != int(run_id) or job.get("run_attempt") != attempt
+        or job.get("head_sha") != head_sha or job.get("status") != "completed"
+        or job.get("conclusion") != "success" or not isinstance(steps, list)
+        or job.get("check_run_url") != f"https://api.github.com/repos/{repo}/check-runs/{job['id']}"
+    ):
+        raise ValueError("original Formal producer Attempt Job identity mismatch")
+    publications = [step for step in steps if isinstance(step, dict)
+                    and step.get("name") == "Publish scoped native Formal evidence receipt"]
+    if len(publications) != 1 or (
+        publications[0].get("status"), publications[0].get("conclusion")
+    ) != ("completed", "success"):
+        raise ValueError("original Formal artifact publication step not successful")
+    return job["id"]
+
+
 def fetch_original_formal_report(
     *,
     repo: str,
@@ -526,13 +663,6 @@ def fetch_original_formal_report(
         return run
 
     run = original_run()
-    # Native Artifact metadata identifies Run, not Attempt. Refuse the
-    # association on rerun until an independent attempt-specific witness exists.
-    if attempt != 1:
-        raise CheckObservationError(
-            "UNKNOWN_FORMAL_ARTIFACT_ATTEMPT",
-            "historical artifact metadata lacks attempt-specific identity for rerun",
-        )
     artifact, execution_sha, source_relation, source_witness = _workflow_formal_artifact(
         gh=gh,
         repo=repo,
@@ -543,9 +673,50 @@ def fetch_original_formal_report(
     )
     name = artifact["name"]
     payload = download_formal_archive(repo, artifact)
+    identity = artifact_identity(name)
+    assert identity is not None
+    origin = None
+    producer_job_id = None
+    if "githubExecutionCutWitness" in payload:
+        raise CheckObservationError(
+            "UNKNOWN_FORMAL_ARTIFACT_ATTEMPT",
+            "advanced execution cut is not exact original event attestation",
+        )
+    if identity[1] is not None:
+        origin = payload.get("githubExecutionOrigin")
+        if not isinstance(origin, dict):
+            raise CheckObservationError(
+                "UNKNOWN_FORMAL_ARTIFACT_ATTEMPT",
+                "attempt-specific name lacks original execution origin",
+            )
+        try:
+            inputs = git_witness(Path.cwd(), execution_sha, origin.get("workflowSha"))
+            qualify_origin(
+                origin, source_cut=execution_sha, provider_head=source_sha,
+                run_id=run_id, attempt=attempt, event_name=run.get("event"),
+                git_inputs=inputs,
+            )
+            if (run.get("event") == "pull_request" and run.get("pull_requests")
+                    and run["pull_requests"][0]["number"] != origin["pullRequestNumber"]):
+                raise ValueError("original event PR number contradicts provider")
+            producer_job_id = _origin_producer_job(gh, repo, run_id, attempt, source_sha)
+        except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
+            raise CheckObservationError(
+                "UNKNOWN_FORMAL_ARTIFACT_ATTEMPT",
+                "attempt-specific artifact origin or native producer job unqualified",
+            ) from exc
+        if source_relation == "PR_SYNTHETIC_MERGE_HEAD_MATCH_BASE_UNATTESTED":
+            source_relation = "PR_SYNTHETIC_MERGE_CAPTURED_EVENT_BASE_AND_HEAD"
+        if source_witness is not None:
+            source_witness["producerEventCaptured"] = True
     result = inspect_historical_formal_report(
         repo=Path.cwd(), source_sha=execution_sha, report=payload,
     )
+    if origin is not None and origin["workflowSha"] != execution_sha:
+        # An independently attested workflow from a different cut must agree
+        # as well; a mismatched policy is not a path around the source contract.
+        if _cut_tool_inventory(Path.cwd(), origin["workflowSha"]) != set(payload["toolBinaries"]):
+            raise ValueError("historical Formal report original workflow tool inventory mismatch")
     original_run()
     result["originalCheckRunId"] = check["checkRunId"]
     result["originalWorkflowRunId"] = run_id
@@ -560,6 +731,10 @@ def fetch_original_formal_report(
         result["sourceRelationshipWitness"] = source_witness
     result["artifactProvenance"] = ARCHIVE_PROVENANCE
     result["archiveQualification"] = "EXACT_ARTIFACT_ID_SHA256_AND_SIZE"
+    if origin is not None:
+        result["githubExecutionOrigin"] = origin
+        result["originQualification"] = ORIGIN_QUALIFICATION
+        result["originalArtifactProducerJobId"] = producer_job_id
     if source_relation == "PR_SYNTHETIC_MERGE_HEAD_MATCH_BASE_UNATTESTED":
         result["sourceRelationshipObligation"] = "RECOVER_ORIGINAL_PROVIDER_PR_BASE_ATTESTATION"
     if candidate_sha is not None:
@@ -591,9 +766,9 @@ def decide_with_optional_formal_source_delta(
     That yields no current provider Check Run, but original Formal Artifact
     and two original Git snapshots remain independently inspectable.
     """
-    current_sha = _exact_commit(current_sha)
+    current_sha = _exact_commit(current_sha, repo=git_repo)
     if prior_sha is not None:
-        prior_sha = _exact_commit(prior_sha)
+        prior_sha = _exact_commit(prior_sha, repo=git_repo)
     if repo != DEFAULT_REPOSITORY or not check_name or len(check_name) > 128:
         raise ValueError("unqualified repository or Check Run name")
     try:
@@ -603,6 +778,7 @@ def decide_with_optional_formal_source_delta(
             prior_sha=prior_sha,
             check_name=check_name,
             github=github,
+            git_repo=git_repo,
             current_workflow_run_id=current_workflow_run_id,
             prior_workflow_run_id=prior_workflow_run_id,
         )
@@ -610,6 +786,7 @@ def decide_with_optional_formal_source_delta(
         OSError,
         ValueError,
         subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
         json.JSONDecodeError,
     ) as exc:
         decision = {
@@ -668,6 +845,7 @@ def decide_with_optional_formal_source_delta(
             "declaredSourceReadsetComparisonComplete": False,
             "proofReuseAdmissible": False,
             "errorType": type(exc).__name__,
+            **({"missingGitInput": exc.input} if isinstance(exc, MissingFormalGitBlob) else {}),
         }
     return decision
 
@@ -776,11 +954,21 @@ def compare_original_formal_tool_inputs(
         return result
     changed: list[str] = []
     changed_fields: dict[str, list[str]] = {}
+    try:
+        prior_tools = _cut_tool_inventory(Path.cwd(), historical_receipt["sourceCut"])
+        current_tools = _cut_tool_inventory(Path.cwd(), target_source_cut)
+    except (KeyError, ValueError, OSError, SyntaxError, subprocess.CalledProcessError):
+        return {**result, "reason": "ORIGINAL_OR_CURRENT_TOOL_POLICY_NOT_QUALIFIED"}
+    prev, now = old.get("toolBinaries"), new.get("toolBinaries")
+    if (not isinstance(prev, dict) or set(prev) != prior_tools
+            or not isinstance(now, dict) or set(now) != current_tools):
+        return {**result, "reason": "OBSERVED_INVENTORY_DIFFERS_FROM_ITS_DECLARATION"}
+    if prior_tools != current_tools:
+        return {**result, "standing": "CHANGED_DECLARED_TOOL_INVENTORY",
+                "addedToolEntrypoints": sorted(current_tools - prior_tools),
+                "removedToolEntrypoints": sorted(prior_tools - current_tools)}
     for family, members in (
-        (
-            "toolBinaries",
-            {"lean", "z3", "cvc5", "verus", "dafny", "kani", "quint", "alloy"},
-        ),
+        ("toolBinaries", current_tools),
         ("toolResources", {"alloyAppJar", "alloyJvm"}),
     ):
         prev, now = old.get(family), new.get(family)
@@ -850,6 +1038,31 @@ def compare_original_formal_tool_inputs(
 FORMAL_SOURCE_INPUT_CLAIM = "FORMAL_DECLARED_GIT_INPUTS_EQUAL"
 FORMAL_PROOF_APPLICABILITY_CLAIM = "FORMAL_PROOF_APPLICABLE_TO_TARGET"
 FORMAL_SOURCE_INPUT_CONSUMER = "agent:formal-declared-source-impact"
+
+
+def _qualified_artifact_attempt(evidence, execution_cut):
+    try:
+        identity = artifact_identity(evidence.get("githubArtifactName"))
+    except ValueError:
+        return False
+    attempt = evidence.get("originalWorkflowRunAttempt")
+    if identity is None or identity[0] != execution_cut or type(attempt) is not int or attempt < 1:
+        return False
+    if identity[1] is None:
+        return attempt == 1 and evidence.get("originQualification") is None
+    origin = evidence.get("githubExecutionOrigin")
+    producer = evidence.get("originalArtifactProducerJobId")
+    return (
+        identity[1] == attempt
+        and evidence.get("originQualification") == ORIGIN_QUALIFICATION
+        and type(producer) is int and producer > 0
+        and isinstance(origin, dict) and origin.get("kind") == ORIGIN_KIND
+        and origin.get("sourceCut") == execution_cut
+        and type(origin.get("runAttempt")) is int and origin["runAttempt"] == attempt
+        and type(origin.get("runId")) is int
+        and str(origin["runId"]) == evidence.get("originalWorkflowRunId")
+        and origin.get("eventHead") == evidence.get("requestedWorkflowHeadSha")
+    )
 
 
 def assess_formal_evidence_claim(
@@ -942,13 +1155,26 @@ def assess_formal_evidence_claim(
         and witness["observedHead"] == evidence.get("requestedWorkflowHeadSha")
         and evidence.get("sourceRelationshipObligation") == "RECOVER_ORIGINAL_PROVIDER_PR_BASE_ATTESTATION"
     )
+    captured_pr_binding = (
+        relationship == "PR_SYNTHETIC_MERGE_CAPTURED_EVENT_BASE_AND_HEAD"
+        and isinstance(witness, dict)
+        and witness.get("providerBaseAttested") is False
+        and witness.get("producerEventCaptured") is True
+        and evidence.get("originQualification") == ORIGIN_QUALIFICATION
+        and isinstance(evidence.get("githubExecutionOrigin"), dict)
+        and evidence["githubExecutionOrigin"].get("event") == "pull_request"
+        and witness.get("observedBase") == evidence["githubExecutionOrigin"].get("eventBase")
+        and witness.get("observedHead") == evidence["githubExecutionOrigin"].get("eventHead")
+        and evidence["githubExecutionOrigin"].get("sourceParents") == [
+            witness.get("observedBase"), witness.get("observedHead"),
+        ]
+    )
     metadata_qualified = (
         evidence.get("standing") == "CONTENT_MATCHES_DECLARED_GIT_SOURCE"
         and evidence.get("artifactProvenance")
         == ARCHIVE_PROVENANCE
         and evidence.get("archiveQualification") == "EXACT_ARTIFACT_ID_SHA256_AND_SIZE"
-        and type(evidence.get("originalWorkflowRunAttempt")) is int
-        and evidence["originalWorkflowRunAttempt"] == 1
+        and _qualified_artifact_attempt(evidence, execution_cut)
         and isinstance(evidence.get("githubArtifactArchiveDigest"), str)
         and re.fullmatch(r"sha256:[0-9a-f]{64}", evidence["githubArtifactArchiveDigest"]) is not None
         and evidence.get("sourceCut") == execution_cut
@@ -965,10 +1191,9 @@ def assess_formal_evidence_claim(
         and evidence["originalCheckRunId"] > 0
         and type(evidence.get("githubArtifactId")) is int
         and evidence["githubArtifactId"] > 0
-        and evidence.get("githubArtifactName") == "ordivon-core-formal-" + execution_cut
         and (
             relationship in ("DIRECT_WORKFLOW_HEAD", "PR_SYNTHETIC_MERGE_BASE_AND_HEAD")
-            or partial_pr_binding
+            or partial_pr_binding or captured_pr_binding
         )
         and type(delta.get("priorDeclaredPaths")) is int
         and type(delta.get("candidateDeclaredPaths")) is int
@@ -1213,6 +1438,7 @@ def main() -> int:
                     "standing": "UNKNOWN_FORMAL_RECEIPT_CONTENT",
                     "proofReuseAdmissible": False,
                     "errorType": type(exc).__name__,
+                    **({"missingGitInput": exc.input} if isinstance(exc, MissingFormalGitBlob) else {}),
                     "receiptQualification": (
                         exc.reason if isinstance(exc, CheckObservationError)
                         else "UNKNOWN_ARCHIVE_OR_SOURCE_BINDING"
@@ -1275,6 +1501,7 @@ def main() -> int:
         OSError,
         ValueError,
         subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
         json.JSONDecodeError,
     ) as exc:
         result = {

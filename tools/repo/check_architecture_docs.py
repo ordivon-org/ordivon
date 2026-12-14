@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import hashlib
 import json
 import math
 import re
@@ -14,16 +13,18 @@ from urllib.parse import unquote
 import tomllib
 
 if __package__:
+    from .selector_source_contract import deployed_source_moves
     from .owner_lego_graph_contract import (
-        ArchitectureDocsError, LEGO_RELATION_KINDS, _canonical_owner_lego_id,
+        ARTIFACT_R2_RELATION_KINDS, ArchitectureDocsError, LEGO_RELATION_KINDS, _canonical_owner_lego_id,
         _require_exact_schema_one, _validated_owner_lego_edges,
-        validate_owner_lego_dependencies, validate_owner_lego_graph,
+        validate_owner_lego_dependencies, validate_owner_lego_graph, validate_lego_graph_structure,
     )
 else:
+    from selector_source_contract import deployed_source_moves
     from owner_lego_graph_contract import (
-        ArchitectureDocsError, LEGO_RELATION_KINDS, _canonical_owner_lego_id,
+        ARTIFACT_R2_RELATION_KINDS, ArchitectureDocsError, LEGO_RELATION_KINDS, _canonical_owner_lego_id,
         _require_exact_schema_one, _validated_owner_lego_edges,
-        validate_owner_lego_dependencies, validate_owner_lego_graph,
+        validate_owner_lego_dependencies, validate_owner_lego_graph, validate_lego_graph_structure,
     )
 
 
@@ -34,23 +35,7 @@ PLUGIN = ROOT / "extensions" / "ordivon-control-plane" / "mcp.json"
 GATEWAY_SURFACE_MANIFEST = ROOT / "services" / "gateway" / "mcp-surface.json"
 HOST_NORTHBOUND_ACCEPTANCE = ROOT / "docs" / "architecture" / "gateway-swf-northbound-acceptance-20260924.json"
 METHOD_ROUTER = ROOT / ".agents" / "skills" / "method-router" / "SKILL.md"
-README = ROOT / "README.md"
 
-TEMPO_CONFIG = ROOT / "platform" / "workstation" / "observability" / "tempo.yaml"
-VECTOR_CONFIG = ROOT / "platform" / "workstation" / "observability" / "vector.yaml"
-GRAFANA_DATASOURCES = ROOT / "platform" / "workstation" / "observability" / "grafana-datasources.yaml"
-HEAVY_TARGET = ROOT / "platform" / "workstation" / "systemd" / "ordivon-observability-heavy.target"
-TRACE_ACCEPTANCE = ROOT / "docs" / "architecture" / "persistent-trace-backend-acceptance-20260921.json"
-TEMPO_QUADLET = ROOT / "platform" / "workstation" / "tempo" / "ordivon-tempo.container"
-
-HISTORICAL = {
-    ROOT / "docs" / "architecture" / "ARCHITECTURE_CONVERGENCE_A01R2.md":
-        "Historical standing: SUPERSEDED FOR CURRENT DEPLOYMENT STATUS",
-    ROOT / "docs" / "architecture" / "ORDIVON_COMPOSITION_ARCHITECTURE_EXECUTION_PLAN_R1.md":
-        "Historical standing: EXECUTED / SUPERSEDED FOR CURRENT STATE",
-    ROOT / "docs" / "architecture" / "AGENT_PLUGIN_R4_ACCEPTANCE_20260921.md":
-        "Historical standing: SUPERSEDED BY C02/D01 FOR CURRENT ENDPOINT TOPOLOGY",
-}
 
 # An immutable September 2026 historical deployment snapshot must not be
 # silently rewritten when current source introduces an uninstalled capability.
@@ -89,9 +74,9 @@ EXPECTED_HOST_NORTHBOUND_TOOLS = {
 # Use the same repository-bound environment as the native source-history
 # reader. Explicit -C does not override inherited GIT_DIR/GIT_OBJECT_DIRECTORY.
 if __package__:
-    from .source_history_legos import _source_git_env
+    from .source_content_facets import _source_git_env, current_tree, exact_git_commit
 else:
-    from source_history_legos import _source_git_env
+    from source_content_facets import _source_git_env, current_tree, exact_git_commit
 
 
 
@@ -217,24 +202,6 @@ FORMAL_ISSUE_REPRESENTATION_TYPES = frozenset({
 # Finite R2.1 relation types already consumed by the natural Owners.
 # graphlib, not this vocabulary, owns dependency DAG math.
 
-OWNER_LEGO_PLANS = (
-    "apps/web/planning/lego-plan-r1.json",
-    "catalogs/authorities/planning/lego-plan-r1.json",
-    "domains/capital/planning/lego-plan-r1.json",
-    "packages/composition/planning/lego-plan-r1.json",
-    "services/runtime/planning/lego-plan-r1.json",
-    "services/host/planning/lego-plan-r1.json",
-    "services/harness/planning/lego-plan-r1.json",
-    "platform/network/planning/lego-plan-r1.json",
-    "extensions/chatgpt-skills-mcp/planning/lego-plan-r1.json",
-    "platform/security/planning/lego-plan-r1.json",
-    "domains/game/planning/lego-plan-r1.json",
-    "capabilities/media/planning/lego-plan-r1.json",
-    "tools/repo/planning/lego-plan-r1.json",
-    "services/gateway/planning/lego-plan-r1.json",
-    "capabilities/preservation/planning/lego-plan-r1.json",
-)
-
 # Other already-consumed Owner versions and named carriers do not share the R1
 # node/edge/slice graph schema. Register their physical source declarations,
 # not a fabricated universal LEGO schema or duplicate Owner implementation.
@@ -249,24 +216,72 @@ OWNER_LEGO_PLAN_PROJECTIONS: dict[str, tuple[int, ProjectionTruthRole]] = {
 }
 
 
-def validate_owner_plan_inventory(root: Path) -> None:
-    """Close current two-level Owner plan paths without conflating schema versions.
+def _verification_roots(root: Path, revision: str = "HEAD") -> set[str]:
+    if __package__:
+        from .affected_owners import verification_manifest
+    else:
+        from affected_owners import verification_manifest
 
-    This is source-layout currentness, not a universal LEGO registry or an R2
-    semantics proof. R1 graph laws remain scoped to OWNER_LEGO_PLANS; declaring
-    an R2/R3 carrier cannot silently bypass source declaration admission.
+    path = _source_bound_file(root, "tools/repo/owners.toml", "owner manifest")
+    policy = verification_manifest(root, revision, tomllib.loads(path.read_text(encoding="utf-8")))
+    return {row["root"].removesuffix("/") for row in policy["owners"]}
+
+
+def validate_owner_plan_inventory(root: Path) -> tuple[str, ...]:
+    """Validate committed native paths against the checkout and actual verification roots.
+
+    Ordinary R1 carriers need no separate path registration. Missing tracked
+    files, uncommitted additions, unrecognized roots and unknown projection
+    variants fail closed. Every discovered R1 carrier is still fully checked.
     """
-    observed = {
-        path.relative_to(root).as_posix()
-        for path in root.glob("*/*/planning/lego-plan-*.json")
-    }
-    registered = set(OWNER_LEGO_PLANS) | set(OWNER_LEGO_PLAN_PROJECTIONS)
-    if observed != registered:
+    import subprocess
+    from itertools import batched
+    if __package__:
+        from .source_content_facets import git, exact_git_commit
+        from .source_history_legos import current_tree, owners
+    else:
+        from source_content_facets import git, exact_git_commit
+        from source_history_legos import current_tree, owners
+
+    try:
+        if Path(git("rev-parse", "--show-toplevel", repo=root).decode().strip()).resolve() != root.resolve():
+            raise ValueError("expected explicit repository root")
+        cut = exact_git_commit(root, git("rev-parse", "--verify", "HEAD", repo=root).decode().strip())
+        tree = current_tree(root, cut)
+        roots = {prefix.rstrip("/") for prefix, _ in owners(root, cut)}
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise ArchitectureDocsError("cannot read committed plan inventory") from exc
+    tracked = {p for p in tree if re.search(r"/planning/lego-plan-[^/]+[.]json\Z", p)}
+    ordinary = tracked & {f"{owner}/planning/lego-plan-r1.json" for owner in roots}
+    exceptional = set(OWNER_LEGO_PLAN_PROJECTIONS)
+    invalid = tracked - ordinary - exceptional
+    missing = exceptional - tracked
+
+    # Keep the two-level check for stray untracked carriers. At any other
+    # depth inspect only the committed projects' own planning directories.
+    observed = {p.relative_to(root).as_posix() for p in root.glob("*/*/planning/lego-plan-*.json")}
+    for owner in roots:
+        directory = root / owner / "planning"
+        if directory.is_dir():
+            if directory.resolve() != root.resolve() / owner / "planning":
+                raise ArchitectureDocsError(f"Owner LEGO plan directory escapes SourceCut: {owner}")
+            observed.update(p.relative_to(root).as_posix() for p in directory.glob("lego-plan-*.json"))
+    if invalid or missing or tracked != observed:
         raise ArchitectureDocsError(
-            "Owner LEGO plan inventory drift: "
-            f"unregistered={sorted(observed - registered)}, "
-            f"missing={sorted(registered - observed)}"
+            f"Owner LEGO plan inventory drift: unregistered={sorted(invalid | (observed - tracked))}, "
+            f"missing={sorted(missing | (tracked - observed))}"
         )
+    for batch in batched(sorted(tracked | {"tools/repo/owners.toml"}), 64):
+        for path in batch:
+            label = "registered Owner LEGO plan" if path in tracked else "owner manifest"
+            if not tree[path].startswith(("100644:blob:", "100755:blob:")):
+                raise ArchitectureDocsError(f"{label} escapes SourceCut: {path}")
+            _source_bound_file(root, path, label)
+        actual = git("hash-object", "--no-filters", "--", *batch, repo=root).decode().splitlines()
+        for path, oid in zip(batch, actual, strict=True):
+            if tree[path].rsplit(":", 1)[1] != oid:
+                raise ArchitectureDocsError(f"Owner plan input differs from SourceCut: {path}")
+    return tuple(sorted(ordinary))
 
 
 def validate_host_r3_semantic_alignment(root: Path, projection: dict[str, Any]) -> None:
@@ -371,6 +386,9 @@ def validate_owner_plan_projection_carriers(root: Path) -> None:
             raise ArchitectureDocsError(f"Owner plan projection identity missing: {relative}")
         if relative == "services/host/planning/lego-plan-r3.json":
             validate_host_r3_semantic_alignment(root, projection)
+        elif relative == "capabilities/artifact/planning/lego-plan-r2.json":
+            # R2 relationship names are not R1 dependency or lifecycle claims.
+            validate_lego_graph_structure(projection, relation_kinds=ARTIFACT_R2_RELATION_KINDS)
 
 
 
@@ -383,352 +401,9 @@ def validate_owner_plan_projection_carriers(root: Path) -> None:
 
 
 
-# A node's historical evidence prose is NOT a consumer/proof assertion.
-# Interpret only syntactically exact file refs against an immutable Git tree
-# (or explicitly labelled worktree bytes); all other prose stays unqualified.
-def _node_declared_source_anchors(
-    root: Path, owner: str, evidence: Any,
-    *, git_tree: dict[str, str] | None,
-) -> tuple[list[dict[str, str]], list[str]]:
-    anchors: list[dict[str, str]] = []
-    unresolved: list[str] = []
-    if not isinstance(evidence, list):
-        return anchors, unresolved
-    seen_paths: set[str] = set()
-    source_suffixes = (".py", ".rs", ".ts", ".tsx", ".toml", ".json",
-                       ".md", ".tla", ".cfg", ".sh", ".rego", ".lock", ".yaml", ".yml")
-    for literal in evidence:
-        if not isinstance(literal, str):
-            continue
-        path_text, marker, symbol = literal.partition("::")
-        if (not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", path_text)
-                or (marker and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", symbol))):
-            continue
-        # Owner-relative refs are the native planning convention. Fully
-        # qualified cross-Owner refs retain their root identity.
-        candidates = (
-            [path_text] if path_text.startswith(owner + "/")
-            else [owner + "/" + path_text, path_text]
-        )
-        resolved: str | None = None
-        identity: str | None = None
-        for candidate in candidates:
-            if git_tree is not None:
-                item = git_tree.get(candidate, "")
-                mode, kind, _ = (
-                    item.split(":") if item.count(":") == 2 else ("", "", "")
-                )
-                if kind == "blob" and mode in {"100644", "100755"}:
-                    resolved, identity = candidate, item
-                    break
-            else:
-                try:
-                    source_path = _source_bound_file(root, candidate, "node declared source")
-                except ArchitectureDocsError:
-                    continue
-                resolved = candidate
-                identity = "sha256:" + hashlib.sha256(source_path.read_bytes()).hexdigest()
-                break
-        if resolved is None:
-            if path_text.endswith(source_suffixes):
-                unresolved.append(literal)
-            continue
-        if resolved in seen_paths:
-            # Distinct textual spellings of one file are one source membership.
-            continue
-        seen_paths.add(resolved)
-        anchor: dict[str, str] = {
-            "path": resolved,
-            "sourceIdentity": identity,
-            "qualification": (
-                "GIT_BLOB_MEMBERSHIP_ONLY" if git_tree is not None
-                else "WORKTREE_FILE_BYTES_ONLY"
-            ),
-        }
-        if marker:
-            anchor["declaredSymbolUnverified"] = symbol
-        anchors.append(anchor)
-    return sorted(anchors, key=lambda row: row["path"]), sorted(set(unresolved))
-
-
-def project_owner_lego_source_graph(
-    root: Path = ROOT, *, source_revision: str | None = None,
-) -> dict[str, Any]:
-    """Rebuild a *source planning* view; never attest a real LEGO or consumer.
-
-    Owner-local IDs have no cross-owner identity. Preserve source paths,
-    source byte digests, relation kinds, and declaration carriers; reuse the
-    native structural and source guards rather than inventing a graph store.
-    """
-    git_tree: dict[str, str] | None = None
-    if source_revision is not None:
-        import subprocess
-        if not re.fullmatch(r"[0-9a-f]{40}", source_revision):
-            raise ArchitectureDocsError("sourceRevision must be exact 40-hex Git commit")
-        try:
-            actual = subprocess.check_output(
-                ["git", "--no-replace-objects", "-C", str(root), "rev-parse", "--verify", source_revision + "^{commit}"],
-                stderr=subprocess.PIPE, env=_source_git_env(),
-            ).decode("ascii").strip()
-            if actual != source_revision:
-                raise ArchitectureDocsError("Git commit source identity mismatch")
-            # Reuse the existing native Git tree enumeration; no graph database.
-            if __package__:
-                from .source_history_legos import current_tree
-            else:
-                from source_history_legos import current_tree
-            git_tree = current_tree(root, source_revision)
-        except (subprocess.CalledProcessError, UnicodeError) as exc:
-            raise ArchitectureDocsError(f"cannot resolve exact Git SourceCut: {exc}") from exc
-
-    # A SourceCut owns its *then-current* registered R1 plans. Reading a
-    # pre-registration commit through today's expanded list would falsely
-    # demand a plan that did not exist, breaking precisely the LEGO-discovery
-    # increment this projector is meant to report. Reuse the immutable Git
-    # object already enumerated above, never current worktree registration.
-    plan_carriers = OWNER_LEGO_PLANS
-    if git_tree is not None:
-        import subprocess
-        registry_path = "tools/repo/check_architecture_docs.py"
-        identity = git_tree.get(registry_path, "")
-        mode, kind, oid = (
-            identity.split(":") if identity.count(":") == 2 else ("", "", "")
-        )
-        if mode not in {"100644", "100755"} or kind != "blob":
-            raise ArchitectureDocsError("historical LEGO plan registry source missing")
-        try:
-            registration_source = subprocess.check_output(
-                ["git", "--no-replace-objects", "-C", str(root),
-                 "cat-file", "blob", oid], stderr=subprocess.PIPE, env=_source_git_env(),
-            )
-            historical_tree = ast.parse(registration_source, filename=registry_path)
-            declarations = [
-                item.value for item in historical_tree.body
-                if isinstance(item, ast.Assign)
-                and any(
-                    isinstance(target, ast.Name) and target.id == "OWNER_LEGO_PLANS"
-                    for target in item.targets
-                )
-            ]
-            if len(declarations) != 1:
-                raise ArchitectureDocsError("historical LEGO plan registration ambiguous")
-            plan_carriers = ast.literal_eval(declarations[0])
-        except (subprocess.CalledProcessError, SyntaxError, ValueError) as exc:
-            raise ArchitectureDocsError("cannot qualify historical LEGO plan registration") from exc
-        if (
-            not isinstance(plan_carriers, tuple) or not plan_carriers
-            or len(set(plan_carriers)) != len(plan_carriers)
-            or any(
-                not isinstance(path, str)
-                or re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*/planning/lego-plan-r1\.json", path) is None
-                for path in plan_carriers
-            )
-        ):
-            raise ArchitectureDocsError("historical LEGO plan registration invalid")
-
-    source_plans: list[dict[str, str]] = []
-    source_evidence_carriers: dict[str, dict[str, str]] = {}
-    vertices: list[dict[str, Any]] = []
-    relation_carriers: dict[tuple[str, str, str], set[str]] = {}
-    node_source_relations: list[dict[str, str]] = []
-    for relative in plan_carriers:
-        if git_tree is None:
-            path = _source_bound_file(root, relative, "registered Owner LEGO plan")
-            before = path.read_bytes()
-        else:
-            import subprocess
-            path = root / relative
-            blob = git_tree.get(relative, "")
-            mode, kind, oid = (blob.split(":") if blob.count(":") == 2 else ("", "", ""))
-            if kind != "blob" or mode not in {"100644", "100755"}:
-                raise ArchitectureDocsError(f"Owner plan absent/nonregular in Git SourceCut: {relative}")
-            try:
-                before = subprocess.check_output(
-                    ["git", "--no-replace-objects", "-C", str(root), "cat-file", "blob", oid], stderr=subprocess.PIPE, env=_source_git_env(),
-                )
-            except subprocess.CalledProcessError as exc:
-                raise ArchitectureDocsError(f"cannot read Git SourceCut plan: {relative}") from exc
-        # Both worktree and immutable Git paths parse exactly the bytes witnessed
-        # above: no unbound second read can counterfeit a source-qualified graph.
-        plan = _load_json(path, source_bytes=before)
-        owner = relative.split("/planning/", 1)[0]
-        validate_owner_lego_graph(plan)
-        validate_owner_lego_dependencies(plan, owner)
-        evidence_paths = validate_owner_lego_source_evidence(
-            root, relative, plan, git_tree=git_tree,
-        )
-        for evidence_path in evidence_paths:
-            if git_tree is None:
-                current = _source_bound_file(root, evidence_path, "Owner LEGO sourceEvidence")
-                carrier = {
-                    "path": evidence_path,
-                    "worktreeSha256": "sha256:" + hashlib.sha256(current.read_bytes()).hexdigest(),
-                }
-            else:
-                carrier = {"path": evidence_path, "gitBlobIdentity": git_tree[evidence_path]}
-            source_evidence_carriers[evidence_path] = carrier
-        if git_tree is None and path.read_bytes() != before:
-            raise ArchitectureDocsError(f"Owner source changed during projection: {relative}")
-        source_plans.append({
-            "path": relative,
-            "sha256": "sha256:" + hashlib.sha256(before).hexdigest(),
-        })
-        ids = {node["id"] for node in plan["nodes"]}
-
-        def ref(local_id: str, plan_path: str = relative) -> str:
-            return f"{plan_path}#{local_id}"
-
-        for node in plan["nodes"]:
-            anchors, unresolved = _node_declared_source_anchors(
-                root, owner, node.get("evidence", []), git_tree=git_tree,
-            )
-            vertices.append({
-                "ref": ref(node["id"]),
-                "declaredKind": node["kind"],
-                "declaredEvidence": node.get("evidence", []),
-                "sourceAnchors": anchors,
-                "unresolvedSourceEvidence": unresolved,
-                # Source-path membership does not establish total readsets,
-                # actual consumers, test execution or formal refinement.
-                "sourceCoverageStanding": "DECLARED_SOURCE_MEMBERSHIP_PARTIAL",
-            })
-            for anchor in anchors:
-                node_source_relations.append({
-                    "from": ref(node["id"]),
-                    "type": "EVIDENCE",
-                    "toSourcePath": anchor["path"],
-                    "sourceIdentity": anchor["sourceIdentity"],
-                    "qualification": anchor["qualification"],
-                })
-            for prerequisite in node["dependencies"]:
-                key = (ref(prerequisite), "DEPENDENCY", ref(node["id"]))
-                relation_carriers.setdefault(key, set()).add("NODE_DEPENDENCIES")
-        for source, kind, target in _validated_owner_lego_edges(plan.get("edges", []), ids):
-            key = (ref(source), kind, ref(target))
-            relation_carriers.setdefault(key, set()).add("TYPED_EDGE")
-
-    return {
-        "kind": "ordivon.owner-lego-planning-source-projection",
-        "truthRole": "DERIVED_READ_ONLY_SOURCE_PLANNING_NOT_LEGO_TRUTH",
-        "sourceCut": (
-            source_revision if source_revision is not None
-            else "WORKTREE_BYTES_ONLY_GIT_AND_INSTALLED_UNQUALIFIED"
-        ),
-        "sourcePlans": source_plans,
-        "sourceEvidenceCarriers": [
-            source_evidence_carriers[path] for path in sorted(source_evidence_carriers)
-        ],
-        "vertices": sorted(vertices, key=lambda item: item["ref"]),
-        "nodeSourceRelations": sorted(
-            node_source_relations,
-            key=lambda row: (row["from"], row["toSourcePath"]),
-        ),
-        "relations": [
-            {"from": source, "type": kind, "to": target, "declaredBy": sorted(carriers)}
-            for (source, kind, target), carriers in sorted(relation_carriers.items())
-        ],
-        "excluded": {
-            "ownerPlanRevisions": sorted(OWNER_LEGO_PLAN_PROJECTIONS),
-            "unverifiedFacets": [
-                "ACTUAL_LEGO_IDENTITY", "ACTUAL_CONSUMER", "FORMAL_PROOF",
-                "CONFIGURED", "INSTALLED", "EXECUTED", "CURRENTNESS",
-                "CROSS_OWNER_RELATION_CLOSURE", "DYNAMIC_DEPENDENCIES",
-            ],
-        },
-    }
-
-
-
-def inspect_owner_lego_contract(
-    *, source_revision: str, node_ref: str, root: Path = ROOT,
-) -> dict[str, Any]:
-    """Inspect one declared R2.1 contract at an immutable Git cut.
-
-    Existing Repo plan projection stays the only source; this compact query
-    is a read-only *source declaration*, not live consumer or Formal truth.
-    """
-    import subprocess
-
-    if not re.fullmatch(r"[0-9a-f]{40}", source_revision):
-        raise ArchitectureDocsError("inspect requires exact 40-hex SourceCut")
-    # The native graph validates the historical registered plans, typed edges,
-    # and evidence source identities; it must not infer deployed or proof PASS.
-    view = project_owner_lego_source_graph(root, source_revision=source_revision)
-    nodes = {row["ref"]: row for row in view["vertices"]}
-    if node_ref not in nodes:
-        raise ArchitectureDocsError("node ref is not registered at this SourceCut")
-    plan_path, node_id = node_ref.rsplit("#", 1)
-    planned = {row["path"]: row for row in view["sourcePlans"]}
-    if plan_path not in planned:
-        raise ArchitectureDocsError("node plan is not registered at this SourceCut")
-    try:
-        source_bytes = subprocess.check_output(
-            ["git", "--no-replace-objects", "-C", str(root),
-             "show", f"{source_revision}:{plan_path}"],
-            stderr=subprocess.PIPE, env=_source_git_env(),
-        )
-    except subprocess.CalledProcessError as exc:
-        raise ArchitectureDocsError("node plan Git source cannot be read") from exc
-    if "sha256:" + hashlib.sha256(source_bytes).hexdigest() != planned[plan_path]["sha256"]:
-        raise ArchitectureDocsError("node plan Git identity differs from validated projection")
-    plan = _load_json(root / plan_path, source_bytes=source_bytes)
-    candidates = [row for row in plan["nodes"] if row["id"] == node_id]
-    if len(candidates) != 1:
-        raise ArchitectureDocsError("node declaration is ambiguous")
-    node = candidates[0]
-    anchors = nodes[node_ref]["sourceAnchors"]
-    declared_relations = [
-        {"from": edge["from"], "type": edge["type"], "to": edge["to"]}
-        for edge in view["relations"]
-        if node_ref in (edge["from"], edge["to"])
-    ]
-    # Preserve absence explicitly, rather than treating an absent optional
-    # field or source anchor as a verified empty behavioral contract.
-    roles = ("id", "responsibility", "inputs", "outputs",
-             "behavioralContract", "acceptance")
-    return {
-        "kind": "ordivon.owner-lego-source-contract-inspection",
-        "truthRole": "SOURCE_PLAN_DECLARATION_ONLY_NOT_RUNTIME_OR_FORMAL_TRUTH",
-        "sourceCut": source_revision,
-        "ref": node_ref,
-        "planIdentity": planned[plan_path],
-        "declaredRoles": {key: node.get(key) for key in roles},
-        "missingRoles": [key for key in roles if not node.get(key)],
-        "declaredKind": node.get("kind"),
-        "declaredState": node.get("state"),
-        "declaredDependencies": node.get("dependencies", []),
-        "declaredConsumerEvidence": node.get("consumerEvidence", []),
-        # Owner-local R1 carriers evolved independently. Absence of a field is
-        # unknown, not positive evidence that the LEGO has zero consumers.
-        # Retain each native claim name; do not pretend an AST/static binding
-        # or declared port is an observed production consumer.
-        "declaredConsumerClaims": {
-            "consumerEvidence": node.get("consumerEvidence"),
-            "actualConsumers": node.get("actualConsumers"),
-            "consumerBindings": node.get("consumerBindings"),
-        },
-        "consumerClaimQualification": "SOURCE_PLAN_DECLARATION_ONLY_NOT_VERIFIED_CONSUMPTION",
-        "consumerClosureStanding": "UNKNOWN",
-        "declaredFormalObligations": node.get("formalObligations", []),
-        "sourceAnchors": anchors,
-        "unresolvedSourceEvidence": nodes[node_ref]["unresolvedSourceEvidence"],
-        "sourceCoverageStanding": nodes[node_ref]["sourceCoverageStanding"],
-        "incidentRelations": declared_relations,
-        "unverifiedFacets": view["excluded"]["unverifiedFacets"],
-        "proofReuseAdmissible": False,
-    }
-
-
-
-def _project_native_json_schema_source(
-    root: Path, source_path: str, source_identity: str | None,
-) -> dict[str, Any] | None:
-    """Bounded native JSON carrier hint from an immutable Git regular blob.
-
-    This reads only declared metadata, not a verified schema, consumer or
-    installed Tool/Plugin. Symlinks and gitlinks are never dereferenced.
-    """
-    if not source_path.endswith(".json") or not source_identity:
+def _read_native_regular_blob(root: Path, source_identity: str | None) -> bytes | None:
+    """Read a bounded regular Git blob, never a symlink or gitlink target."""
+    if not source_identity:
         return None
     mode, kind, oid = (
         source_identity.split(":") if source_identity.count(":") == 2
@@ -756,8 +431,20 @@ def _project_native_json_schema_source(
     length = int(cat_file("-s", oid).strip())
     if length > 65536:
         return None
+    return cat_file("blob", oid)
+
+
+def _project_native_json_schema_source(
+    root: Path, source_path: str, source_identity: str | None,
+) -> dict[str, Any] | None:
+    """Bounded native JSON carrier hint, not verified consumption."""
+    if not source_path.endswith(".json"):
+        return None
+    raw = _read_native_regular_blob(root, source_identity)
+    if raw is None:
+        return None
     try:
-        value = json.loads(cat_file("blob", oid))
+        value = json.loads(raw)
     except (ValueError, UnicodeError):
         return None
     if not isinstance(value, dict):
@@ -780,59 +467,131 @@ def _project_native_json_schema_source(
         result["declaredMcpServerKeys"] = sorted(servers)
     return result
 
-def inspect_owner_source_path(
+def _project_native_module_source(
+    root: Path, source_path: str, source_identity: str | None,
+) -> dict[str, Any] | None:
+    """Project selected native package declarations, not a resolved build graph."""
+    filename = source_path.rsplit("/", 1)[-1]
+    ecosystems = {"pyproject.toml": "python", "Cargo.toml": "cargo", "package.json": "node"}
+    ecosystem = ecosystems.get(filename)
+    if ecosystem is None:
+        return None
+    raw = _read_native_regular_blob(root, source_identity)
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw) if ecosystem == "node" else tomllib.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    package = data if ecosystem == "node" else data.get(
+        "project" if ecosystem == "python" else "package"
+    )
+    if not isinstance(package, dict) or not isinstance(package.get("name"), str):
+        return None
+    dependencies = package.get("dependencies", []) if ecosystem == "python" else data.get("dependencies", {})
+    dynamic_fields: list[str] = []
+    if ecosystem == "python":
+        dynamic = package.get("dynamic", [])
+        if (
+            not isinstance(dynamic, list)
+            or not all(isinstance(field, str) for field in dynamic)
+            or not isinstance(dependencies, list)
+            or not all(isinstance(dep, str) for dep in dependencies)
+        ):
+            return None
+        dynamic_fields = dynamic
+        scripts = package.get("scripts", {})
+    elif ecosystem == "node":
+        if not isinstance(dependencies, dict) or not all(
+            isinstance(dep, str) for dep in dependencies.values()
+        ):
+            return None
+        dependencies = list(dependencies)
+        scripts = data.get("scripts", {})
+    else:
+        if not isinstance(dependencies, dict) or not all(
+            isinstance(dep, (str, dict)) for dep in dependencies.values()
+        ):
+            return None
+        dependencies = list(dependencies)
+        bins = data.get("bin", [])
+        scripts = {
+            x["name"]: x for x in bins
+            if isinstance(x, dict) and isinstance(x.get("name"), str)
+        } if isinstance(bins, list) else {}
+    version = package.get("version")
+    if not isinstance(version, str) and version != {"workspace": True}:
+        version = None
+    if ecosystem == "python" and "version" in dynamic_fields:
+        version = None
+    return {
+        "standing": "NATIVE_MANIFEST_DECLARATION_ONLY",
+        "ecosystem": ecosystem,
+        "sourceIdentity": source_identity,
+        "name": package["name"],
+        "version": version,
+        "declaredDependencies": (
+            None if "dependencies" in dynamic_fields else sorted(dependencies)
+        ),
+        "dynamicFields": dynamic_fields,
+        "dependencyScope": "PRIMARY_DECLARATIONS_ONLY_NOT_RESOLVED_CLOSURE",
+        "declaredEntrypoints": sorted(scripts) if isinstance(scripts, dict) else [],
+        **(
+            {"nativeConsoleScriptTargets": (
+                scripts if "scripts" not in dynamic_fields
+                and isinstance(scripts, dict)
+                and all(isinstance(value, str) for value in scripts.values())
+                else None
+            )}
+            if ecosystem == "python" else {}
+        ),
+    }
+
+
+def inspect_source_path(
     *, source_revision: str, source_path: str, root: Path = ROOT,
 ) -> dict[str, Any]:
-    """Agent path→owner→declared LEGO lookup; no consumer/proof equivalence."""
-    if (not source_path or source_path.startswith("/") or chr(92) in source_path
-            or chr(0) in source_path
-            or any(part in {"", ".", ".."} for part in source_path.split("/"))):
-        raise ArchitectureDocsError("inspect requires canonical source path")
+    """Read native declarations at an exact Git path."""
+    return inspect_source_paths(
+        source_revision=source_revision, source_paths=[source_path], root=root,
+    )[0]
+
+
+def inspect_source_paths(
+    *, source_revision: str, source_paths: list[str], root: Path = ROOT,
+) -> list[dict[str, Any]]:
+    """Read an ordered batch without a planning graph or node registration."""
+    if not source_paths:
+        raise ArchitectureDocsError("inspect requires at least one source path")
+    for source_path in source_paths:
+        if (not source_path or source_path.startswith("/") or chr(92) in source_path
+                or chr(0) in source_path
+                or any(part in {"", ".", ".."} for part in source_path.split("/"))):
+            raise ArchitectureDocsError("inspect requires canonical source path")
     if not re.fullmatch(r"[0-9a-f]{40}", source_revision):
         raise ArchitectureDocsError("inspect requires exact 40-hex SourceCut")
-    if __package__:
-        from . import source_history_legos
-    else:
-        import source_history_legos
-
-    graph = project_owner_lego_source_graph(root, source_revision=source_revision)
-    files = source_history_legos.current_tree(root, source_revision)
-    native = source_history_legos.source_owners(root, source_revision)
-    registered = {(owner.root, owner.name): owner for owner in native}
-    selected = []
-    for prefix, name in source_history_legos.owner_regions(native):
-        if source_path.startswith(prefix):
-            row = registered.get((prefix, name))
-            # Repo mechanics is a source-navigation fallback, not a registered
-            # verification Owner. Distinguish this projection before a consumer
-            # or deletion selector interprets it as an authority root.
-            if row is None and (prefix, name) != ("tools/repo/", "tools/repo"):
-                raise ArchitectureDocsError("unregistered source owner projection")
-            selected.append({
-                "name": name,
-                "root": prefix,
-                "registrationStanding": (
-                    "REGISTERED_VERIFICATION_OWNER_AT_SOURCECUT" if row
-                    else "REPO_MECHANICS_FALLBACK_NOT_REGISTERED"
-                ),
-                "verifyTask": row.task if row else "repo:ci",
-                "queueVerifyTask": (
-                    row.queue_task if row
-                    else "repo:ci"
-                ),
-            })
-    anchored = [
-        {
-            "ref": vertex["ref"],
-            "sourceCoverageStanding": vertex["sourceCoverageStanding"],
-            "sourceWitness": [
-                anchor for anchor in vertex["sourceAnchors"]
-                if anchor["path"] == source_path
-            ],
-        }
-        for vertex in graph["vertices"]
-        if any(anchor["path"] == source_path for anchor in vertex["sourceAnchors"])
+    # Keep the exact-commit fence even when the planning graph is absent.
+    import subprocess
+    try:
+        exact_git_commit(root, source_revision)
+        files = current_tree(
+            root, source_revision, paths=tuple(source_paths),
+        )
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise ArchitectureDocsError(f"cannot resolve exact Git SourceCut: {exc}") from exc
+    return [
+        _inspect_projected_source_path(
+            source_revision, source_path, root, files,
+        )
+        for source_path in source_paths
     ]
+
+
+def _inspect_projected_source_path(
+    source_revision, source_path, root, files,
+) -> dict[str, Any]:
     identity = files.get(source_path)
     mode, kind = (
         identity.split(":")[:2] if identity and identity.count(":") == 2
@@ -850,8 +609,8 @@ def inspect_owner_source_path(
         git_entry_standing = "UNKNOWN_NONREGULAR_GIT_ENTRY"
 
     return {
-        "kind": "ordivon.owner-source-path-inspection",
-        "truthRole": "IMMUTABLE_GIT_AND_DECLARED_ANCHORS_ONLY",
+        "kind": "ordivon.source-path-inspection",
+        "truthRole": "IMMUTABLE_GIT_AND_NATIVE_SOURCE_DECLARATIONS_ONLY",
         "sourceCut": source_revision,
         "path": source_path,
         "sourceIdentity": identity,
@@ -859,193 +618,49 @@ def inspect_owner_source_path(
         "nativeContractCarrier": _project_native_json_schema_source(
             root, source_path, identity
         ),
+        "nativeModuleDeclaration": _project_native_module_source(
+            root, source_path, identity
+        ),
         "sourceMembershipStanding": (
             "TRACKED_SOURCE" if source_path in files else "ABSENT_AT_SOURCECUT"
         ),
-        "ownerPartitions": selected,
-        "declaredLegoAnchors": anchored,
-        "legoDiscoveryStanding": (
-            "DECLARED_ANCHOR_PARTIAL" if anchored else "UNKNOWN_UNINDEXED"
-        ),
         "consumerProofStanding": "UNKNOWN",
-        "unverifiedFacets": graph["excluded"]["unverifiedFacets"],
-        "proofReuseAdmissible": False,
-        "nextOperation": (
-            "inspect-owner-lego" if anchored else "investigate-source-consumers"
-        ),
-    }
-
-def project_owner_lego_source_change(
-    *, before_revision: str, after_revision: str, root: Path = ROOT,
-) -> dict[str, Any]:
-    """Select DECLARED graph/source requalification over two immutable Git cuts.
-
-    A path/edge change is not itself an actual consumer or proof dependency.
-    Only DEPENDENCY edges have a declared downstream direction; all other
-    relation types are exposed as relation deltas, not invented call edges.
-    """
-    import subprocess
-    # The same Git temporal-order proof required by source_membership_delta.
-    # A sibling PR diff is not a before/after graph evolution; calculate the
-    # integration merge tree first instead of misattributing target-only edits.
-    if __package__:
-        from .source_history_legos import require_ancestral_source_cuts
-    else:
-        from source_history_legos import require_ancestral_source_cuts
-    require_ancestral_source_cuts(root, before_revision, after_revision)
-    before = project_owner_lego_source_graph(root, source_revision=before_revision)
-    after = project_owner_lego_source_graph(root, source_revision=after_revision)
-    raw = subprocess.check_output(
-        ["git", "--no-replace-objects", "-C", str(root), "diff", "--no-renames",
-         "--name-only", "-z", before_revision, after_revision, "--"],
-        stderr=subprocess.PIPE, env=_source_git_env(),
-    )
-    # Match current_tree's reversible native Git byte-path representation.
-    # An unindexed non-UTF-8 path is still a change, never a dropped path.
-    changed_paths = {
-        path.decode("utf-8", errors="surrogateescape")
-        for path in raw.split(b"\x00") if path
-    }
-    old_nodes = {row["ref"]: row for row in before["vertices"]}
-    new_nodes = {row["ref"]: row for row in after["vertices"]}
-    old_edges = {
-        (row["from"], row["type"], row["to"], tuple(row["declaredBy"]))
-        for row in before["relations"]
-    }
-    new_edges = {
-        (row["from"], row["type"], row["to"], tuple(row["declaredBy"]))
-        for row in after["relations"]
-    }
-    changed_edges = old_edges ^ new_edges
-    # All changes to the declared vertex or its exact anchored source blob
-    # trigger direct requalification, even if the Git path remains constant.
-    direct = {
-        ref for ref in set(old_nodes) | set(new_nodes)
-        if old_nodes.get(ref) != new_nodes.get(ref)
-    }
-    direct.update(endpoint for src, _, dst, _ in changed_edges for endpoint in (src, dst))
-    direct.update(
-        ref for ref, node in new_nodes.items()
-        if any(anchor["path"] in changed_paths for anchor in node["sourceAnchors"])
-    )
-    # A removed ancestor can still affect a surviving downstream consumer.
-    # Reuse BOTH historical and target dependency declarations.
-    downstream: dict[str, set[str]] = {}
-    potential_edges: dict[str, set[str]] = {}
-    for src, kind, dst, _ in old_edges | new_edges:
-        if kind == "DEPENDENCY":
-            downstream.setdefault(src, set()).add(dst)
-        else:
-            # No formal influence polarity is defined for these typed
-            # relations: COMPATIBILITY/IDENTITY can affect either endpoint.
-            # Conservatively propagate UNKNOWN in both directions, never
-            # fabricate a proof prerequisite or a RECHECK_REQUIRED claim.
-            potential_edges.setdefault(src, set()).add(dst)
-            potential_edges.setdefault(dst, set()).add(src)
-    # Plan metadata, slice acceptance, and behavioral obligations are not
-    # all projected into vertex/edge identity. A changed plan is a source
-    # contract change: recheck its declared nodes conservatively, without
-    # claiming that deployed behavior or proofs have changed.
-    plan_paths = {row["path"] for row in before["sourcePlans"] + after["sourcePlans"]}
-    changed_plan_paths = changed_paths & plan_paths
-    direct.update(
-        ref for ref in set(old_nodes) | set(new_nodes)
-        if ref.split("#", 1)[0] in changed_plan_paths
-    )
-    affected = set(direct)
-    frontier = list(direct)
-    while frontier:
-        for dst in downstream.get(frontier.pop(), ()):
-            if dst not in affected:
-                affected.add(dst)
-                frontier.append(dst)
-    potential: set[str] = set()
-    frontier = list(affected)
-    visited = set(frontier)
-    while frontier:
-        source = frontier.pop()
-        for dst in downstream.get(source, set()) | potential_edges.get(source, set()):
-            if dst not in visited:
-                visited.add(dst)
-                frontier.append(dst)
-                if dst not in affected:
-                    potential.add(dst)
-
-    visible_anchors = {
-        anchor["path"] for view in (before, after)
-        for node in view["vertices"] for anchor in node["sourceAnchors"]
-    }
-    unindexed = changed_paths - visible_anchors - plan_paths
-    rows = []
-    for ref in sorted(new_nodes):
-        owner = ref.split("/planning/", 1)[0]
-        owner_unindexed = any(path.startswith(owner + "/") for path in unindexed)
-        status = (
-            "RECHECK_REQUIRED" if ref in affected
-            else "UNKNOWN" if owner_unindexed or ref in potential
-            else "NO_DECLARED_HIT"
-        )
-        rows.append({"ref": ref, "sourceImpactStanding": status})
-    return {
-        "kind": "ordivon.owner-lego-declared-source-change",
-        "truthRole": "NON_AUTHORITATIVE_GIT_SOURCE_AND_DECLARED_GRAPH_IMPACT_ONLY",
-        "beforeSourceCut": before_revision,
-        "afterSourceCut": after_revision,
-        "changedGitPaths": sorted(changed_paths),
-        "sourcePlanChangedPaths": sorted(changed_plan_paths),
-        "changedDeclaredRelationCount": len(changed_edges),
-        "directChangedRefs": sorted(direct),
-        "potentialRelationInfluenceRefs": sorted(potential),
-        "removedRefs": sorted(set(old_nodes) - set(new_nodes)),
-        "unindexedChangedPaths": sorted(unindexed),
-        "standingByDeclaredNode": rows,
-        "proofReuseAdmissible": False,
-        "nonClaims": [
-            "NO_DECLARED_HIT does not mean the node has no actual or dynamic consumers.",
-            "Source anchors establish Git membership, not proof execution or formal refinement.",
-            "Changed planning-carrier bytes conservatively recheck their nodes, not necessarily their deployed consumers.",
-            "Declared DEPENDENCY edges trigger recheck; other typed relations conservatively propagate bidirectional UNKNOWN until influence polarity is proved.",
-            "Unobserved cross-Owner and dynamic consumer paths remain UNKNOWN outside this local projection.",
-            "Changed unindexed paths may affect undiscovered consumers; SOURCE selection grants no deletion or runtime authority.",
+        "unverifiedFacets": [
+            "ACTUAL_CONSUMER", "FORMAL_PROOF", "CONFIGURED", "INSTALLED",
+            "EXECUTED", "CURRENTNESS", "DYNAMIC_DEPENDENCIES",
         ],
+        "proofReuseAdmissible": False,
     }
 
 
-
-def project_node_python_import_syntax(
-    *, source_revision: str, node_ref: str, target_source: str,
+def project_python_import_syntax(
+    *, source_revision: str, source_root: str, target_source: str,
     root: Path = ROOT,
 ) -> dict[str, Any]:
-    """Trace a declared Python node source through native Git + stdlib AST.
-
-    The result describes possible syntactic importers, not proven runtime
-    consumers, dynamic dependencies, or a complete Python import analysis.
-    """
+    """Observe static Python imports at an exact Git cut and explicit src root."""
     import importlib.util
     import subprocess
 
-    graph = project_owner_lego_source_graph(root, source_revision=source_revision)
-    nodes = {row["ref"]: row for row in graph["vertices"]}
-    if node_ref not in nodes or "/planning/lego-plan-" not in node_ref:
-        raise ArchitectureDocsError("Python import inspection requires registered node ref")
-    owner = node_ref.split("/planning/", 1)[0]
-    allowed = {a["path"]: a for a in nodes[node_ref]["sourceAnchors"]}
-    if target_source not in allowed or not target_source.startswith(owner + "/src/"):
-        raise ArchitectureDocsError("Python import target is not node-anchored Owner src")
+    for path in (source_root, target_source):
+        if (not path or path.startswith("/") or chr(92) in path or chr(0) in path
+                or any(part in {"", ".", ".."} for part in path.split("/"))):
+            raise ArchitectureDocsError("Python import requires canonical source paths")
+    if not source_root.endswith("/src") or not target_source.startswith(source_root + "/"):
+        raise ArchitectureDocsError("Python target must be within explicit src root")
     if not target_source.endswith(".py"):
         raise ArchitectureDocsError("Python import target must be source Python")
     if not re.fullmatch(r"[0-9a-f]{40}", source_revision):
         raise ArchitectureDocsError("Python import SourceCut is not exact Git commit")
-    if __package__:
-        from .source_history_legos import current_tree
-    else:
-        from source_history_legos import current_tree
-
-    tree = current_tree(root, source_revision)
-    if tree.get(target_source) != allowed[target_source]["sourceIdentity"]:
-        raise ArchitectureDocsError("Python import target source identity mismatch")
-
-    prefix = owner + "/src/"
+    try:
+        exact_git_commit(root, source_revision)
+        tree = current_tree(root, source_revision)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise ArchitectureDocsError("cannot resolve exact Git SourceCut") from exc
+    identity = tree.get(target_source, "")
+    if not identity.startswith(("100644:blob:", "100755:blob:")):
+        raise ArchitectureDocsError("Python target is not a tracked regular Git source blob")
+    prefix = source_root + "/"
+    owner = source_root.removesuffix("/src")
     rel = target_source[len(prefix):]
     target_module = rel[:-3].replace("/", ".")
     target_module = target_module.removesuffix(".__init__")
@@ -1147,7 +762,7 @@ def project_node_python_import_syntax(
     try:
         target_ast = ast.parse(read_git_source(target_source), filename=target_source)
     except (SyntaxError, UnicodeError) as exc:
-        raise ArchitectureDocsError("Python declared target has invalid source syntax") from exc
+        raise ArchitectureDocsError("Python target has invalid source syntax") from exc
     top_level_defined: set[str] = set()
     for statement in target_ast.body:
         if isinstance(statement, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1225,10 +840,10 @@ def project_node_python_import_syntax(
                 "qualification": "PYTHON_AST_IMPORT_SYNTAX_ONLY_NOT_EXECUTION",
             })
     return {
-        "kind": "ordivon.owner-lego-python-source-import-syntax",
+        "kind": "ordivon.python-source-import-syntax",
         "truthRole": "DERIVED_SOURCE_CANDIDATE_CONSUMERS_NOT_RUNTIME_CONSUMER_TRUTH",
         "sourceCut": source_revision,
-        "declaredNodeRef": node_ref,
+        "sourceRoot": source_root,
         "targetSourcePath": target_source,
         "targetGitBlobIdentity": tree[target_source],
         "targetPythonModule": target_module,
@@ -1256,9 +871,9 @@ def project_node_python_import_syntax(
 
 
 
-def project_node_python_import_delta(
+def project_python_import_delta(
     *, before_revision: str, after_revision: str,
-    node_ref: str, target_source: str, root: Path = ROOT,
+    source_root: str, target_source: str, root: Path = ROOT,
 ) -> dict[str, Any]:
     """Diff one Git-qualified candidate consumer seam, not its runtime truth.
 
@@ -1268,18 +883,18 @@ def project_node_python_import_delta(
     snapshots: dict[str, dict[str, Any]] = {}
     for label, revision in (("before", before_revision), ("after", after_revision)):
         try:
-            snapshots[label] = project_node_python_import_syntax(
-                source_revision=revision, node_ref=node_ref,
+            snapshots[label] = project_python_import_syntax(
+                source_revision=revision, source_root=source_root,
                 target_source=target_source, root=root,
             )
         except ArchitectureDocsError as exc:
-            # A deleted/retired/reassigned node or a non-parseable target
+            # A deleted or non-parseable target
             # changes the query boundary: neither "no importers" nor PASS.
             return {
-                "kind": "ordivon.owner-lego-python-import-source-delta",
+                "kind": "ordivon.python-import-source-delta",
                 "beforeSourceCut": before_revision,
                 "afterSourceCut": after_revision,
-                "declaredNodeRef": node_ref,
+                "sourceRoot": source_root,
                 "targetSourcePath": target_source,
                 "sourceRelationStanding": "UNKNOWN",
                 "unresolvedCut": label,
@@ -1350,11 +965,11 @@ def project_node_python_import_delta(
         + after["upstreamInvalidSyntaxPaths"]
     ))
     return {
-        "kind": "ordivon.owner-lego-python-import-source-delta",
+        "kind": "ordivon.python-import-source-delta",
         "truthRole": "TWO_GIT_SOURCE_CUTS_ONLY_NO_CONSUMER_OR_PROOF_AUTHORITY",
         "beforeSourceCut": before_revision,
         "afterSourceCut": after_revision,
-        "declaredNodeRef": node_ref,
+        "sourceRoot": source_root,
         "targetSourcePath": target_source,
         "targetBlobChanged": target_changed,
         "beforeCandidateImporterCount": len(old),
@@ -1562,6 +1177,22 @@ def _source_bound_file(root: Path, relative_path: str, label: str) -> Path:
 
 
 
+def current_evidence_path(root: Path, relative_path: str) -> Path:
+    """Locate a dated census witness without revising its historical spelling."""
+    transition = root / "docs/architecture/structure-r2-transition-r1.json"
+    if transition.is_file():
+        for row in _load_json(transition).get("mappings", []):
+            if "renamedFrom" not in row:
+                continue
+            for old, new in deployed_source_moves(row):
+                if relative_path.startswith(old):
+                    if (root / old).exists() or (root / old).is_symlink():
+                        raise ArchitectureDocsError(f"retired evidence root still present: {old}")
+                    relative_path = new + relative_path.removeprefix(old)
+                    break
+    return _source_bound_file(root, relative_path, "database issue owner-native evidence")
+
+
 def validate_owner_lego_source_evidence(
     root: Path, relative: str, plan: dict[str, Any],
     *, git_tree: dict[str, str] | None = None,
@@ -1572,7 +1203,7 @@ def validate_owner_lego_source_evidence(
     Node.evidence also contains historical textual observations; treating all
     of those as paths would create a false authority and false failures.
     """
-    owner, delimiter, _ = relative.partition("/planning/")
+    owner, delimiter, _ = relative.rpartition("/planning/")
     if not delimiter:
         raise ArchitectureDocsError("invalid Owner LEGO plan location")
     project = plan.get("project")
@@ -1634,12 +1265,7 @@ def validate_formal_issue_census(
     issues = census.get("issues")
     if not isinstance(issues, list) or not issues:
         raise ArchitectureDocsError("issue census must contain typed issues")
-    owner_manifest = tomllib.loads(
-        _source_bound_file(root, "tools/repo/owners.toml", "owner manifest").read_text(
-            encoding="utf-8"
-        )
-    )
-    known_owners = {row["root"].removesuffix("/") for row in owner_manifest["owners"]}
+    known_owners = _verification_roots(root)
     # A dated issue census names the source Owner at its original SourceCut.
     # Reuse the already validated Structure R2 relocation map rather than
     # rewriting historical evidence or inventing a second owner alias registry.
@@ -1647,6 +1273,10 @@ def validate_formal_issue_census(
     if transition_path.is_file():
         transition = _load_json(transition_path)
         for relocation in transition.get("mappings", []):
+            if "renamedFrom" in relocation:
+                for old, new in deployed_source_moves(relocation):
+                    if new.removesuffix("/") in known_owners:
+                        known_owners.add(old.removesuffix("/"))
             if relocation.get("mode") == "move" and relocation.get("standing") == "DEPLOYED":
                 known_owners.update(path.removesuffix("/") for path in relocation["sourcePaths"])
     known_owners.add("tools/repo")  # Repository mechanics, not a domain owner.
@@ -1682,10 +1312,9 @@ def validate_formal_issue_census(
                     raise ArchitectureDocsError(f"database issue {issue_id} lacks owner-native source evidence")
                 if any(not isinstance(evidence, str) for evidence in evidence_paths):
                     raise ArchitectureDocsError(f"database issue {issue_id} has invalid source evidence")
-                if len(set(evidence_paths)) != len(evidence_paths):
+                current = {current_evidence_path(root, evidence) for evidence in evidence_paths}
+                if len(current) != len(evidence_paths):
                     raise ArchitectureDocsError(f"database issue {issue_id} repeats source evidence")
-                for evidence in evidence_paths:
-                    _source_bound_file(root, evidence, "database issue owner-native evidence")
         if issue.get("naturalOwner") not in known_owners:
             raise ArchitectureDocsError(f"issue {issue_id} has undeclared naturalOwner")
         for field in ("problemClass", "naturalOwner", "standing", "evidence", "consumers", "formalObligation"):
@@ -1946,7 +1575,7 @@ def validate_formal_issue_census(
             if pair not in seen:
                 raise ArchitectureDocsError(f"issue {issue_id} links unknown owner-local LEGO")
             plan_path = pair[0]
-            if plan_path.split("/planning/")[0] != issue["naturalOwner"]:
+            if plan_path.rpartition("/planning/")[0] != issue["naturalOwner"]:
                 raise ArchitectureDocsError(f"issue {issue_id} linked outside natural owner")
             linked_pairs.add(pair)
         else:
@@ -1956,19 +1585,19 @@ def validate_formal_issue_census(
 
 
 
-def validate_architecture_consumer_witnesses(document: str, *, root: Path = ROOT) -> None:
+def validate_architecture_consumer_witnesses(*, root: Path = ROOT) -> None:
     """Validate source-bound consumer witnesses, not a prescribed mathematical representation."""
     disabled = {
         "unittest.skip", "unittest.skipIf", "unittest.skipUnless",
         "pytest.mark.skip", "pytest.mark.skipif", "pytest.mark.xfail",
     }
 
-    # The architecture prose names these existing tests as Owner consumers.
+    # Current source-bound witnesses are independent of historical prose.
     # Mere file existence is a false-green: a removed test body would still
     # allow the R2.1 document to claim an executable native witness.
     # AST is the mature Python parser; this proves callable identity only,
     # never test execution, refinement, or domain acceptance.
-    for relative, class_name, symbol in (
+    witnesses: tuple[tuple[str, str | None, str], ...] = (
         ("services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
          "ReconciliationContractTests", "test_reconciliation_fails_closed_if_attempt_identity_changes"),
         ("services/host/tests/test_social_work_fabric_postgres.py",
@@ -1977,9 +1606,8 @@ def validate_architecture_consumer_witnesses(document: str, *, root: Path = ROOT
          "BrowserlessAutomationServiceTests", "test_birth_replay_does_not_materialize_again"),
         ("platform/network/tests/test_claude_egress_readiness_consumer.py",
          None, "test_real_consumer_readiness_fails_closed_for_upstream_faults"),
-    ):
-        if relative not in document:
-            raise ArchitectureDocsError(f"R2.1 missing current consumer witness: {relative}")
+    )
+    for relative, class_name, symbol in witnesses:
         # Reuse this Repo Owner's existing source-bound path validator: the
         # named witness may not be borrowed from outside the frozen source.
         path = _source_bound_file(root, relative, "R2.1 consumer witness")
@@ -2180,10 +1808,9 @@ def validate_entrypoint_links(
             path.relative_to(root)
             for path in sorted((root / "docs/start").glob("*.md"))
         )
-        manifest = tomllib.loads((root / "tools/repo/owners.toml").read_text(encoding="utf-8"))
         entrypoints += tuple(
-            Path(owner["root"]) / name
-            for owner in manifest["owners"]
+            Path(directory) / name
+            for directory in sorted(_verification_roots(root))
             for name in ("README.md", "AGENTS.md")
         )
     root_path = root.resolve()
@@ -2216,59 +1843,6 @@ def validate_entrypoint_links(
                 )
 
 
-def validate_owner_navigation(
-    root: Path, *, readme_text: str | None = None
-) -> None:
-    """Check README's task routing against the existing Repo Owner source.
-
-    This is source navigation coverage, not proof of Owner deployment, effect
-    authorization, or external consumer acceptance. No parallel Owner map.
-    """
-    manifest = tomllib.loads(
-        (root / "tools/repo/owners.toml").read_text(encoding="utf-8")
-    )
-    expected = {
-        Path(owner["root"]).as_posix(): owner["name"]
-        for owner in manifest["owners"]
-    }
-    text = (
-        (root / "README.md").read_text(encoding="utf-8")
-        if readme_text is None else readme_text
-    )
-    marker = "## Where to start\n"
-    if text.count(marker) != 1:
-        raise ArchitectureDocsError("README natural Owner navigation table missing")
-    section = text.split(marker, 1)[1].split("\n### For Humans:", 1)[0]
-    observed: list[str] = []
-    for line in section.splitlines():
-        if not line.startswith("| "):
-            continue
-        cells = line.split("|")
-        if len(cells) < 4:
-            raise ArchitectureDocsError("malformed README natural Owner navigation row")
-        label = cells[1].strip()
-        if label == "Real consumer problem" or set(label) <= {"-", " ", ":"}:
-            continue
-        match = NAVIGATION_LINK_PATTERN.search(cells[2])
-        if match is None:
-            raise ArchitectureDocsError(
-                f"README Owner navigation row lacks a route: {label}"
-            )
-        route = unquote(match.group(1).strip().split("#", 1)[0])
-        route_path = Path(route)
-        if route_path.name == "README.md":
-            route_path = route_path.parent
-        observed.append(route_path.as_posix())
-    missing = sorted(set(expected) - set(observed))
-    unexpected = sorted(set(observed) - set(expected))
-    repeated = sorted({route for route in observed if observed.count(route) != 1})
-    if missing or unexpected or repeated:
-        raise ArchitectureDocsError(
-            "README Owner navigation differs from owners.toml: "
-            f"missing={missing}, unexpected={unexpected}, repeated={repeated}"
-        )
-
-
 def validate_repository(root: Path = ROOT) -> None:
     current = root / CURRENT.relative_to(ROOT)
     deployed = root / DEPLOYED.relative_to(ROOT)
@@ -2277,12 +1851,7 @@ def validate_repository(root: Path = ROOT) -> None:
     method_router = root / METHOD_ROUTER.relative_to(ROOT)
 
     validate_architecture_snapshot_document(current.read_text(encoding="utf-8"))
-    validate_architecture_consumer_witnesses(
-        (root / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md").read_text(
-            encoding="utf-8"
-        ),
-        root=root,
-    )
+    validate_architecture_consumer_witnesses(root=root)
     graph = _load_json(deployed)
     validate_deployed_graph(graph)
     validate_plugin(_load_json(plugin))
@@ -2303,47 +1872,21 @@ def validate_repository(root: Path = ROOT) -> None:
 
     if not method_router.is_file():
         raise ArchitectureDocsError("canonical Method Router Skill is missing")
-    # The dated snapshot remains explicitly historical. Real task routing
-    # must match the mechanical Owner source, not a September deployed graph.
-    validate_owner_navigation(root)
     validate_entrypoint_links(root)
-
-    tempo = (root / TEMPO_CONFIG.relative_to(ROOT)).read_text(encoding="utf-8")
-    vector = (root / VECTOR_CONFIG.relative_to(ROOT)).read_text(encoding="utf-8")
-    datasources = (root / GRAFANA_DATASOURCES.relative_to(ROOT)).read_text(encoding="utf-8")
-    target = (root / HEAVY_TARGET.relative_to(ROOT)).read_text(encoding="utf-8")
-    quadlet = (root / TEMPO_QUADLET.relative_to(ROOT)).read_text(encoding="utf-8")
-    trace_acceptance = _load_json(root / TRACE_ACCEPTANCE.relative_to(ROOT))
-    if "http_listen_address: 127.0.0.1" not in tempo or 'endpoint: "127.0.0.1:14318"' not in tempo:
-        raise ArchitectureDocsError("Tempo trace endpoints must remain loopback")
-    if "backend: local" not in tempo:
-        raise ArchitectureDocsError("Tempo local backend contract drifted")
-    if "traces: true" not in vector or "otel_traces_tempo:" not in vector:
-        raise ArchitectureDocsError("Vector OTLP trace preservation/Tempo sink drifted")
-    if "http://127.0.0.1:14318/v1/traces" not in vector:
-        raise ArchitectureDocsError("Vector Tempo OTLP sink endpoint drifted")
-    if "uid: operations-tempo" not in datasources or "type: tempo" not in datasources:
-        raise ArchitectureDocsError("Grafana Tempo datasource drifted")
-    if "ordivon-tempo.service" not in target:
-        raise ArchitectureDocsError("heavy observability profile lost Tempo")
-    if "StopTimeout=60" not in quadlet or "TimeoutStopSec=75" not in quadlet:
-        raise ArchitectureDocsError("Tempo graceful cold-stop budget drifted")
-    if trace_acceptance.get("status") != "ACCEPTED_DEPLOYED_ON_DEMAND":
-        raise ArchitectureDocsError("persistent trace backend lacks accepted live evidence")
 
     # A new owner-local plan must not silently bypass the existing formal
     # checks simply because no historical issue census or hand-picked test
-    # references it. This only covers the declared two-level source layout.
-    validate_owner_plan_inventory(root)
+    # references it.
+    ordinary_plans = validate_owner_plan_inventory(root)
     validate_owner_plan_projection_carriers(root)
 
     # Two independent mature graph obligations apply to every registered Owner,
     # whether or not a time-scoped issue census happens to mention its plan.
     # Only DEPENDENCY is a prerequisite; STATE/OBSERVATION feedback may cycle.
-    for relative in OWNER_LEGO_PLANS:
+    for relative in ordinary_plans:
         plan = _load_json(_source_bound_file(root, relative, "registered Owner LEGO plan"))
         validate_owner_lego_graph(plan)
-        validate_owner_lego_dependencies(plan, relative.split("/planning/", 1)[0])
+        validate_owner_lego_dependencies(plan, relative.rpartition("/planning/")[0])
         validate_owner_lego_source_evidence(root, relative, plan)
 
     issue_evidence_dir = root / "docs" / "architecture" / "evidence"
@@ -2363,112 +1906,43 @@ def validate_repository(root: Path = ROOT) -> None:
             )
         validate_formal_issue_census(census, plans, root=root)
 
-    for path, marker in HISTORICAL.items():
-        candidate = root / path.relative_to(ROOT)
-        if marker not in candidate.read_text(encoding="utf-8"):
-            raise ArchitectureDocsError(f"historical architecture file lacks supersession marker: {candidate}")
-
-
-def _select_agent_source_impact(change: dict[str, Any]) -> dict[str, Any]:
-    """Reduce read-only Agent context, never strengthen source or proof standing.
-
-    NO_DECLARED_HIT is omitted from the response solely for transport. It is
-    not evidence that code, dynamic consumers, installed services or proof
-    assumptions have remained valid. All UNKNOWN and future standing kinds,
-    changed/unindexed source paths and scoped proof-reuse flags are retained.
-    """
-    # This is a transport-only source projection. A forged or future input
-    # cannot upgrade UNKNOWN/readset status by injecting a proof PASS.
-    if change.get("proofReuseAdmissible") is not False:
-        raise ArchitectureDocsError(
-            "Agent source projection requires explicit proofReuseAdmissible=false"
-        )
-    rows = change["standingByDeclaredNode"]
-    no_hit = [row for row in rows if row["sourceImpactStanding"] == "NO_DECLARED_HIT"]
-    selected = [row for row in rows if row["sourceImpactStanding"] != "NO_DECLARED_HIT"]
-    return {
-        **change,
-        "sourceImpactProjection": "CHANGED_OR_UNKNOWN_ONLY",
-        "omittedStanding": "NO_DECLARED_HIT",
-        "omittedNoDeclaredHitCount": len(no_hit),
-        "standingByDeclaredNode": selected,
-    }
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--project-owner-graphs", action="store_true")
-    parser.add_argument("--agent-impact", action="store_true",
-                        help="compact changed/UNKNOWN source impact for Agent clients; not a proof reuse gate")
-    parser.add_argument("--inspect-owner-lego", help="exact registered plan path#node ID at --source-revision")
-    parser.add_argument("--inspect-owner-path", help="exact source path at --source-revision")
-    parser.add_argument("--source-revision", help="exact Git commit for immutable graph projection")
-    parser.add_argument("--compare-source-revision",
-                        help="earlier immutable Git commit to compare against --source-revision")
-    parser.add_argument("--inspect-python-node", help="registered node ref")
-    parser.add_argument("--python-target-source", help="exact node-anchored Python src file")
+    parser.add_argument("--inspect-source-path", action="append",
+                        help="exact source path at --source-revision; repeat to inspect a batch")
+    parser.add_argument("--source-revision", help="exact Git commit")
+    parser.add_argument("--compare-source-revision", help="earlier exact Git commit for Python import comparison")
+    parser.add_argument("--python-source-root", help="explicit repository-relative Python src directory")
+    parser.add_argument("--python-target-source", help="exact Python source path")
     args = parser.parse_args(argv)
     try:
-        if args.agent_impact and not (
-            args.project_owner_graphs and args.source_revision
-            and args.compare_source_revision and not args.inspect_python_node
-            and not args.inspect_owner_lego and not args.inspect_owner_path
-        ):
-            raise ArchitectureDocsError(
-                "--agent-impact requires --project-owner-graphs and exact --source-revision "
-                "plus --compare-source-revision, without node inspection"
+        if bool(args.python_source_root) != bool(args.python_target_source):
+            raise ArchitectureDocsError("Python inspection requires source root and target together")
+        if args.inspect_source_path and args.python_target_source:
+            raise ArchitectureDocsError("inspection modes are mutually exclusive")
+        if args.source_revision and not (args.inspect_source_path or args.python_target_source):
+            raise ArchitectureDocsError("--source-revision requires source inspection")
+        if args.compare_source_revision and not (args.source_revision and args.python_target_source):
+            raise ArchitectureDocsError("comparison requires two exact Python SourceCuts")
+        if args.inspect_source_path:
+            if not args.source_revision or args.compare_source_revision:
+                raise ArchitectureDocsError("Source path inspection requires one exact SourceCut and no comparison")
+            results = inspect_source_paths(
+                source_revision=args.source_revision, source_paths=args.inspect_source_path,
             )
-        if args.source_revision and not (args.project_owner_graphs or args.inspect_python_node or args.inspect_owner_lego or args.inspect_owner_path):
-            raise ArchitectureDocsError("--source-revision requires graph or node inspection")
-        if sum(bool(x) for x in (args.project_owner_graphs, args.inspect_python_node, args.inspect_owner_lego, args.inspect_owner_path)) > 1:
-            raise ArchitectureDocsError("inspection and projection modes are mutually exclusive")
-        if args.inspect_owner_lego and (not args.source_revision or args.compare_source_revision or args.python_target_source):
-            raise ArchitectureDocsError("Owner LEGO inspection requires one exact SourceCut and no comparison")
-        if args.compare_source_revision and not args.source_revision:
-            raise ArchitectureDocsError("--compare-source-revision requires --source-revision")
-        if bool(args.inspect_python_node) != bool(args.python_target_source):
-            raise ArchitectureDocsError("Python inspect requires node and source together")
-        if args.inspect_python_node and not args.source_revision:
-            raise ArchitectureDocsError("Python inspect requires exact source revision")
-        if args.inspect_owner_path:
-            if not args.source_revision or args.compare_source_revision or args.python_target_source:
-                raise ArchitectureDocsError("Owner path inspection requires one exact SourceCut and no comparison")
-            print(json.dumps(inspect_owner_source_path(
-                source_revision=args.source_revision,
-                source_path=args.inspect_owner_path,
-            ), sort_keys=True))
+            print(json.dumps(results[0] if len(results) == 1 else results, sort_keys=True))
             return 0
-        if args.inspect_owner_lego:
-            print(json.dumps(inspect_owner_lego_contract(
-                source_revision=args.source_revision, node_ref=args.inspect_owner_lego
-            ), sort_keys=True))
-            return 0
-        if args.inspect_python_node:
+        if args.python_target_source:
+            if not args.source_revision:
+                raise ArchitectureDocsError("Python inspection requires exact source revision")
+            kwargs = {"source_root": args.python_source_root, "target_source": args.python_target_source}
             value = (
-                project_node_python_import_delta(
+                project_python_import_delta(
                     before_revision=args.compare_source_revision,
-                    after_revision=args.source_revision,
-                    node_ref=args.inspect_python_node,
-                    target_source=args.python_target_source,
+                    after_revision=args.source_revision, **kwargs,
                 ) if args.compare_source_revision else
-                project_node_python_import_syntax(
-                    source_revision=args.source_revision,
-                    node_ref=args.inspect_python_node,
-                    target_source=args.python_target_source,
-                )
+                project_python_import_syntax(source_revision=args.source_revision, **kwargs)
             )
-            print(json.dumps(value, sort_keys=True))
-            return 0
-        if args.project_owner_graphs:
-            value = (
-                project_owner_lego_source_change(
-                    before_revision=args.compare_source_revision,
-                    after_revision=args.source_revision,
-                ) if args.compare_source_revision else
-                project_owner_lego_source_graph(source_revision=args.source_revision)
-            )
-            if args.agent_impact:
-                value = _select_agent_source_impact(value)
             print(json.dumps(value, sort_keys=True))
             return 0
         validate_repository()

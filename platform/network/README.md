@@ -139,7 +139,7 @@ Proven locally:
 - Blackbox + Prometheus evidence;
 - Toxiproxy L4 faults;
 - netns/veth topology;
-- process recovery, whole-platform cold start, and real WSL reboot recovery;
+- process recovery and whole-platform cold start (the historical report also recorded WSL reboot recovery; a new local run alone cannot observe that boundary);
 - control-plane independence while the generic R0 data plane is stopped.
 
 Standard-Linux reference fidelity is also graduated independently of WSL:

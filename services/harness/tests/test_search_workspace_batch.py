@@ -246,6 +246,10 @@ class SearchWorkspaceBatchTests(unittest.TestCase):
                 self.assertEqual(runtime.workspace_exec_count, 1)
                 request = next(arguments for name, arguments in runtime.calls if name == "workspace.exec")
                 self.assertEqual(request["execution"]["executable"], "/bin/bash")
+                self.assertEqual(
+                    request["execution"]["budget"],
+                    {"scheduling": {"workspaceAccess": {"readOnly": True}}},
+                )
                 self.assertIn("/usr/bin/awk", request["execution"]["args"][1])
                 self.assertNotIn("ToolProgram", request["execution"]["args"][1])
                 self.assertIn("ToolProgram", request["execution"]["args"])

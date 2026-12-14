@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = "==3.15.1"
 dependencies = [
   "jsonschema>=4.26,<5",
+  "rustworkx>=0.18.1,<0.19",
 ]
 
 [dependency-groups]
@@ -24,9 +25,11 @@ reasoning = [
 ]
 
 [project.scripts]
+ordivon-standard-native-acceptance = "ordivon_composition.standard_native_enterprise_r2:main"
 ordivon-circuit = "ordivon_composition.cognitive_circuit_r1:main"
 ordivon-interface-contract = "ordivon_composition.interface_contract_r2:main"
 ordivon-verification-obligations = "ordivon_composition.verification_obligation_r1:main"
+ordivon-effect-frontier = "ordivon_composition.effect_reconciliation_r1:main"
 ordivon-successor = "ordivon_composition.successor_contract_r1:main"
 ordivon-web-security-gate = "ordivon_composition.web_security_gate_r3:main"
 ordivon-research-artifact-gate = "ordivon_composition.research_artifact_gate_r3:main"
@@ -37,7 +40,7 @@ build-backend = "uv_build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q --strict-markers --strict-config -p no:cacheprovider"
 
 [tool.ruff]
 target-version = "py315"

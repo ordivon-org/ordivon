@@ -11,6 +11,7 @@ from ..working_view import (
     parse_working_set_history_query,
 )
 from .model import AgentToolCall
+from .turn_projection import malformed_conclusion_feedback
 from .run_store_port import (
     HarnessProviderCallRecoveryRequired,
     HarnessProviderCallRequestMismatch,
@@ -159,6 +160,7 @@ class _WorkingSetReadQueries:
         *,
         current: HarnessWorkingSetSpec,
         before_event_sequence: int | None = None,
+        consumed_model_call_ids: frozenset[str] = frozenset(),
     ) -> tuple[tuple[int, tuple[dict[str, JsonValue], ...]], ...]:
         if not self.contract.privacy.allow_model_content:
             raise HarnessProviderCallRecoveryRequired(
@@ -255,7 +257,24 @@ class _WorkingSetReadQueries:
                 raise HarnessProviderCallRecoveryRequired(
                     "current-attempt Tool exchange recovery requires exact Provider result content"
                 )
-            if not result.tool_calls:
+            feedback = malformed_conclusion_feedback(result)
+            if feedback is not None:
+                # Provider completion precedes cognitive consumption. In a
+                # lost-response replay the original turn must not see feedback
+                # derived from its own, not-yet-consumed response.
+                if result.model_call_id not in consumed_model_call_ids:
+                    continue
+                call = result.tool_calls[0]
+                if (
+                    call.tool_call_id in observations_by_call
+                    or (retained.record.turn_id, call.tool_call_id) in terminal_tool_evidence
+                ):
+                    raise HarnessProviderCallRequestMismatch(
+                        "malformed conclusion control cannot own a physical Tool observation"
+                    )
+                segments.append((event.sequence, (feedback,)))
+                continue
+            if not result.tool_calls or not observations:
                 continue
             assistant_message: dict[str, JsonValue] = {
                 "role": "assistant",
@@ -331,6 +350,8 @@ class _WorkingSetReadQueries:
         self,
         messages: tuple[dict[str, JsonValue], ...],
         observations: tuple[HarnessToolObservation, ...],
+        *,
+        consumed_model_call_ids: frozenset[str],
     ) -> dict[str, JsonValue]:
         """Rebuild ordered non-WorkingSet cognition for the current interaction."""
         current = self.load_current_working_set()
@@ -341,8 +362,13 @@ class _WorkingSetReadQueries:
             self._current_attempt_tool_exchange_segments(
                 observations,
                 current=current,
+                consumed_model_call_ids=consumed_model_call_ids,
             )
-            if observations
+            if observations or (
+                consumed_model_call_ids
+                and self.contract.privacy.allow_model_content
+                and self.contract.privacy.allow_tool_content
+            )
             else ()
         )
         pre_caller: list[dict[str, JsonValue]] = []

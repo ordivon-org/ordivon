@@ -20,7 +20,6 @@ Primary implementation and contract:
 - `capabilities/media/src/ordivon_studio/agent_processing.py`
 - `capabilities/media/src/ordivon_studio/agent_surface.py`
 - `capabilities/media/processing/README.md` and `processing/profiles/*.json`
-- `capabilities/media/planning/lego-plan-r1.json`
 - `capabilities/media/src/ordivon_studio/qc.py` (generic native FFprobe observation and profile-specific QC)
 
 Read the current source rather than reimplementing FFmpeg, OpenTimelineIO,
@@ -56,9 +55,8 @@ another subprocess probe wrapper or infer profile approval from raw fields.
 4. Submit the plan's concrete `execution` fields through the normal Runtime
    `workspace.exec` with the real Workspace ID. Confirm source bytes and
    native execution from the Job receipt, not from the discovery catalog.
-   OTIO and TTML adapters already invoke `processing/bin/otiotool-pinned.sh`
-   and `processing/bin/ttconv-pinned.sh`, resolving exact versions via
-   `mise` and `uv tool run` only when selected. The ttconv CLI is `tt`, not
+   OTIO uses its pinned native Python provider; TTML invokes the owner mise
+   task `timed-text:convert` (uv tool run, ttconv 1.2.3) only when selected. The ttconv CLI is `tt`, not
    `ttconv`; absence of global `otiotool` or `ttconv` on PATH does not prove
    these pinned adapters unavailable. Never install a duplicate provider.
 5. Observe the exact Runtime Job and read the emitted `evidence.json`
