@@ -19,7 +19,7 @@ function Invoke-WslCommand([string[]]$Arguments) {
     $script:calls += ,$Arguments
     if ($Arguments[0] -cne '/usr/bin/systemctl') { throw 'unexpected executable' }
     if ($Arguments[1] -ceq 'list-units') {
-        if (($Arguments[2..6] -join ' ') -cne ("--all --no-pager --output=json " + ($names -join ' '))) {
+        if ($Arguments.Count -ne 7 -or ($Arguments[2..6] -join ' ') -cne ("--all --no-pager --output=json " + ($names -join ' '))) {
             throw 'bad batch query'
         }
         if ($batchCode -eq -1) { throw 'native transport exception' }
