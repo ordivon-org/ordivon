@@ -432,3 +432,57 @@ def test_markdown_links_do_not_convert_uncited_claims_into_edges() -> None:
     assert refs[0].locator == "line:3"
     assert refs[1].target == "catalogs/capabilities/ele/example.rs"
     assert refs[1].locator == "line:4"
+
+
+def test_native_batch_preserves_paths_and_deduplicates_only_object_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    git(tmp_path, "init", "-q")
+    rows = {"space name": "same", "换行\n页": "same", "tab\tx": "same", "empty": "",
+            "larger": "x" * 98305}
+    for name, body in rows.items():
+        source_file(tmp_path, f"catalogs/capabilities/providers/{name}.md", body)
+    commit(tmp_path)
+    calls = []
+    original = subprocess.run
+
+    def observe(command, *args, **kwargs):
+        if "cat-file" in command:
+            calls.append((command, kwargs.get("input")))
+        return original(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", observe)
+    result = MODULE.capture_source(tmp_path)
+    assert {s.study_id: s.content for s in result.studies} == {
+        f"provider:{name}": body for name, body in rows.items()
+    }
+    assert len(calls) <= 3
+    requests = [data for command, data in calls if "--batch" in command]
+    assert len(requests) == 1
+    assert len(requests[0].splitlines()) == len(set(requests[0].splitlines())) == 2
+
+
+@pytest.mark.parametrize("fault", ["truncated", "same_size", "missing", "suffix"])
+def test_batch_rejects_incomplete_or_wrong_committed_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str,
+) -> None:
+    git(tmp_path, "init", "-q")
+    source_file(tmp_path, "catalogs/capabilities/providers/item.md", "# Original\n")
+    commit(tmp_path)
+    original = subprocess.run
+
+    def inject(command, *args, **kwargs):
+        result = original(command, *args, **kwargs)
+        if "cat-file" in command and "--batch" in command:
+            payload = result.stdout
+            result.stdout = {
+                "truncated": payload[:-1],
+                "same_size": payload.replace(b"Original", b"Modified"),
+                "missing": payload.split(b" ", 1)[0] + b" missing\n",
+                "suffix": payload + b"extra",
+            }[fault]
+        return result
+
+    monkeypatch.setattr(subprocess, "run", inject)
+    with pytest.raises(ValueError):
+        MODULE.capture_source(tmp_path)
