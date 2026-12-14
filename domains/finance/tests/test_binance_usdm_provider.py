@@ -264,3 +264,35 @@ def test_private_readonly_preflight_is_credential_free():
         "liveCredentialsLoaded": False,
         "externalFinancialWriteAttempted": False,
     }
+
+
+@pytest.mark.provider_qualification
+def test_preflight_does_not_accept_error_shaped_public_data(tmp_path):
+    import shutil
+
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("src", "config"):
+        (tmp_path / name).symlink_to(ROOT / name, target_is_directory=True)
+    check = scripts / "check-binance-usdm-private-readonly-preflight"
+    shutil.copy2(ROOT / "scripts" / check.name, check)
+    public = scripts / "capture-binance-usdm-public-r1"
+    receipt = {
+        "kind": "ordivon.capital.markets.binance-usdm-public-capture",
+        "provider": "BINANCE",
+        "sourceAuthority": "BINANCE_OFFICIAL_USDM_API",
+        "symbol": "SNDKUSDT",
+        "contract": {"symbol": "SNDKUSDT"},
+        "observedAtMs": 123,
+        "markFunding": {"code": -1000, "msg": "SYNTHETIC_PRIVATE_DETAIL"},
+        "book": {"returnedDepthLevels": 3},
+        "credentialsLoaded": False,
+        "privateAccountDataUsed": False,
+        "externalFinancialWriteAttempted": False,
+    }
+    public.write_text("#!/bin/sh\necho '" + json.dumps(receipt) + "'\n")
+    public.chmod(0o700)
+    result = subprocess.run([check, "--check-public"], capture_output=True, timeout=20)
+    assert result.returncode == 3
+    assert json.loads(result.stdout)["publicRead"] == "NOT_CONFIRMED"
+    assert b"SYNTHETIC_PRIVATE_DETAIL" not in result.stdout + result.stderr

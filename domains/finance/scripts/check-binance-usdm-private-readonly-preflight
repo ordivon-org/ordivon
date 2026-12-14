@@ -8,15 +8,12 @@ import subprocess
 import sys
 from base64 import b64decode
 from collections import Counter
+from decimal import Decimal
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
-
-from Crypto.PublicKey import ECC
-from Crypto.Signature import eddsa
-from requests import Response, Session
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -24,6 +21,13 @@ from ordivon_capital.trading import binance_usdm_private_capture as observer  # 
 
 
 def offline_signed_gets():
+    # Only this short-lived CLI enters the private network namespace. Fail before
+    # SDK import if isolation is unavailable, even if transport adapters change.
+    os.unshare(os.CLONE_NEWNET)
+    from Crypto.PublicKey import ECC
+    from Crypto.Signature import eddsa
+    from requests import Response, Session
+
     providers = json.loads((ROOT / "config/capability_dependencies.json").read_text())[
         "capabilities"
     ]
@@ -93,6 +97,39 @@ def offline_signed_gets():
     return send.call_count
 
 
+def public_read_confirmed():
+    try:
+        capture = subprocess.run(
+            [ROOT / "scripts/capture-binance-usdm-public-r1"],
+            capture_output=True,
+            check=True,
+            timeout=60,
+        )
+        receipt = json.loads(capture.stdout)
+        contract, book, mark = receipt["contract"], receipt["book"], receipt["markFunding"]
+        price = Decimal(str(mark["markPrice"]))
+        depth = book["returnedDepthLevels"]
+        return (
+            receipt["kind"] == "ordivon.capital.markets.binance-usdm-public-capture"
+            and receipt["sourceAuthority"] == "BINANCE_OFFICIAL_USDM_API"
+            and receipt["provider"] == "BINANCE"
+            and receipt["credentialsLoaded"] is False
+            and receipt["privateAccountDataUsed"] is False
+            and receipt["externalFinancialWriteAttempted"] is False
+            and type(receipt["observedAtMs"]) is int
+            and receipt["observedAtMs"] > 0
+            and isinstance(receipt["symbol"], str)
+            and receipt["symbol"] == contract["symbol"]
+            and type(depth) is int
+            and depth > 0
+            and price.is_finite()
+            and price > 0
+            and all("code" not in r and "error" not in r for r in (receipt, contract, book, mark))
+        )
+    except ArithmeticError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError:
+        return False
+
+
 def main():
     if not __debug__:
         sys.exit("Preflight requires Python assertions")
@@ -104,7 +141,6 @@ def main():
     )
     args = parser.parse_args()
     report = dict(
-        offlineSignedGets=offline_signed_gets(),
         publicRead="NOT_REQUESTED",
         runtimeObserverFiles="NOT_CHECKED",
         privateRequestSent=False,
@@ -117,25 +153,8 @@ def main():
             report["runtimeObserverFiles"] = "PRESENT_NOT_VALIDATED"
         except OSError, observer.BinanceUsdmPrivateCaptureError:
             report["runtimeObserverFiles"] = "UNAVAILABLE"
-        try:
-            capture = subprocess.run(
-                [ROOT / "scripts/capture-binance-usdm-public-r1"],
-                capture_output=True,
-                check=True,
-                timeout=60,
-            )
-            receipt = json.loads(capture.stdout)
-        except OSError, ValueError, subprocess.SubprocessError:
-            receipt = None
-        observed = (
-            isinstance(receipt, dict)
-            and receipt.get("kind") == "ordivon.capital.markets.binance-usdm-public-capture"
-            and receipt.get("credentialsLoaded") is False
-            and receipt.get("privateAccountDataUsed") is False
-            and receipt.get("externalFinancialWriteAttempted") is False
-            and type(receipt.get("observedAtMs")) is int
-        )
-        report["publicRead"] = "CONFIRMED" if observed else "NOT_CONFIRMED"
+        report["publicRead"] = "CONFIRMED" if public_read_confirmed() else "NOT_CONFIRMED"
+    report["offlineSignedGets"] = offline_signed_gets()
     print(json.dumps(report, sort_keys=True))
     return 3 if report["publicRead"] == "NOT_CONFIRMED" else 0
 
