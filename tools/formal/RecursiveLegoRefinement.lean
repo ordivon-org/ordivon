@@ -2360,3 +2360,44 @@ example : project fixture some ["blocked"] = none := by decide
 #print axioms one_bad_path
 #print axioms keep_deletion
 end OrdivonR21.GitPathAdmission
+
+namespace OrdivonR21.MiseInputs
+
+-- Inputs denote path predicates on the subject commit. The finite Git/Mise
+-- differential checks interpretation of declarations separately.
+variable {Project Path : Type} (shared : Path → Bool)
+  (localOrMoved inputs : Project → Path → Bool)
+
+def impacted (p : Project) (delta : List Path) : Bool :=
+  delta.any fun x => shared x || localOrMoved p x || inputs p x
+
+theorem batch (p : Project) (xs ys : List Path) :
+    impacted shared localOrMoved inputs p (xs ++ ys) =
+      (impacted shared localOrMoved inputs p xs || impacted shared localOrMoved inputs p ys) := by
+  simp [impacted]
+
+theorem congruent (before : Project → Path → Bool) (p : Project) (delta : List Path)
+    (same : ∀ x ∈ delta, inputs p x = before p x) :
+    impacted shared localOrMoved inputs p delta = impacted shared localOrMoved before p delta := by
+  induction delta with
+  | nil => rfl
+  | cons x xs ih =>
+    have rest := ih (fun y hy => same y (List.mem_cons_of_mem x hy))
+    simp only [impacted, List.any_cons] at rest ⊢
+    rw [rest, same x (by simp)]
+
+theorem direct (p : Project) (delta : List Path) (x : Path) (changed : x ∈ delta)
+    (read : inputs p x = true) :
+    impacted shared localOrMoved inputs p delta = true := by
+  exact List.any_eq_true.mpr ⟨x, changed, by simp [read]⟩
+
+theorem preserve (p : Project) (delta : List Path) (x : Path) (changed : x ∈ delta)
+    (existing : shared x || localOrMoved p x) :
+    impacted shared localOrMoved inputs p delta = true := by
+  exact List.any_eq_true.mpr ⟨x, changed, by simp [existing]⟩
+
+#print axioms batch
+#print axioms congruent
+#print axioms direct
+#print axioms preserve
+end OrdivonR21.MiseInputs

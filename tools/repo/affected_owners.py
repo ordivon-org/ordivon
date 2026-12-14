@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
+import glob
 import json
 import os
 import re
 import subprocess
 import tomllib
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable
@@ -25,6 +27,7 @@ class Owner:
     queue_task: str
     task_source: str = field(default="mise.toml", kw_only=True)
     queue_source: str = field(default="mise.toml", kw_only=True)
+    sources: tuple[str, ...] = field(default=(), kw_only=True)
     # Only the queried Git tree can witness a retired route's root wrapper.
     delegated_by: str | None = field(default=None, kw_only=True, compare=False)
 
@@ -55,10 +58,10 @@ def load_owners(path: Path = MANIFEST_PATH) -> tuple[Owner, ...]:
 
 def _manifest_version(data: dict) -> int:
     version = data.get("schema_version")
-    if type(version) is not int or version not in (1, 2):
-        raise ValueError("owner manifest schema_version must be integer 1 or 2")
-    if version == 2 and data.get("owners", []) != []:
-        raise ValueError("owner manifest schema_version 2 cannot register owners")
+    if type(version) is not int or version not in (1, 2, 3):
+        raise ValueError("owner manifest schema_version must be integer 1, 2 or 3")
+    if version >= 2 and data.get("owners", []) != []:
+        raise ValueError(f"owner manifest schema_version {version} cannot register owners")
     return version
 
 
@@ -269,6 +272,61 @@ def _ci_role(tasks: dict, path: str) -> str | None:
     return role
 
 
+def _task_sources(root: str, task: object) -> tuple[str, ...]:
+    """Map static Mise sources to Git locators without expanding the checkout."""
+    if not isinstance(task, dict) or "sources" not in task:
+        return ()
+    sources = task["sources"]
+    if not isinstance(sources, list):
+        raise ValueError(f"{root}: expected a list of verification sources")
+    result = []
+    for pattern in sources:
+        # Only leading parent segments are relative navigation. Never glob
+        # the filesystem: a deleted input still has a consumer.
+        if not isinstance(pattern, str) or not re.fullmatch(r"[A-Za-z0-9_./*-]+", pattern):
+            raise ValueError(f"{root}: unsupported verification sources")
+        base = root.rstrip("/").split("/")
+        parts = pattern.removeprefix("./").split("/")
+        while parts and parts[0] == ".." and base:
+            base.pop()
+            parts.pop(0)
+        if not parts or any(
+            p in {"", ".", ".."} or ("**" in p and p != "**") for p in parts
+        ):
+            raise ValueError(f"{root}: invalid verification sources: {pattern}")
+        result.append("/".join([*base, *parts]))
+    return tuple(result)
+
+
+@lru_cache(maxsize=512)
+def _source_matcher(pattern: str) -> Callable[[str], bool]:
+    if "*" not in pattern:
+        return pattern.__eq__
+    if hasattr(glob, "translate"):
+        match = re.compile(glob.translate(pattern, recursive=True, include_hidden=True, seps="/")).fullmatch
+        return lambda path: match(path) is not None
+    # The pre-install runner can use Python 3.11/3.12. Match the same static
+    # segment grammar with fnmatchcase there; a single star never crosses '/'.
+    parts = pattern.split("/")
+
+    def matches(path: str) -> bool:
+        names = path.split("/")
+
+        @lru_cache(None)
+        def visit(i: int, j: int) -> bool:
+            if i == len(parts):
+                return j == len(names)
+            if parts[i] == "**":
+                if i + 1 == len(parts):
+                    return j < len(names)
+                return any(visit(i + 1, k) for k in range(j, len(names)))
+            return j < len(names) and fnmatch.fnmatchcase(names[j], parts[i]) and visit(i + 1, j + 1)
+
+        return visit(0, 0)
+
+    return matches
+
+
 def _project_verifier(
     root: str, tasks: dict[str, str], wrappers: dict[str, str], role: str | None,
 ) -> Owner | None:
@@ -432,7 +490,8 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
     blobs: dict[bytes, bytes] = {}
     load_git_blobs(git, [files[key] for key in ("mise.toml", policy, _MOVES) if key in files], blobs)
     manifest = tomllib.loads(blobs[files[policy]].decode()) if policy in files else None
-    legacy = manifest is not None and _manifest_version(manifest) == 1
+    version = _manifest_version(manifest) if manifest is not None else None
+    legacy = version == 1
     regions = manifest.get("source_regions", []) if manifest else []
     partition = None
     if manifest is not None and not legacy:
@@ -469,6 +528,7 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
     # and file tasks. Resolve one Git source per role, never by load order.
     projects: dict[str, dict[str, str]] = {}
     ci_roles: dict[str, str] = {}
+    declarations: dict[tuple[str, str], object] = {}
 
     def bind(root: str, role: str, path: str) -> None:
         tasks = projects.setdefault(root, {})
@@ -487,6 +547,7 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
             for role in PROJECT_ROLES:
                 if isinstance(tasks.get(role), (str, list, dict)):
                     bind(root, role, path)
+                    declarations[root, role] = tasks[role]
     for path in sorted(scripts):
         directory, _, filename = path.rpartition("/mise-tasks/")
         role, dot, suffix = filename.partition(".")
@@ -514,14 +575,23 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
                     raise ValueError("conflicting project and explicit root verify task")
                 # A task can be renamed or reused. The Git project owns its
                 # directory regardless of which manifest supplies the runner.
-                result.append(Owner("//" + directory, root, task, task))
+                result.append(Owner("//" + directory, root, task, task, sources=_task_sources(root, row)))
     for root, tasks in sorted(projects.items()):
         project = (
             _legacy_project_verifier(root, tasks, wrappers, declared)
             if legacy else _project_verifier(root, tasks, wrappers, ci_roles.get(root))
         )
         if project is not None:
-            result.append(project)
+            roles = dict.fromkeys(t.rsplit(":", 1)[1] for t in (project.task, project.queue_task))
+            sources = tuple(
+                source for role in roles for source in _task_sources(root, declarations.get((root, role)))
+            )
+            result.append(replace(project, sources=sources))
+
+    if version in (1, 2):
+        # Historical trees predate declarative inputs. Never fall back on
+        # current trees, even when every sources declaration is removed.
+        result = [replace(p, sources=(*p.sources, *_HISTORICAL_INPUTS.get(p.root, ()))) for p in result]
 
     return _GitProjects(
         projects=_unique_projects(tuple(result)), tracked=frozenset(tracked), regions=partition,
@@ -595,6 +665,7 @@ def _require_execution_paths(
         raise ValueError(f"unregistered owner path: {', '.join(unregistered)}")
 
 
+# Historical schema 1/2 only. New consumers declare sources on their own Mise tasks.
 # External files opened by episode-store/tests/test_data_product_contract.py.
 # Exact paths preserve deletion handling and exclude neighboring studies.
 _EPISODE_PRODUCT_INPUTS = frozenset({
@@ -637,21 +708,24 @@ _DATA_PILOT_INPUTS = frozenset({
 })
 
 
-def _data_external_input(path: str) -> bool:
-    if path in _DATA_PILOT_INPUTS:
-        return True
-    name = path.rsplit("/", 1)[-1]
-    if path.startswith("studies/data-lifecycle/tests/"):
-        return name in {"conftest.py", "__init__.py"} or name.endswith("_test.py") or (
-            name.startswith("test_") and name.endswith(".py")
-        )
-    # unittest recurses through package entry points. Do not consult the
-    # current tree: either the package marker or the test may be deleted.
-    if path.startswith(_DATA_PILOT):
-        return (name.startswith("test_") and name.endswith(".py")) or (
-            name == "__init__.py" and "/" in path[len(_DATA_PILOT):]
-        )
-    return False
+_HISTORICAL_INPUTS = {
+    "services/runtime/": (".github/workflows/runtime-release.yml",),
+    "packages/composition/": ("tools/repo/source_history_legos.py", "tools/repo/source_content_facets.py",
+                              "catalogs/knowledge/**"),
+    "extensions/chatgpt-skills-mcp/": (".agents/skills/**",),
+    "extensions/ordivon-control-plane/": ("tools/repo/agent_plugin/test_materialize.py",
+                                         "tools/repo/agent_plugin/materialize.py",
+                                         "tools/repo/agent_plugin/source.py"),
+    "catalogs/capabilities/": ("tools/repo/source_content_facets.py", "packages/composition/uv.lock",
+                               "packages/composition/pyproject.toml"),
+    "studies/experimental-episodes/episode-store/": tuple(sorted(_EPISODE_PRODUCT_INPUTS)),
+    "packages/data/": (
+        *sorted(_DATA_PILOT_INPUTS),
+        *("studies/data-lifecycle/tests/**/" + pattern for pattern in
+          ("__init__.py", "conftest.py", "*_test.py", "test_*.py")),
+        _DATA_PILOT + "**/test_*.py", _DATA_PILOT + "*/**/__init__.py",
+    ),
+}
 
 
 def owners_for_paths(
@@ -668,38 +742,6 @@ def _owners_for_paths(
     normalized = tuple(_normalize(path) for path in paths if path)
     if any(path in CROSS_CUTTING_PATHS for path in normalized):
         return owners
-    # Repo mechanics (repo:ci) runs unconditionally before owner-task
-    # selection. Composition select-impact executes the source-history
-    # producer, including its native Git source reader.
-    # Do not expand unrelated repo producer edits to all 18 domain queues.
-    history_consumer_changed = not {
-        "tools/repo/source_history_legos.py", "tools/repo/source_content_facets.py",
-    }.isdisjoint(normalized)
-    # Existing extensions/chatgpt-skills-mcp consumers discover and read actual project
-    # Skills under .agents/skills, outside the extensions/chatgpt-skills-mcp code root.
-    project_skill_consumer_changed = any(
-        path.startswith(".agents/skills/") for path in normalized
-    )
-    knowledge_catalog_consumer_changed = any(
-        path.startswith("catalogs/knowledge/") for path in normalized
-    )
-    # Match the literal unittest discovery pattern and its imports even
-    # when an input has been removed from the current tree.
-    plugin_input_changed = not {
-        "tools/repo/agent_plugin/test_materialize.py",
-        "tools/repo/agent_plugin/materialize.py",
-        "tools/repo/agent_plugin/source.py",
-    }.isdisjoint(normalized)
-    # The catalog runs uv --locked --only-group reasoning in Composition
-    # without building or importing the Composition package.
-    # ELE capture also consumes the native Git batch reader. The separate
-    # source-history producer remains exclusive to Composition.
-    catalog_input_changed = not {
-        "tools/repo/source_content_facets.py",
-        "packages/composition/pyproject.toml", "packages/composition/uv.lock",
-    }.isdisjoint(normalized)
-    episode_input_changed = not _EPISODE_PRODUCT_INPUTS.isdisjoint(normalized)
-    data_input_changed = any(map(_data_external_input, normalized))
     selected: list[Owner] = []
     for owner in owners:
         if (
@@ -710,18 +752,7 @@ def _owners_for_paths(
                 for path in normalized
                 if previous_owner.name == owner.name
             )
-            or ((history_consumer_changed or knowledge_catalog_consumer_changed)
-                and owner.root == "packages/composition/")
-            or (project_skill_consumer_changed and owner.root == "extensions/chatgpt-skills-mcp/")
-            or (episode_input_changed and owner.root == "studies/experimental-episodes/episode-store/")
-            or (data_input_changed and owner.root == "packages/data/")
-            or (plugin_input_changed and owner.root == "extensions/ordivon-control-plane/")
-            or (catalog_input_changed and owner.root == "catalogs/capabilities/")
-            # Tagged Runtime release builds and attests Runtime artifacts.
-            or (
-                owner.root == "services/runtime/"
-                and ".github/workflows/runtime-release.yml" in normalized
-            )
+            or any(any(map(_source_matcher(rule), normalized)) for rule in owner.sources)
         ):
             selected.append(owner)
     return tuple(selected)

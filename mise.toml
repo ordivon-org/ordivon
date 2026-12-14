@@ -114,6 +114,14 @@ tools/repo/migration/check-publication-main.sh "$usage_repo"
 depends = ["//catalogs/authorities:verify"]
 
 [tasks."capability-catalog:verify"]
+sources = [
+  "./**/*",
+  "../../packages/composition/uv.lock",
+  "../../tools/repo/source_content_facets.py",
+  "../../packages/composition/pyproject.toml",
+]
+outputs = []
+cache = { enabled = false }
 dir = "catalogs/capabilities"
 run = """
 set -euo pipefail
@@ -140,6 +148,14 @@ depends = ["//packages/data:verify"]
 depends = ["//packages/data:verify:formal"]
 
 [tasks."control-plugin:verify"]
+sources = [
+  "./**/*",
+  "../../tools/repo/agent_plugin/test_materialize.py",
+  "../../tools/repo/agent_plugin/materialize.py",
+  "../../tools/repo/agent_plugin/source.py",
+]
+outputs = []
+cache = { enabled = false }
 dir = "extensions/ordivon-control-plane"
 run = """
 set -euo pipefail
@@ -220,6 +236,11 @@ task all:validate
 depends = ["//services/harness:queue"]
 
 [tasks."gateway:verify"]
+sources = [
+  "./**/*",
+]
+outputs = []
+cache = { enabled = false }
 dir = "services/gateway"
 run = """
 set -euo pipefail
@@ -317,6 +338,11 @@ done
 """
 
 [tasks."chaoxing-autosign:verify"]
+sources = [
+  "./**/*",
+]
+outputs = []
+cache = { enabled = false }
 alias = "chaoxing:verify"
 dir = "apps/chaoxing-autosign"
 run = """
@@ -328,6 +354,11 @@ python3 -m unittest discover -s tests -p "test_*.py"
 depends = ["//apps/web:verify"]
 
 [tasks."preservation:verify"]
+sources = [
+  "./**/*",
+]
+outputs = []
+cache = { enabled = false }
 dir = "capabilities/preservation"
 run = """
 set -euo pipefail

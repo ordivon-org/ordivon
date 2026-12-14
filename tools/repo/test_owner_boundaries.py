@@ -18,6 +18,27 @@ SEAMS = MODULE.load_policy()
 
 
 class RegistrationTests(unittest.TestCase):
+    def test_only_committed_mise_source_elements_are_verification_metadata(self):
+        from dataclasses import replace
+
+        consumer = MODULE.Owner("//apps/a", "apps/a/", "//apps/a:verify", "//apps/a:verify",
+                                task_source="apps/a/mise.toml", queue_source="apps/a/mise.toml",
+                                sources=("services/b/input",))
+        provider = MODULE.Owner("//services/b", "services/b/", "b:verify", "b:verify")
+        path = "apps/a/mise.toml"
+        item = '  "../../services/b/input",\n'
+        header = '[tasks.verify]\nsources = [\n'
+        declared = header + item + ']\n'
+        def edges(text, owner=consumer):
+            return [row.line for row in MODULE.findings_for_text(path, text, (owner, provider))]
+
+        self.assertEqual(edges(declared), [])
+        self.assertEqual(edges(declared, replace(consumer, sources=())), [3])
+        self.assertEqual(edges(declared.replace("input", "other")), [3])
+        self.assertEqual(edges(declared.replace("verify", "publish")), [3])
+        self.assertEqual(edges(declared + 'run = """\n' + item + '"""\n'), [6])
+        self.assertEqual(edges(declared.replace("sources", "run")), [3])
+
     def test_native_project_is_classified_and_checked_for_cross_project_references(self):
         import tempfile
         from unittest.mock import patch

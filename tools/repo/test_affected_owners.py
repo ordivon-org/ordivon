@@ -42,6 +42,50 @@ def _seed_runtime_project(repo: Path) -> None:
 
 
 class ProjectRoleTests(unittest.TestCase):
+    def test_mise_sources_follow_git_and_both_selected_roles(self):
+        project = self.repo / "services/runtime/mise.toml"
+        project.write_text(
+            '[tasks.verify]\nrun = "exit 97"\nsources = ["../../prior/input"]\noutputs = []\n'
+            '[tasks.queue]\nalias = "ci:verify"\nrun = "exit 97"\n'
+            'sources = ["../../shared/**/test_*.py"]\noutputs = []\n'
+            '[tasks.other]\nrun = "exit 97"\nsources = ["../../unrelated"]\n'
+        )
+        first = self.snapshot()
+        project.write_text(project.read_text().replace("prior/input", "later/input"))
+        second = self.snapshot()
+        project.write_text("invalid =")
+        def selected(cut, *paths):
+            return [p.name for p in MODULE.select_changes(paths, repo=self.repo, revision=cut)[1]]
+
+        for path in ["prior/input", "./shared/test_a.py", "shared/.hidden/n/test_b.py"]:
+            self.assertEqual(selected(first, path), ["//services/runtime"])
+        self.assertEqual(selected(second, "prior/input"), [])
+        self.assertEqual(selected(second, "later/input"), ["//services/runtime"])
+        self.assertEqual(selected(first, "unrelated", "prior/input/child", "shared/test_a.py.bak"), [])
+        self.assertEqual(selected(first, "prior/input", "shared/test_c.py", "services/runtime/a"),
+                         ["//services/runtime"])
+
+    def test_mise_root_sources_and_unselected_role(self):
+        self.config.write_text(self.config.read_text() +
+            '[tasks."probe:verify"]\ndir = "services/probe"\nrun = "exit 97"\n'
+            'sources = ["./**/*", "../../outside/lock"]\noutputs = []\n')
+        file = self.repo / "services/probe/file.py"
+        file.parent.mkdir()
+        file.touch()
+        revision = self.snapshot()
+        _, selected = MODULE.select_changes(("outside/lock",), repo=self.repo, revision=revision)
+        self.assertEqual([p.name for p in selected], ["//services/probe"])
+        self.assertFalse(MODULE.select_changes(("outside/lock.bak",), repo=self.repo, revision=revision)[1])
+
+    def test_unsupported_verification_sources_are_not_silently_skipped(self):
+        project = self.repo / "services/runtime/mise.toml"
+        for value in ('"../../input"', '[42]', '["../../../escape"]', '["/absolute"]',
+                      '["!negated"]', '["{{config_root}}/a"]', '["../../input/**x"]'):
+            with self.subTest(value=value):
+                project.write_text('[tasks.verify]\nrun="exit 97"\noutputs=[]\nsources=' + value)
+                with self.assertRaisesRegex(ValueError, "sources"):
+                    MODULE.verification_projects(self.repo, self.snapshot())
+
     def test_discovery_does_not_require_a_move_manifest(self):
         mapping = self.repo / "docs/architecture/structure-r2-transition-r1.json"
         mapping.parent.mkdir(parents=True)
@@ -1210,7 +1254,7 @@ class AffectedOwnersTests(unittest.TestCase):
 
     def test_manifest_schema_version_requires_exact_integer(self) -> None:
         text = _MANIFEST_HEADER
-        for version in ("true", "false", "1.0", "1e0", '"1"', "2.0", "2e0", '"2"', "0", "3", "[1]", "{value = 1}"):
+        for version in ("true", "false", "1.0", "1e0", '"1"', "2.0", "2e0", '"2"', "0", "4", "[1]", "{value = 1}"):
             with self.subTest(version=version):
                 invalid = text.replace("schema_version = 1\n", f"schema_version = {version}\n", 1)
                 with self.assertRaisesRegex(ValueError, "schema_version"):
