@@ -3,10 +3,34 @@
 import re
 from dataclasses import dataclass
 from decimal import Decimal as D
+from typing import Literal, TypedDict
 
 SYMBOLS = frozenset({"QQQUSDT", "SPYUSDT", "UVXYUSDT"})
 OPEN = {"NEW", "PARTIALLY_FILLED", "PENDING_CANCEL"}
 TERMINAL = {"FILLED", "CANCELED", "EXPIRED", "EXPIRED_IN_MATCH", "REJECTED"}
+
+
+
+IncomeKind = Literal["FUNDING_FEE", "TRANSFER"]
+IncomeFailure = Literal[
+    "INCOME_WINDOW_SATURATED", "INCOME_REQUEST_LIMIT", "INCOME_ID_CONFLICT",
+    "INCOME_INVALID_RESPONSE", "INCOME_OUT_OF_RETENTION",
+]
+
+
+class IncomeHistoryIssue(TypedDict):
+    reason: IncomeFailure
+    kind: IncomeKind
+    startMs: int
+    endMs: int
+
+
+class IncomeHistoryError(ValueError):
+    """Coverage could not be established. Do not commit returned fragments."""
+
+    def __init__(self, reason: IncomeFailure, kind: IncomeKind, start: int, end: int):
+        self.issue = IncomeHistoryIssue(reason=reason, kind=kind, startMs=start, endMs=end)
+        super().__init__(f"{reason}: conflicting income identity" if reason == "INCOME_ID_CONFLICT" else reason)
 
 
 def require(condition, reason):

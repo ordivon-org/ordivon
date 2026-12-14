@@ -27,9 +27,12 @@ from ordivon_capital.trading.usdm_protocol import (
     CapitalFlow,
     Fill,
     Funding,
+    IncomeHistoryError,
+    IncomeKind,
     Intent,
     Report,
     Snapshot,
+    canonical,
     check_rules,
     decimal,
     require,
@@ -182,44 +185,68 @@ class BinanceGateway:
     def capital_flows(self, start, end):
         return self._income(start, end, "TRANSFER")
 
-    def _income(self, start, end, kind):
-        require(end - start <= 90 * 86400000, "income retention exceeded")
-        result = {}
+    def _income(self, start: int, end: int, kind: IncomeKind) -> list[CapitalFlow | Funding]:
+        if end - start > 90 * 86400000:
+            raise IncomeHistoryError("INCOME_OUT_OF_RETENTION", kind, start, end)
+        limit = 1000
+        seen = {}
+        facts = []
         while start <= end:
             right = min(end, start + 6 * 86400000)
-            for page in range(1, 101):
+            pending = [(start, right)]
+            requests = 0
+            while pending:
+                left, stop = pending.pop()
+                if requests == 100:
+                    raise IncomeHistoryError("INCOME_REQUEST_LIMIT", kind, left, stop)
+                requests += 1
                 rows = data(
                     self.api.get_income_history(
-                        income_type=kind,
-                        start_time=start,
-                        end_time=right,
-                        limit=1000,
-                        page=page,
-                        recv_window=5000,
+                        income_type=kind, start_time=left, end_time=stop, limit=limit, recv_window=5000
                     )
                 )
-                require(isinstance(rows, list), "incomplete income page")
+                if not isinstance(rows, list) or len(rows) > limit:
+                    raise IncomeHistoryError("INCOME_INVALID_RESPONSE", kind, left, stop)
+                if len(rows) == limit:
+                    # An exact cap is ambiguous even if all received rows are unique.
+                    # Income has no cursor, and TRANSFER can have no symbol.
+                    if left == stop:
+                        raise IncomeHistoryError("INCOME_WINDOW_SATURATED", kind, left, stop)
+                    mid = (left + stop) // 2
+                    pending.extend(((mid + 1, stop), (left, mid)))
+                    continue
                 for row in rows:
-                    require(
-                        row["income_type"] == kind and start <= row["time"] <= right,
-                        "unscoped income",
-                    )
-                    if kind == "TRANSFER" and row["asset"] != "USDT":
-                        continue
-                    require(row["asset"] == "USDT", "unsupported income asset")
-                    fields = (str(row["tran_id"]), row["time"], row["income"])
-                    fact = (
-                        CapitalFlow(*fields)
-                        if kind == "TRANSFER"
-                        else Funding(row["symbol"], *fields)
-                    )
-                    require(result.setdefault(fact.tid, fact) == fact, "conflicting income event")
-                if len(rows) < 1000:
-                    break
-            else:
-                raise ValueError("incomplete funding history")
+                    try:
+                        tid, ts, asset = row["tran_id"], row["time"], row["asset"]
+                        require(
+                            row["income_type"] == kind and type(ts) is int and left <= ts <= stop
+                            and type(tid) is int and 0 < tid < 2**63 and isinstance(asset, str),
+                            "invalid income identity",
+                        )
+                        symbol = row["symbol"] if kind == "FUNDING_FEE" else None
+                        amount = canonical(row["income"])
+                        require(kind == "TRANSFER" or asset == "USDT", "unsupported income asset")
+                        item = (asset, ts, symbol, amount)
+                        if asset != "USDT":
+                            fact = None
+                        elif kind == "TRANSFER":
+                            fact = CapitalFlow(str(tid), ts, amount)
+                        else:
+                            fact = Funding(symbol, str(tid), ts, amount)
+                    except (KeyError, TypeError, ValueError, ArithmeticError):
+                        raise IncomeHistoryError("INCOME_INVALID_RESPONSE", kind, left, stop) from None
+                    if tid in seen:
+                        prior = seen[tid]
+                        if prior != item:
+                            raise IncomeHistoryError(
+                                "INCOME_ID_CONFLICT", kind, min(ts, prior[1]), max(ts, prior[1])
+                            )
+                    else:
+                        seen[tid] = item
+                        if fact is not None:
+                            facts.append(fact)
             start = right + 1
-        return list(result.values())
+        return facts
 
     def lookup(self, order):
         row = query(self.api, symbol=order.symbol, client_id=order.cid)

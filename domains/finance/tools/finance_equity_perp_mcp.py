@@ -87,11 +87,19 @@ def finance_equity_perp_paper_recovery(
     return row
 
 
+class IncomeFailureReadback(BaseModel):
+    reason: str
+    kind: Literal["FUNDING_FEE", "TRANSFER"]
+    startMs: int
+    endMs: int
+
+
 class UsdmRecovery(BaseModel):
     phase: Literal[
         "UNCONFIGURED", "UNAVAILABLE", "EMPTY", "DISCONNECTED", "RECONCILE", "READY", "OPEN"
     ]
     cursorMs: int | None = None
+    lastIncomeFailure: IncomeFailureReadback | None = None
     ownerPresent: bool = False
     unknownOrders: int | None = None
     pendingFills: int | None = None

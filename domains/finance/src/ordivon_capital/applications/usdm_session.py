@@ -19,10 +19,12 @@ from ordivon_capital.accounting.substrate import (
 from ordivon_capital.risk.risk_limit_evaluation import opening_capacity, reinvested_budget
 from ordivon_capital.trading.usdm_protocol import (
     OPEN,
+    SYMBOLS,
     TERMINAL,
     CapitalFlow,
     Fill,
     Funding,
+    IncomeHistoryError,
     Intent,
     Report,
     canonical,
@@ -219,6 +221,7 @@ def session_status(dsn):
             unknownOrders=unknown,
             pendingFills=pending,
             reasons=reasons,
+            lastIncomeFailure=details.get("lastIncomeFailure"),
             openCapacityUSDT=details.get("capacity") if current else None,
             availableWithinBudgetUSDT=details.get("available") if current else None,
             positions=details.get("positions") if current else None,
@@ -346,12 +349,24 @@ class Session:
     def _fact(self, db, item, confirmed):
         trade = isinstance(item, Fill)
         key = fact_key(item)
-        row = db.execute(
-            "SELECT body,confirmed FROM ordivon_capital.usdm_facts WHERE scope=%s AND identity=%s FOR UPDATE",
-            (self.scope, key),
-        ).fetchone()
-        if row:
-            require(row[0] == asdict(item), "conflicting economic event")
+        # Keep historical Ledger IDs; Binance's funding IDs are scoped by
+        # account and income type, not by the symbol embedded in those IDs.
+        candidates = (
+            [f"funding:{symbol}:{item.tid}" for symbol in sorted(SYMBOLS)]
+            if isinstance(item, Funding) else [key]
+        )
+        rows = db.execute(
+            "SELECT body,confirmed FROM ordivon_capital.usdm_facts WHERE scope=%s AND identity=ANY(%s) FOR UPDATE",
+            (self.scope, candidates),
+        ).fetchall()
+        if rows:
+            row = rows[0]
+            if len(rows) != 1 or row[0] != asdict(item):
+                if not trade:
+                    times = [item.ts, *(body["ts"] for body, _ in rows)]
+                    kind = "FUNDING_FEE" if isinstance(item, Funding) else "TRANSFER"
+                    raise IncomeHistoryError("INCOME_ID_CONFLICT", kind, min(times), max(times))
+                raise ValueError("conflicting economic event")
             if row[1] or not confirmed:
                 return
             db.execute(
@@ -488,6 +503,17 @@ class Session:
     def recover(self, *, idle_refresh=False):
         try:
             return self._refresh(idle_refresh)
+        except IncomeHistoryError as err:
+            self.phase = "RECONCILE"
+            issue = err.issue
+            self._atomic(
+                lambda db: db.execute(
+                    """UPDATE ordivon_capital.usdm_sessions SET phase='RECONCILE',
+                       checkpoint=coalesce(checkpoint,'{}'::jsonb) || %s WHERE scope=%s""",
+                    (Jsonb({"reasons": [issue["reason"]], "lastIncomeFailure": issue}), self.scope),
+                )
+            )
+            raise
         except Exception:
             # A failed observation must never leave a reusable READY in this process or PG.
             if self.phase != "RECONCILE":
