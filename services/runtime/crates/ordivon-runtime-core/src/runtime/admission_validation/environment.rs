@@ -44,7 +44,10 @@ pub(super) fn validate_contained_environment(
         feature = "postgres-registry-admission"
     )
 ))]
-pub(in crate::runtime) fn validate_unix_execution_path(value: String) -> RuntimeResult<String> {
+pub(in crate::runtime) fn validate_unix_execution_path(
+    value: String,
+    field: &str,
+) -> RuntimeResult<String> {
     use std::path::Path;
     if value.is_empty()
         || value.as_bytes().contains(&0)
@@ -55,8 +58,8 @@ pub(in crate::runtime) fn validate_unix_execution_path(value: String) -> Runtime
             .any(|entry| entry.is_empty() || !Path::new(entry).is_absolute())
     {
         return Err(RuntimeError::invalid(
-            "ORDIVON_EXEC_PATH must fit the Linux execve per-string boundary and contain only absolute paths",
-            "ORDIVON_EXEC_PATH",
+            format!("{field} must fit the Linux execve per-string boundary and contain only absolute paths"),
+            field,
         ));
     }
     Ok(value)
@@ -83,7 +86,10 @@ mod behavior_tests {
             "/usr/local/bin:/usr/bin",
             "/opt/tool chain/bin:/bin",
         ] {
-            assert_eq!(validate_unix_execution_path(valid.into()).unwrap(), valid);
+            assert_eq!(
+                validate_unix_execution_path(valid.into(), "ORDIVON_EXEC_PATH").unwrap(),
+                valid
+            );
         }
         for invalid in [
             "",
@@ -94,7 +100,8 @@ mod behavior_tests {
             "/bin:relative",
             "/bin\0",
         ] {
-            let error = validate_unix_execution_path(invalid.into()).unwrap_err();
+            let error =
+                validate_unix_execution_path(invalid.into(), "ORDIVON_EXEC_PATH").unwrap_err();
             assert_eq!(error.code, RuntimeErrorCode::InvalidRequest);
             assert_eq!(error.field.as_deref(), Some("ORDIVON_EXEC_PATH"));
         }

@@ -2,7 +2,7 @@
 fn configured_execution_path() -> RuntimeResult<String> {
     let value =
         std::env::var("ORDIVON_EXEC_PATH").unwrap_or_else(|_| DEFAULT_EXECUTION_PATH.to_string());
-    super::admission_validation::validate_unix_execution_path(value)
+    super::admission_validation::validate_unix_execution_path(value, "ORDIVON_EXEC_PATH")
 }
 
 #[cfg(windows)]

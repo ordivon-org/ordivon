@@ -86,6 +86,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
             max_output_bytes: 1024 * 1024,
         };
         let runtime = PgRuntime::new(PgRuntimeConfig {
+            contained_payload_path: Default::default(),
             dsn: dsn.into(),
             schema: schema.into(),
             source_sha256: get("source").into(),
@@ -218,6 +219,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         max_output_bytes: 1024 * 1024,
     };
     let rt = PgRuntime::new(PgRuntimeConfig {
+        contained_payload_path: Default::default(),
         dsn: app_dsn.clone(),
         schema: schema.clone(),
         source_sha256: source_sha.clone(),
@@ -1059,6 +1061,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         ..config.clone()
     };
     let second = PgRuntime::new(PgRuntimeConfig {
+        contained_payload_path: Default::default(),
         dsn: app_dsn,
         schema: schema.clone(),
         source_sha256: source_sha,

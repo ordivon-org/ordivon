@@ -1,6 +1,6 @@
 //! Original operator environment, exact Harness route/UID and native PG Runtime config.
 use super::pg_auth;
-use ordivon_runtime_core::{PgRuntimeConfig, UniversalExecutorConfig};
+use ordivon_runtime_core::{ContainedPayloadPath, PgRuntimeConfig, UniversalExecutorConfig};
 use std::{net::SocketAddr, path::PathBuf};
 
 pub(super) struct PgStartup {
@@ -217,11 +217,19 @@ pub(super) fn load_pg_startup() -> Result<PgStartup, Box<dyn std::error::Error>>
             generic.display()
         );
     }
+    #[cfg(unix)]
+    let contained_payload_path = pg_auth::optional_env("ORDIVON_PG_PAYLOAD_PATH")?
+        .map(ContainedPayloadPath::from_operator)
+        .transpose()
+        .map_err(|err| std::io::Error::other(err.to_string()))?
+        .unwrap_or_default();
+    #[cfg(not(unix))]
+    let contained_payload_path = ContainedPayloadPath::default();
     // Authority is only useful if the operator can see what was accepted. The
     // contained payload PATH is a separate policy default (job environment),
     // not a projection of this list, so state both explicitly.
     eprintln!(
-        "PG Runtime: executable roots [{}]; contained payload PATH defaults to /usr/bin:/bin unless the Job sets PATH",
+        "PG Runtime: executable roots [{}]",
         executable_roots
             .roots
             .iter()
@@ -229,7 +237,13 @@ pub(super) fn load_pg_startup() -> Result<PgStartup, Box<dyn std::error::Error>>
             .collect::<Vec<_>>()
             .join(", ")
     );
+    #[cfg(unix)]
+    eprintln!(
+        "PG Runtime: contained payload PATH default {:?}",
+        contained_payload_path.as_str()
+    );
     let config = PgRuntimeConfig {
+        contained_payload_path,
         #[cfg(windows)]
         windows: windows_config(PathBuf::from(required("ORDIVON_PG_RUNNER")?))?,
         #[cfg(windows)]

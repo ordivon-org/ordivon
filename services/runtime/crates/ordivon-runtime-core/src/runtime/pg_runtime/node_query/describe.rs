@@ -34,6 +34,7 @@ impl PgRuntime {
             "maxOutputBytes":self.config.executor.max_output_bytes,
             "allowedExecutableRoots":self.config.executor.allowed_executable_roots.iter()
                 .map(|p|p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+            "containedPayloadPath":self.config.contained_payload_path.as_str(),
             "inputAuthorities":[],
             "credentialAuthorities":[],
             "credentialMaterializationBindings":[],

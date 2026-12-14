@@ -180,6 +180,7 @@ pub(super) fn pg_contained_workspace_environment(
     executor: &UniversalExecutorConfig,
     workspace_id: &str,
     original_workspace_path: &Path,
+    payload_path: &ContainedPayloadPath,
 ) -> RuntimeResult<std::collections::BTreeMap<String, String>> {
     if !matches!((executor.workspace_uid, executor.workspace_gid), (Some(uid), Some(gid)) if uid != 0 && gid != 0)
     {
@@ -230,9 +231,7 @@ pub(super) fn pg_contained_workspace_environment(
         pg_bounded_contained_cache_directory(executor, &path, workspace_id)?;
         environment.insert(name.to_owned(), path.to_string_lossy().into_owned());
     }
-    environment
-        .entry("PATH".to_string())
-        .or_insert_with(|| "/usr/bin:/bin".to_string());
+    payload_path.apply_default(&mut environment);
     // This EXACT environment is frozen into the PG RunnerRequest. The
     // unprivileged child runs with env_clear(): a systemd Unit --setenv or
     // inherited root control-plane environment NEVER reaches it.
