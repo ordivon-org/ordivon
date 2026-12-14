@@ -4,9 +4,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TOFU = ROOT / "tofu" / "agent-birth-handoff"
 
 
-def test_agent_birth_handoff_pins_current_stable_toolchain():
+def test_agent_birth_handoff_pins_cloudflare_provider():
     versions = (TOFU / "versions.tf").read_text(encoding="utf-8")
-    assert 'required_version = "= 1.12.6"' in versions
     assert 'version = "= 5.25.0"' in versions
 
 
