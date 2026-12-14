@@ -10,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
 
+from finance_catalog_ops import unit_status
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,18 +81,9 @@ def finance_equity_perp_paper_recovery(
             row.quantity = row.lots * Decimal(config["lot"])
     except OSError, ValueError, KeyError, subprocess.SubprocessError:
         return PerpetualPaperReadback(symbol=symbol, status="UNKNOWN")
-    try:
-        unit = subprocess.run(
-            ["systemctl", "is-active", f"ordivon-capital-equity-perp-paper@{symbol}.service"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-        )
-        status = unit.stdout.strip()
-        if status in {"active", "inactive", "failed", "activating"}:
-            row.service_active = status == "active"
-    except OSError, subprocess.SubprocessError:
-        pass
+    row.service_active = unit_status(
+        f"ordivon-capital-equity-perp-paper@{symbol}.service"
+    ).is_active
     return row
 
 

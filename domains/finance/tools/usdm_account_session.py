@@ -75,13 +75,23 @@ def monitor(dsn, duration, attempts=3):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--seconds", type=int, default=15)
-    parser.add_argument("--status", action="store_true")
+    parser.add_argument(
+        "--status",
+        action="store_true",
+        help="Read local PG only. Exit 0: phase observed (not trading readiness), "
+        "2: DSN missing, 3: read unavailable.",
+    )
     args = parser.parse_args()
     if args.status:
+        dsn = os.getenv("ORDIVON_CAPITAL_USDM_PG_DSN", "")
+        if not dsn.strip():
+            print(json.dumps({"phase": "UNCONFIGURED"}))
+            raise SystemExit(2)
         try:
-            print(json.dumps(session_status(os.environ["ORDIVON_CAPITAL_USDM_PG_DSN"])))
+            print(json.dumps(session_status(dsn)))
         except Exception:
             print(json.dumps({"phase": "UNAVAILABLE"}))
+            raise SystemExit(3) from None
         raise SystemExit(0)
     if args.seconds < 1:
         parser.error("positive duration required")
