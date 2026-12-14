@@ -530,6 +530,7 @@ def _requalify_git_source_delta(repo: Path, delta: dict[str, Any]) -> dict[str, 
             relatives = (
                 "tools/repo/source_history_legos.py",
                 "tools/repo/affected_owners.py",
+                "tools/repo/ci_mise_source_witness.py",
                 "tools/repo/source_content_facets.py",
                 "tools/repo/selector_source_contract.py",
             )

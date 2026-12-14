@@ -22,7 +22,8 @@ from ci_owner_shards import MAX_SHARDS
 MAX_LOG_BYTES = 32 * 1024 * 1024
 MAX_CONTEXT_BYTES = 1024 * 1024
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})")
-TASK = re.compile(r"[a-zA-Z0-9_:-]+")
+# Historical observations depend only on the supplied plan, not today's tree.
+TASK = re.compile(r"[a-zA-Z0-9_:-]+|/(?:/(?!\.{1,2}[/:])[a-zA-Z0-9_.-]+)+:verify")
 MARKER = re.compile(r"^(\S+)\s+##\[(group|endgroup)\](.*)$")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 

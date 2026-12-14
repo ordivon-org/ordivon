@@ -924,6 +924,27 @@ theorem impact_monotone_in_declared_edges {α : Type}
   | successor a b _ hab ih =>
       exact ImpactReach.successor a b ih (hedge a b hab)
 
+-- A newly selected project with no downstream seams contributes only
+-- itself. More generally the added roots may already be forward closed.
+theorem impact_add_closed_roots {α : Type}
+    (edge : α → α → Prop) (roots added : α → Prop)
+    (closed : ∀ x y, added x → edge x y → added y) (x : α) :
+    ImpactReach edge (fun y => roots y ∨ added y) x ↔
+      ImpactReach edge roots x ∨ added x := by
+  constructor
+  · apply impact_least_forward_closed edge _ (fun y => ImpactReach edge roots y ∨ added y)
+    · intro y hy
+      exact hy.imp_left (ImpactReach.origin y)
+    · intro y z hy h
+      exact hy.imp (fun r => ImpactReach.successor y z r h) (fun a => closed y z a h)
+  · intro hx
+    cases hx with
+    | inl r =>
+      exact impact_least_forward_closed edge roots _
+        (fun y h => ImpactReach.origin y (.inl h))
+        (fun y z h e => ImpactReach.successor y z h e) x r
+    | inr a => exact ImpactReach.origin x (.inr a)
+
 -- The three-valued result distinguishes RECHECK, UNKNOWN and mere reuse
 -- CANDIDATE. The logical status is not a verifier PASS or proof-admission.
 inductive ImpactStanding where
@@ -1011,6 +1032,7 @@ end OrdivonR21
 
 #print axioms OrdivonR21.impact_least_forward_closed
 #print axioms OrdivonR21.impact_monotone_in_declared_edges
+#print axioms OrdivonR21.impact_add_closed_roots
 #print axioms OrdivonR21.recheck_dominates_unknown
 #print axioms OrdivonR21.unrelated_lego_not_impacted
 

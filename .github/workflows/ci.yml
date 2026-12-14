@@ -155,6 +155,7 @@ jobs:
           from pathlib import Path
 
           sys.path.insert(0, "tools/repo")
+          import affected_owners
           import convergence_plan
 
           def read_selection(path):
@@ -169,6 +170,10 @@ jobs:
               if plan_path.is_file() else []
           )
           try:
+              if not plan_path.is_file():
+                  projects = affected_owners.verification_projects()
+                  if selected != [project.name for project in projects]:
+                      raise ValueError("incomplete full-scope verification project selection")
               convergence_plan.validate_queue_task_selection(
                   selected, requested, changed_paths
               )
@@ -744,7 +749,7 @@ jobs:
           # Only resolve native tool manifests for the exact selected tasks.
           selected_roots="$RUNNER_TEMP/ordivon-selected-owner-toolroots.txt"
           # Source-qualify the selector before using it for native installs.
-          for source in tools/repo/ci_owner_toolroots.py tools/repo/ci_mise_source_witness.py tools/repo/affected_owners.py tools/repo/owners.toml; do
+          for source in mise.toml tools/repo/ci_owner_toolroots.py tools/repo/ci_mise_source_witness.py tools/repo/affected_owners.py tools/repo/owners.toml; do
             if [[ ! -f "$source" || -L "$source" ]] ||
                ! git --no-replace-objects ls-tree HEAD -- "$source" | grep -E '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]' >/dev/null ||
                ! git --no-replace-objects show "HEAD:$source" | cmp -s - "$source"; then
@@ -794,9 +799,9 @@ jobs:
               raise SystemExit("invalid Owner shard task identities")
           if len(tasks) != len(set(tasks)):
               raise SystemExit("duplicate Owner shard task")
-          allowed = {owner.queue_task for owner in affected_owners.OWNERS}
-          if not all(isinstance(task, str) and task in allowed for task in tasks):
-              raise SystemExit("unregistered or non-Owner task in shard")
+          allowed = {project.queue_task for project in affected_owners.projects_for_tasks(tasks)}
+          if set(tasks) - allowed:
+              raise SystemExit("unknown verification task in shard")
           Path(sys.argv[1]).write_text(
               "".join(task + "\n" for task in tasks), encoding="utf-8"
           )

@@ -314,6 +314,49 @@ def _is_cross_cutting(paths: Iterable[str]) -> bool:
     )
 
 
+def _mise_tasks(directory: Path, *args: str) -> object:
+    try:
+        native = subprocess.run(
+            ["mise", "--cd", str(directory), "tasks", *args, "--json"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError("selected queue tasks require native mise task validation") from exc
+    if native.returncode != 0:
+        raise ValueError("selected queue tasks fail native mise task validation")
+    try:
+        return json.loads(native.stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError("selected queue tasks require structured native mise validation") from exc
+
+
+def _validate_task_bindings(tasks: list[str], projects: dict[str, Path]) -> None:
+    repo = ROOT_TASKS_PATH.parent
+    if projects:
+        from ci_mise_source_witness import qualify
+
+        qualify(repo)
+    rows = _mise_tasks(repo, "ls", "--all", "--hidden")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("invalid native mise task validation inventory")
+    for name in tasks:
+        directory = projects.get(name)
+        # Mise qualifies root keys only in a monorepo. A legacy root task
+        # may legitimately set a different working directory (e.g. Gateway).
+        keys = (name,) if directory else (name, "//:" + name)
+        matches = [row for row in rows if row.get("name") in keys]
+        if (len(matches) != 1 or matches[0].get("global") is not False
+                or matches[0].get("source") != str((directory or repo) / "mise.toml")
+                or (directory and matches[0].get("dir") != str(directory))):
+            if directory:
+                raise ValueError(f"native project task binding mismatch: {name}")
+            raise ValueError(f"selected queue task has no root mise runner: {name}")
+        # A Windows-only declaration may validate on Linux with no Linux runner.
+        # Leave actual script semantics (including whitespace) to native validate.
+        if not matches[0].get("run") and not matches[0].get("depends"):
+            raise ValueError(f"native mise task validation found no local execution: {name}")
+
+
 def validate_queue_task_selection(
     selected_owners: list[str],
     requested_tasks: list[str],
@@ -324,9 +367,8 @@ def validate_queue_task_selection(
     The only source-only verification task is the existing formal:verify. It
     is never a fake Owner or a substitute for another Owner's queue gate.
     """
-    canonical = {
-        owner.name: owner.queue_task for owner in affected_owners.OWNERS
-    }
+    projects = affected_owners.verification_projects(ROOT_TASKS_PATH.parent)
+    canonical = {owner.name: owner.queue_task for owner in projects}
     # The queue consumes the already projected source impact, not merely the
     # producer's asserted Owner list. Otherwise a consistently empty/partial
     # (verificationOwners, queueVerifyTasks) pair would pass and silently
@@ -336,7 +378,7 @@ def validate_queue_task_selection(
     # dependency/consumer closure. It DOES NOT prove changedPaths matches Git
     # bytes, installed effects, complete dynamic consumers or formal proof.
     if changed_paths:
-        impact = build_plan(changed_files=changed_paths)
+        impact = build_plan(changed_files=changed_paths, owners=projects)
         if selected_owners != impact["verificationOwners"]:
             raise ValueError(
                 "queue source impact must include the exact canonical "
@@ -363,47 +405,18 @@ def validate_queue_task_selection(
             "the scoped Formal-source verification task"
         )
 
-    # The queue invokes these exact task names through mise run.
-    # Name/Owner agreement alone is not a runnable contract: the root task
-    # can be removed or renamed independently of the source selector.
-    # Validate the current native manifest, without interpreting task
-    # shell text as mathematical behavior or running effects.
-    if requested_tasks:
-        try:
-            declared = tomllib.loads(ROOT_TASKS_PATH.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
-            raise ValueError("selected queue tasks require readable root mise.toml") from exc
-        root_tasks = declared.get("tasks")
-        if not isinstance(root_tasks, dict):
-            raise ValueError("selected queue tasks require a root mise task table")
-        for name in requested_tasks:
-            task = root_tasks.get(name)
-            if isinstance(task, str):
-                callable_task = bool(task.strip())
-            elif isinstance(task, dict):
-                callable_task = bool(task.get("run") or task.get("depends"))
-            else:
-                callable_task = False
-            if not callable_task:
-                raise ValueError(f"selected queue task has no root mise runner: {name}")
-        # Delegate task-language semantics to Mise. Its empty-script warning
-        # can have exit code 0, yet a selected CI verification task is then
-        # not runnable. Consume native structured diagnostics, not a second
-        # hand-written TOML task parser. No task execution is inferred here.
-        try:
-            native = subprocess.run(
-                ["mise", "--cd", str(ROOT_TASKS_PATH.parent),
-                 "tasks", "validate", "--json"],
-                capture_output=True, text=True, timeout=30, check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ValueError("selected queue tasks require native mise task validation") from exc
-        if native.returncode != 0:
-            raise ValueError("selected queue tasks fail native mise task validation")
-        try:
-            diagnostic = json.loads(native.stdout)
-        except json.JSONDecodeError as exc:
-            raise ValueError("selected queue tasks require structured native mise validation") from exc
+    if not requested_tasks:
+        return
+    repo = ROOT_TASKS_PATH.parent
+    direct = {
+        p.queue_task: repo / p.root for p in projects
+        if p.name in selected_owners and p.queue_task.startswith("//")
+    }
+    _validate_task_bindings(requested_tasks, direct)
+
+    # Native validation in the root alone never enters monorepo children.
+    for directory in [repo, *direct.values()]:
+        diagnostic = _mise_tasks(directory, "validate")
         if not isinstance(diagnostic, dict) or not isinstance(diagnostic.get("issues"), list):
             raise ValueError("selected queue tasks require structured native mise validation")
         # A selected task may execute tasks named only in depends,
@@ -417,7 +430,7 @@ def validate_queue_task_selection(
             if not isinstance(issue, dict) or not isinstance(issue.get("task"), str) or not isinstance(issue.get("category"), str):
                 raise ValueError("selected queue tasks have malformed native mise diagnostics")
             if issue["category"] == "empty-script":
-                raise ValueError("root mise task has native mise empty-script warning")
+                raise ValueError(f"{directory}: native mise empty-script warning")
 
 
 def build_plan(
@@ -425,7 +438,7 @@ def build_plan(
     base: str | None = None,
     head: str | None = None,
     changed_files: Iterable[str] = (),
-    owners: tuple[affected_owners.Owner, ...] = affected_owners.OWNERS,
+    owners: tuple[affected_owners.Owner, ...] | None = None,
     dependency_path: Path = DEPENDENCY_PATH,
 ) -> dict[str, object]:
     explicit_paths = tuple(path for path in changed_files if path.strip())
@@ -434,6 +447,8 @@ def build_plan(
         base_revision = None
         head_revision = None
         head_tree = None
+        if owners is None:
+            owners = affected_owners.verification_projects()
     else:
         if not base or not head:
             raise ValueError("base and head are required when changed_files is empty")
@@ -443,6 +458,8 @@ def build_plan(
         # Bind this consumer's actual Git-selected repository to the same
         # immutable object namespace as its own _git SourceCut reads.
         repo = Path(_git("rev-parse", "--show-toplevel"))
+        if owners is None:
+            owners = affected_owners.verification_projects(repo, head_revision)
         paths = affected_owners.changed_paths(
             base_revision, head_revision, source_repo_root=repo
         )
@@ -555,7 +572,10 @@ def build_plan(
     }
 
 
-def _native_readbacks(repo: Path, indexed: dict, selected: list[str]) -> dict[str, list[dict]]:
+def _native_readbacks(
+    repo: Path, indexed: dict, selected: list[str],
+    projects: tuple[affected_owners.Owner, ...] = affected_owners.OWNERS,
+) -> dict[str, list[dict]]:
     """Selected Owner declarations only. No Mise execution or receipt qualification."""
     from functools import partial
     from ci_mise_source_witness import load_git_blobs
@@ -563,7 +583,7 @@ def _native_readbacks(repo: Path, indexed: dict, selected: list[str]) -> dict[st
 
     routes: dict[str, list[dict]] = {name: [] for name in selected}
     ids: dict[affected_owners.Owner, bytes] = {}
-    for owner in affected_owners.OWNERS:
+    for owner in projects:
         path = owner.root + "mise.toml"
         if owner.name not in routes or path not in indexed:
             continue
@@ -631,7 +651,8 @@ def explain_source_impacts(
     queue_tasks = plan.get("queueVerifyTasks")
     if not isinstance(verify_owners, list) or not isinstance(queue_tasks, list):
         raise ValueError("missing verification-owner/task contract")
-    manifests = tuple(o.root + "mise.toml" for o in affected_owners.OWNERS if o.name in verify_owners)
+    projects = affected_owners.verification_projects(repo, cut)
+    manifests = tuple(o.root + "mise.toml" for o in projects if o.name in verify_owners)
     qualify_selector_source(repo, cut, scope="projection", manifests=manifests)
     changed = plan.get("changedPaths")
     if not isinstance(changed, list) or len(changed) > 32:
@@ -647,8 +668,8 @@ def explain_source_impacts(
     # to omit producer/policy readset qualification. Reuse the same canonical
     # plan at the identical immutable cut instead of rejecting empty input.
     canonical = (
-        build_plan(changed_files=paths) if paths
-        else build_plan(base=source_cut, head=source_cut)
+        build_plan(changed_files=paths, owners=projects) if paths
+        else build_plan(base=source_cut, head=source_cut, owners=projects)
     )
     for name in (
         "queueClass", "directOwners", "verificationOwners", "verifyTasks",
@@ -713,7 +734,7 @@ def explain_source_impacts(
             "installedStanding": "UNKNOWN",
             "formalRefinementStanding": "UNKNOWN",
         })
-    readbacks = _native_readbacks(repo, indexed, verify_owners)
+    readbacks = _native_readbacks(repo, indexed, verify_owners, projects)
     qualify_selector_source(repo, cut, scope="projection", manifests=manifests)
     return {
         "schemaVersion": 1,

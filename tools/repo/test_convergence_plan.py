@@ -4,7 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from itertools import combinations
-from functools import wraps
+from functools import cache, wraps
 import os
 import subprocess
 import sys
@@ -22,6 +22,105 @@ sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
 
+class NativeProjectQueueTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="ordivon-mise-project-")
+        self.addCleanup(directory.cleanup)
+        self.repo = Path(directory.name).resolve()
+        self.name = "//packages/probe"
+        self.task = self.name + ":verify"
+        self.path = "packages/probe/mise.toml"
+        self.project = self.repo / "packages/probe"
+        self.project.mkdir(parents=True)
+        self.root = self.repo / "mise.toml"
+        self.root.write_text(
+            'monorepo_root = true\n[monorepo]\nconfig_roots = ["packages/*"]\n'
+            '[tasks.check]\nrun = "true"\n',
+            encoding="utf-8",
+        )
+        self.git("init", "-q")
+        self.base = self.snapshot("root")
+        self.enterContext(mock.patch.object(MODULE, "ROOT_TASKS_PATH", self.root))
+        self.enterContext(mock.patch.dict(os.environ, {"MISE_TRUSTED_CONFIG_PATHS": str(self.repo)}))
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-C", str(self.repo), "-c", "user.name=Test", "-c",
+             "user.email=fixture@example.invalid", *args],
+            env=MODULE.affected_owners._source_git_env(), text=True, stderr=subprocess.PIPE,
+        ).strip()
+
+    def snapshot(self, message):
+        self.git("add", ".")
+        self.git("commit", "-qm", message)
+        return self.git("rev-parse", "HEAD")
+
+    def test_range_uses_project_at_requested_head_after_its_removal(self):
+        from contextlib import chdir
+
+        manifest = self.repo / self.path
+        manifest.write_text('[tasks.verify]\nrun = "false"\n', encoding="utf-8")
+        added = self.snapshot("add project")
+        manifest.unlink()
+        removed = self.snapshot("remove project")
+        with chdir(self.repo):
+            plan = MODULE.build_plan(base=self.base, head=added)
+            self.assertEqual(plan["directOwners"], [self.name])
+            self.assertEqual(plan["verificationOwners"], [self.name])
+            self.assertEqual(plan["queueVerifyTasks"], [self.task])
+            self.assertEqual(plan["verifyTasks"], [self.task])
+            with self.assertRaisesRegex(ValueError, "unregistered owner path"):
+                MODULE.build_plan(base=added, head=removed)
+
+    def test_queue_accepts_only_the_native_manifest_winner(self):
+        manifest = self.repo / self.path
+        manifest.write_text('[tasks.verify]\nrun = "false"\n', encoding="utf-8")
+        revision = self.snapshot("verify")
+        # The pinned and newer Mise releases resolve this collision differently.
+        other = self.project / "mise-tasks/verify"
+        other.parent.mkdir()
+        other.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        other.chmod(0o755)
+        rows = json.loads(subprocess.check_output(
+            ["mise", "--cd", str(self.repo), "tasks", "ls", "--all", "--hidden", "--json"],
+            text=True,
+        ))
+        source, = (row["source"] for row in rows if row["name"] == self.task)
+        self.assertIn(source, (str(manifest), str(other)))
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": revision}):
+            if source == str(manifest):
+                MODULE.validate_queue_task_selection([self.name], [self.task])
+            else:
+                with self.assertRaisesRegex(ValueError, "native project"):
+                    MODULE.validate_queue_task_selection([self.name], [self.task])
+
+    def test_queue_binds_native_project_name_source_directory_and_body(self):
+        manifest = self.repo / self.path
+        (self.repo / "packages/other").mkdir()
+        for label, body, expected_error in (
+            ("valid", 'run = "false"', None),
+            ("wrong-task", 'run = "false"', "unregistered owner path"),
+            ("redirected", 'dir = "../other"\nrun = "false"', "native project"),
+            ("empty", 'run = ["  "]', "empty-script"),
+            ("windows-only", 'run_windows = "false"', "no local execution"),
+        ):
+            with self.subTest(label=label):
+                key = "another" if label == "wrong-task" else "verify"
+                manifest.write_text(f"[tasks.{key}]\n{body}\n", encoding="utf-8")
+                revision = self.snapshot(label)
+                with mock.patch.dict(os.environ, {"GITHUB_SHA": revision}):
+                    def validate():
+                        MODULE.validate_queue_task_selection([self.name], [self.task], [self.path])
+
+                    if expected_error:
+                        with self.assertRaisesRegex(ValueError, expected_error):
+                            validate()
+                    else:
+                        validate()
+                        MODULE.validate_queue_task_selection([self.name], [self.task])
+                        manifest.write_text('[tasks.verify]\nrun = "true"\n', encoding="utf-8")
+                        with self.assertRaisesRegex(ValueError, "differs from Git"):
+                            validate()
 
 
 class GatewayObservationSelectionTests(unittest.TestCase):
@@ -644,32 +743,38 @@ class SourceCutGitEnvironmentTests(unittest.TestCase):
 
 
 def _reuse_fixed_native_mise_validation(test):
-    """Reuse only the identical native call during a fixed-manifest test sweep."""
+    """Recheck the same native facts on both sides of a fixed Git fixture sweep."""
+    import ci_mise_source_witness as witness
+
     @wraps(test)
     def wrapped(self):
-        root_tasks = MODULE.ROOT_TASKS_PATH
-        source = root_tasks.read_bytes()
-        command = ["mise", "--cd", str(root_tasks.parent), "tasks", "validate", "--json"]
-        options = dict(capture_output=True, text=True, timeout=30, check=False)
-        run = subprocess.run
-        before = run(command, **options)
-        self.assertEqual(before.returncode, 0, before.stderr)
+        repo = MODULE.ROOT_TASKS_PATH.parent
+        inventory = MODULE.affected_owners.verification_projects
+        projects = inventory(repo)
+        source = MODULE.ROOT_TASKS_PATH.read_bytes()
+        native = MODULE._mise_tasks
+        calls = {}
 
-        def run_or_reuse(*args, **kwargs):
-            if len(args) == 1 and args[0] == command and kwargs == options:
-                return subprocess.CompletedProcess(
-                    list(command), before.returncode, before.stdout, before.stderr
-                )
-            return run(*args, **kwargs)
+        def read(*args):
+            if args not in calls:
+                calls[args] = native(*args)
+            return calls[args]
 
-        with mock.patch.object(subprocess, "run", new=run_or_reuse):
+        qualify = cache(witness.qualify)
+        with (
+            mock.patch.object(MODULE.affected_owners, "verification_projects", cache(inventory)),
+            mock.patch.object(witness, "qualify", qualify),
+            mock.patch.object(MODULE, "_mise_tasks", read),
+        ):
             test(self)
-        self.assertEqual(root_tasks.read_bytes(), source)
-        after = run(command, **options)
-        self.assertEqual(
-            (after.returncode, after.stdout, after.stderr),
-            (before.returncode, before.stdout, before.stderr),
-        )
+        self.assertEqual(projects, inventory(repo))
+        self.assertEqual(MODULE.ROOT_TASKS_PATH.read_bytes(), source)
+        if qualify.cache_info().currsize:
+            witness.qualify(repo)
+        self.assertIn((repo, "ls", "--all", "--hidden"), calls)
+        self.assertIn((repo, "validate"), calls)
+        for args, expected in calls.items():
+            self.assertEqual(expected, native(*args))
 
     return wrapped
 
@@ -701,7 +806,7 @@ class ConvergencePlanTests(unittest.TestCase):
         or installed effect acceptance.
         """
         repo = MODULE_PATH.parents[2]
-        native_owners = MODULE.affected_owners.OWNERS
+        native_owners = MODULE.affected_owners.verification_projects()
         self.assertTrue(native_owners)
         actual_paths: dict[str, str] = {}
         plans: dict[str, dict[str, object]] = {}
@@ -1123,7 +1228,7 @@ class ConvergencePlanTests(unittest.TestCase):
         evidence = MODULE.explain_source_impacts(
             plan, source_cut=MODULE._git("rev-parse", "HEAD")
         )
-        owner_count = len(MODULE.affected_owners.OWNERS)
+        owner_count = len(MODULE.affected_owners.verification_projects())
         self.assertEqual(len(evidence["verificationOwners"]), owner_count)
         self.assertEqual(len(evidence["queueVerifyTasks"]), owner_count + 1)
         self.assertEqual(evidence["queueVerifyTasks"].count("formal:verify"), 1)
@@ -1473,7 +1578,7 @@ class ConvergencePlanTests(unittest.TestCase):
         self.assertEqual(plan["queueClass"], "CROSS_CUTTING")
         self.assertEqual(
             plan["verificationOwners"],
-            sorted(owner.name for owner in MODULE.affected_owners.OWNERS),
+            sorted(owner.name for owner in MODULE.affected_owners.verification_projects()),
         )
         self.assertEqual(plan["scopeIds"], ["owner-component:ALL"])
 
@@ -1584,8 +1689,9 @@ class ConvergencePlanTests(unittest.TestCase):
                 )
         # Manual/schedule with no planned change remain governed by complete
         # canonical Owner->task consistency, not an invented empty source delta.
-        all_owners = [item.name for item in MODULE.affected_owners.OWNERS]
-        all_tasks = [item.queue_task for item in MODULE.affected_owners.OWNERS]
+        projects = MODULE.affected_owners.verification_projects()
+        all_owners = [item.name for item in projects]
+        all_tasks = [item.queue_task for item in projects]
         MODULE.validate_queue_task_selection(all_owners, all_tasks)
 
     @_reuse_fixed_native_mise_validation
@@ -1603,7 +1709,8 @@ class ConvergencePlanTests(unittest.TestCase):
             cwd=root, text=True,
         ).splitlines()
         samples = {}
-        for owner in MODULE.affected_owners.OWNERS:
+        projects = MODULE.affected_owners.verification_projects()
+        for owner in projects:
             real_paths = [path for path in tracked if path.startswith(owner.root)]
             self.assertTrue(real_paths, f"unmaterialized owner source: {owner.name}")
             code_paths = [
@@ -1612,7 +1719,7 @@ class ConvergencePlanTests(unittest.TestCase):
                 and "/test" not in path
             ]
             samples[owner.name] = (code_paths or real_paths)[0]
-        owner_count = len(MODULE.affected_owners.OWNERS)
+        owner_count = len(projects)
         self.assertEqual(len(samples), owner_count)
         self.assertEqual(len(samples), len(set(samples.values())))
         groups = [(name,) for name in samples] + list(combinations(samples, 2))
@@ -1654,12 +1761,10 @@ class ConvergencePlanTests(unittest.TestCase):
         root_path = ["mise.toml"]
         root_plan = MODULE.build_plan(changed_files=root_path)
         all_tasks = root_plan["queueVerifyTasks"]
-        # Current root policy can gain scoped Formal selection independently
-        # of the 18-owner population. Derive the optional source obligation
-        # instead of freezing a command-count implementation detail.
+        # The optional Formal obligation is independent of the project set.
         formal_root = MODULE.affected_owners.requires_core_formal_verification(root_path)
         self.assertEqual(
-            len(all_tasks), len(MODULE.affected_owners.OWNERS) + int(formal_root)
+            len(all_tasks), len(MODULE.affected_owners.verification_projects()) + int(formal_root)
         )
         self.assertEqual(all_tasks.count("formal:verify"), int(formal_root))
         MODULE.validate_queue_task_selection(
@@ -1933,7 +2038,8 @@ class ConvergencePlanTests(unittest.TestCase):
             cwd=root, text=True,
         ).splitlines()
         samples = {}
-        for owner in MODULE.affected_owners.OWNERS:
+        projects = MODULE.affected_owners.verification_projects()
+        for owner in projects:
             paths = [path for path in git_paths if path.startswith(owner.root)]
             self.assertTrue(paths)
             code_paths = [
@@ -1942,7 +2048,7 @@ class ConvergencePlanTests(unittest.TestCase):
                 and "/test" not in path
             ]
             samples[owner.name] = (code_paths or paths)[0]
-        owner_count = len(MODULE.affected_owners.OWNERS)
+        owner_count = len(projects)
         self.assertEqual(len(samples), owner_count)
         cohorts = [(name,) for name in samples] + list(combinations(samples, 2))
         self.assertEqual(len(cohorts), owner_count * (owner_count + 1) // 2)
@@ -2278,7 +2384,8 @@ class PullRequestExecutionRangeTests(unittest.TestCase):
             self.assertFalse((root / "ordivon-convergence-plan.json").exists())
             self.assertIn("formal=true", outputs)
             tasks = (root / "ordivon-affected-tasks.txt").read_text().splitlines()
-            self.assertCountEqual(tasks, [owner.queue_task for owner in MODULE.affected_owners.OWNERS])
+            projects = MODULE.affected_owners.verification_projects(repo, extra)
+            self.assertCountEqual(tasks, [project.queue_task for project in projects])
             result, outputs = invoke(cut)
             self.assertEqual(result.returncode, 43, result.stderr)
             self.assertEqual(outputs, "")

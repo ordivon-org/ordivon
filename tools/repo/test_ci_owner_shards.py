@@ -53,6 +53,28 @@ class ShardQueueTests(unittest.TestCase):
         self.assertEqual(result["logSha256"], hashlib.sha256(log).hexdigest())
         self.assertNotIn("private sentinel", json.dumps(result))
 
+    def test_qualified_mise_task_spans_preserve_the_project_path(self) -> None:
+        from ci_owner_task_observation import observe_task_groups
+        run, job, plan, log = task_group_fixture()
+        names = ["//packages/probe:verify", "//services/probe:verify"]
+        for old, new in zip(plan["tasks"], names, strict=True):
+            log = log.replace(old.encode(), new.encode())
+        plan["tasks"] = names
+        result = observe_task_groups(run, job, plan, log)
+        self.assertEqual(result["taskMilliseconds"], dict(zip(names, [1250, 2750])))
+        for bad in ("//packages/probe:other", "//packages/*:verify", "//../probe:verify",
+                    "//packages//probe:verify", "//packages/probe:verify extra"):
+            with self.subTest(task=bad), self.assertRaises(ValueError):
+                observe_task_groups(run, job, dict(plan, tasks=[bad, names[1]]),
+                                    log.replace(names[0].encode(), bad.encode()))
+
+    def test_qualified_mise_task_requires_its_native_manifest(self) -> None:
+        task = "//packages/probe:verify"
+        with self.assertRaisesRegex(ValueError, "required native tool manifest absent"):
+            ci_owner_toolroots.project([task], {task: "packages/probe"}, {}.get)
+        with self.assertRaisesRegex(ValueError, "unknown selected"):
+            ci_owner_shards.shard_queue(["//services/runtime:verify"])
+
     def test_native_task_group_observation_rejects_unqualified_frames(self) -> None:
         from ci_owner_task_observation import observe_task_groups
         for fault in ("run-alias", "job-attempt", "head", "workflow", "job-name",
@@ -402,6 +424,7 @@ class ShardQueueTests(unittest.TestCase):
             registry.mkdir(parents=True)
             for name in ("ci_owner_toolroots.py", "ci_mise_source_witness.py", "affected_owners.py", "owners.toml"):
                 shutil.copy2(root / "tools/repo" / name, registry / name)
+            (repo / "mise.toml").write_text("monorepo_root = true\n")
             runtime = repo / "services/runtime/mise.toml"
             runtime.parent.mkdir(parents=True)
             runtime.write_text('[tools]\npython = "current"\n')
@@ -428,7 +451,7 @@ class ShardQueueTests(unittest.TestCase):
             result, calls = invoke()
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(calls, ["--cd services/runtime install"])
-            for path in (runtime, registry / "ci_owner_toolroots.py",
+            for path in (runtime, repo / "mise.toml", registry / "ci_owner_toolroots.py",
                          registry / "ci_mise_source_witness.py", registry / "affected_owners.py", registry / "owners.toml"):
                 with self.subTest(path=path.name):
                     original = path.read_bytes()
@@ -445,7 +468,7 @@ class ShardQueueTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
     def test_workflow_task_file_projects_to_one_lossless_matrix_record(self) -> None:
-        owners = [owner.queue_task for owner in affected_owners.OWNERS]
+        owners = [owner.queue_task for owner in affected_owners.verification_projects()]
         with tempfile.TemporaryDirectory() as folder:
             selected = Path(folder) / "queue-tasks.txt"
 
@@ -487,7 +510,7 @@ class ShardQueueTests(unittest.TestCase):
                     self.assertFalse(actual.stdout.strip())
 
     def test_cost_hints_change_placement_not_admission(self) -> None:
-        tasks = [owner.queue_task for owner in affected_owners.OWNERS]
+        tasks = [owner.queue_task for owner in affected_owners.verification_projects()]
         weights = {task: ci_owner_shards.HISTORICAL_SECONDS.get(
             task, ci_owner_shards.DEFAULT_SECONDS) for task in tasks}
         for count in range(1, ci_owner_shards.MAX_SHARDS + 1):

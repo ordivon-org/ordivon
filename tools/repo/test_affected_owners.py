@@ -27,6 +27,74 @@ class AffectedOwnersTests(unittest.TestCase):
     def queue_tasks(self, *paths: str) -> list[str]:
         return [owner.queue_task for owner in MODULE.owners_for_paths(paths)]
 
+    def test_project_verify_is_selected_from_the_requested_git_tree(self) -> None:
+        import shutil
+
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            registry = repo / "tools/repo"
+            registry.mkdir(parents=True)
+            for file in ("affected_owners.py", "owners.toml", "selector_source_contract.py",
+                         "ci_mise_source_witness.py"):
+                shutil.copyfile(MODULE_PATH.with_name(file), registry / file)
+            mapping = repo / "docs/architecture/structure-r2-transition-r1.json"
+            mapping.parent.mkdir(parents=True)
+            mapping.write_text('{"mappings":[]}', encoding="utf-8")
+
+            def git(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", "-C", folder, "-c", "user.name=Test", "-c",
+                     "user.email=test@example.invalid", *args], text=True,
+                ).strip()
+
+            def select(*args: str) -> list[str]:
+                return subprocess.check_output(
+                    [sys.executable, str(registry / MODULE_PATH.name), "--format", "queue-tasks", *args],
+                    text=True,
+                ).splitlines()
+
+            git("init", "-q")
+            (repo / "mise.toml").write_text(
+                'monorepo_root = true\n[monorepo]\nconfig_roots = ["apps/*","packages/*","tools/*"]\n',
+                encoding="utf-8",
+            )
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            roots = ["apps/demo", "packages/demo"]
+            for project in roots:
+                (repo / project).mkdir(parents=True)
+                (repo / project / "mise.toml").write_text('[tasks.verify]\nrun = "true"\n')
+            git("add", "apps", "packages")
+            git("commit", "-qm", "local verify")
+            head = git("rev-parse", "HEAD")
+            tasks = [f"//{project}:verify" for project in roots]
+            self.assertEqual(select("--base", base, "--head", head), tasks)
+            self.assertEqual(select("--changed-file", "packages/demo/src/lib.rs"), tasks[1:])
+            self.assertEqual(select("--all"), [o.queue_task for o in MODULE.OWNERS] + tasks)
+            # Worktree and newer trees must not change an earlier selection.
+            for project in ("packages/demo", "tools/formal", "apps/web", "packages/deep/nested",
+                            "services/outside", "packages/no#alias", "packages/a b"):
+                (repo / project).mkdir(parents=True, exist_ok=True)
+                (repo / project / "mise.toml").write_text('[tasks.verify]\nrun = "true"\n')
+            (repo / "apps/demo/mise.toml").write_text('[tasks.lint]\nalias = "verify"\nrun = "true"\n')
+            for key, body in enumerate(('tasks = "no-verify"', 'tasks = ["verify"]',
+                                        '[tasks]\nverify = false')):
+                project = repo / "apps" / f"bad-{key}"
+                project.mkdir()
+                (project / "mise.toml").write_text(body)
+            (repo / "packages/link").mkdir()
+            (repo / "packages/link/mise.toml").symlink_to("../demo/mise.toml")
+            self.assertEqual(select("--all"), [o.queue_task for o in MODULE.OWNERS] + tasks)
+            git("add", "apps", "tools/formal", "services", "packages")
+            git("commit", "-qm", "alias and non-projects")
+            self.assertEqual(select("--base", base, "--head", head), tasks)
+            self.assertEqual(select("--all"), [o.queue_task for o in MODULE.OWNERS] + tasks[1:])
+            with self.assertRaisesRegex(ValueError, "unregistered"):
+                MODULE.require_registered_execution_paths(
+                    ["apps/demo/old"], owners=MODULE.verification_projects(repo),
+                )
+
     def test_declared_owner_selection_and_composition_matrix(self) -> None:
         import itertools
         import tomllib
@@ -70,7 +138,7 @@ class AffectedOwnersTests(unittest.TestCase):
                                     "services/host/src/ordivon_host/api.py"), ["runtime", "host", "game"])
 
     def test_cross_cutting_contract_matrix(self) -> None:
-        expected = [owner.name for owner in MODULE.OWNERS]
+        expected = [owner.name for owner in MODULE.verification_projects()]
         for path in ("mise.toml", ".github/workflows/ci.yml", "tools/repo/owners.toml",
                      "tools/repo/affected_owners.py", "tools/repo/dependency_contracts.toml",
                      "tools/repo/check_owner_boundaries.py"):

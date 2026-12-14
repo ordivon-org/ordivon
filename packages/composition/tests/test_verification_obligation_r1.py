@@ -309,6 +309,7 @@ def test_phase2_exact_git_impact_cli_rejects_ambiguous_proof_input(tmp_path) -> 
     for entry in (
         "source_history_legos",
         "affected_owners",
+        "ci_mise_source_witness",
         "source_content_facets",
         "selector_source_contract",
     ):
@@ -322,13 +323,15 @@ def test_phase2_exact_git_impact_cli_rejects_ambiguous_proof_input(tmp_path) -> 
         static_imports[entry] = used
     assert static_imports == {
         "source_history_legos": {"affected_owners", "source_content_facets"},
-        "source_content_facets": {"selector_source_contract"},
-        "affected_owners": {"selector_source_contract"},
+        "source_content_facets": {"affected_owners", "selector_source_contract"},
+        "affected_owners": {"selector_source_contract", "ci_mise_source_witness"},
+        "ci_mise_source_witness": set(),
         "selector_source_contract": set(),
     }, "native query acquired a local Python import outside qualified readset"
 
     for imported in (
         "affected_owners.py",
+        "ci_mise_source_witness.py",
         "source_content_facets.py",
         "selector_source_contract.py",
     ):

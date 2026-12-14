@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -330,6 +336,99 @@ class EvidenceAdmissionTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "HEAD or an exact Git commit"):
                 module.assess(pr=2177, owner="runtime", target="--some-git-option")
+
+
+class NativeProjectAdmissionTests(unittest.TestCase):
+    project = "//packages/probe"
+
+    def setUp(self):
+        repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(chdir(repo))
+        self.enterContext(patch.object(module, "ROOT", repo))
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@local.invalid", *args],
+                env=module.affected_owners._source_git_env(), text=True, stderr=subprocess.PIPE,
+            ).strip()
+
+        def snapshot(message):
+            git("add", ".")
+            git("commit", "-qm", message)
+            return git("rev-parse", "HEAD")
+
+        git("init", "-q")
+        (repo / "mise.toml").write_text(
+            'monorepo_root = true\n[monorepo]\nconfig_roots = ["packages/*"]\n'
+        )
+        self.base = snapshot("base")
+        manifest = repo / "packages/probe/mise.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("""[tasks.verify]\nrun = "touch executed"\n""")
+        self.present = snapshot("add local verify")
+        manifest.unlink()
+        self.removed = snapshot("remove local verify")
+        self.pull = {
+            "head": {"sha": self.present, "repo": {"full_name": module.REPOSITORY}},
+            "base": {"sha": self.base, "repo": {"full_name": module.REPOSITORY}},
+        }
+
+    def test_exact_target_projection_is_not_execution_or_proof(self):
+        def github(path):
+            if path == "pulls/1":
+                return self.pull
+            if path.startswith("actions/"):
+                return {**EvidenceAdmissionTests.fake_github(path), "head_sha": proof}
+            self.assertEqual(path, f"commits/{proof}/check-runs?per_page=100")
+            return {"total_count": 1, "check_runs": [check(sha=proof)]}
+
+        with patch.object(module, "_github", side_effect=github):
+            proof = self.present
+            pr = module.assess(pr=1, owner=self.project, target=self.present)
+            commit = module.assess_commit(commit=proof, owner=self.project, target=self.present)
+            proof = self.base
+            other = module.assess_commit(commit=proof, owner=self.project, target=self.present)
+        self.assertIs(pr["originalOwnerInCurrentSelectorProjection"], True)
+        self.assertIsNone(commit["originalOwnerInCurrentSelectorProjection"])
+        self.assertEqual(other["decision"], "UNKNOWN_SOURCE_RELATION")
+        for result in (pr, commit):
+            self.assertEqual(result["decision"], "EXACT_CUT_CI_OBSERVED")
+            self.assertEqual(result["consumerOwner"], self.project)
+            self.assertEqual(result["targetSourceCut"], self.present)
+            self.assertIs(result["proofReuseAdmissible"], False)
+            self.assertEqual(result["installedStanding"], "UNKNOWN")
+            self.assertEqual(result["runtimeCallStanding"], "UNKNOWN")
+        self.assertFalse(list(module.ROOT.rglob("executed")))
+
+    def test_absent_project_or_task_identity_stops_before_receipt_query(self):
+        with patch.object(module, "_github") as github:
+            for target, name in ((self.base, self.project), ("HEAD", self.project),
+                                 (self.removed, self.project), (self.present, self.project + ":verify")):
+                with self.subTest(target=target, name=name):
+                    with self.assertRaisesRegex(ValueError, "unknown natural"):
+                        module.assess(pr=1, owner=name, target=target)
+                    with self.assertRaisesRegex(ValueError, "unknown natural"):
+                        module.assess_commit(commit=self.present, owner=name, target=target)
+            github.assert_not_called()
+
+    def test_cli_rejects_conflicting_consumer_names(self):
+        argv = ["admission", "--commit", self.present, "--owner", "runtime", "--project", self.project]
+        with (patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()),
+              patch.object(module, "_github") as github, self.assertRaises(SystemExit) as raised):
+            module.main()
+        self.assertEqual(raised.exception.code, 2)
+        github.assert_not_called()
+
+    def test_cli_project_and_owner_cannot_supply_a_missing_receipt(self):
+        for flag in ("--project", "--owner"):
+            argv = ["admission", "--commit", self.present, flag, self.project, "--target", self.present]
+            with (self.subTest(flag=flag), patch.object(sys, "argv", argv),
+                  patch.object(module, "_github", return_value={"total_count": 0, "check_runs": []}),
+                  redirect_stdout(io.StringIO()) as output):
+                self.assertEqual(module.main(), 0)
+                result = json.loads(output.getvalue())
+                self.assertEqual(result["decision"], "RECEIPT_UNKNOWN_OR_NOT_PASSED")
+                self.assertIs(result["proofReuseAdmissible"], False)
 
 
 if __name__ == "__main__":

@@ -313,6 +313,7 @@ class GovernanceAcceptanceTests(unittest.TestCase):
         """Extracting a CI capability must not narrow its original consumer scope."""
         from tools.repo import affected_owners
 
+        projects = affected_owners.verification_projects()
         for relative in (
             ".github/actions/setup-root-verification/action.yml",
             "tools/repo/verify_authority_history.sh",
@@ -322,7 +323,7 @@ class GovernanceAcceptanceTests(unittest.TestCase):
             with self.subTest(source=relative):
                 self.assertEqual(
                     affected_owners.owners_for_paths([relative]),
-                    affected_owners.OWNERS,
+                    projects,
                 )
 
     def test_history_guard_preserves_event_contract_and_exit_status(self) -> None:
@@ -1509,6 +1510,99 @@ exit 0
             finally:
                 report.write_bytes(before)
 
+    def test_unregistered_mise_projects_reach_the_native_queue_once(self) -> None:
+        import os
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+        scripts = {step["name"]: step["run"] for step in required_ci_steps(workflow)
+                   if "run" in step and "name" in step}
+        select = scripts["Select affected owners"]
+        verify = scripts["Verify affected owners"].replace(
+            "$" + "{{ needs.root-preflight.outputs.formal }}", "false"
+        ).replace("$" + "{{ github.run_id }}", "12345")
+        # Observe install destinations without downloading any toolchain.
+        install = ('mise() { [[ "$1" == --cd && "$3" == install ]] || return 91; '
+                   'echo "$2" >> "$INSTALLS"; }\n'
+                   + scripts["Preinstall selected Owner tools with native mise"])
+        with tempfile.TemporaryDirectory(prefix="ordivon-mise-queue-") as temp:
+            root = Path(temp)
+            repo = root / "checkout"
+            subprocess.run(["git", "clone", "-q", "--shared", str(ROOT), str(repo)],
+                           capture_output=True, check=True, timeout=35)
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+            base = git("rev-parse", "HEAD")
+            previous = subprocess.check_output(
+                [sys.executable, "tools/repo/affected_owners.py", "--all", "--format", "queue-tasks"],
+                cwd=repo, text=True, timeout=15,
+            ).splitlines()
+            roots = ["packages/ci-probe", "services/ci-probe"]
+            native = ["//" + path + ":verify" for path in roots]
+            for path in roots:
+                (repo / path).mkdir()
+                (repo / path / "mise.toml").write_text(
+                    f"""[tasks.verify]\nrun = 'echo {path} >> "$ORDIVON_PROBE_TRACE"'\n"""
+                )
+            git("add", "--", *roots)
+            git("-c", "user.name=Test", "-c", "user.email=test@local.invalid",
+                "commit", "-qm", "two local verify tasks without owner rows or root aliases")
+            head = git("rev-parse", "HEAD")
+            trace, installs = root / "trace", root / "installs"
+            env = dict(os.environ, RUNNER_TEMP=temp, GITHUB_SHA=head, EVENT_HEAD=head,
+                       MERGE_GROUP_BASE=base, MERGE_GROUP_HEAD=head, MISE_OFFLINE="1",
+                       MISE_AUTO_INSTALL="0", MISE_NOT_FOUND_AUTO_INSTALL="0",
+                       MISE_TRUSTED_CONFIG_PATHS=str(repo), GITHUB_OUTPUT=str(root / "output"),
+                       GITHUB_STEP_SUMMARY=str(root / "summary"), INSTALLS=str(installs),
+                       ORDIVON_PROBE_TRACE=str(trace))
+            env.pop("GITHUB_TOKEN", None)
+
+            def invoke(script, **extra):
+                return subprocess.run(["/usr/bin/bash", "-c", script], cwd=repo,
+                                      env=dict(env, **extra), capture_output=True, text=True,
+                                      timeout=40)
+
+            # A mutually consistent subset of project names and task names
+            # is still incomplete for a full-scope event.
+            omit = (
+                'python3() { if [[ "$1" == tools/repo/affected_owners.py && "$2" == --all ]]; '
+                'then command python3 "$@" | grep -v "^//services/ci-probe"; '
+                'else command python3 "$@"; fi; }\n'
+            )
+            missing = invoke(omit + select, EVENT_NAME="schedule")
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("incomplete full-scope", missing.stderr)
+            for event in ("schedule", "workflow_dispatch", "push", "merge_group"):
+                output = root / "output"
+                output.write_text("")
+                selected = invoke(select, EVENT_NAME=event, PUSH_BEFORE="0" * len(head))
+                self.assertEqual(selected.returncode, 0, selected.stderr)
+                outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(outputs["has_owner_tasks"], "true")
+                self.assertEqual(outputs["formal"], "false" if event == "merge_group" else "true")
+                matrix = json.loads(outputs["shards"])
+                tasks = [task for lane in matrix["include"] for task in lane["tasks"]]
+                self.assertCountEqual(tasks, native if event == "merge_group" else previous + native, event)
+            self.assertFalse(trace.exists())
+            for lane in matrix["include"]:
+                self.assertTrue(set(lane["tasks"]).issubset(native))
+                for script in (install, verify):
+                    result = invoke(script, OWNER_TASKS_JSON=json.dumps(lane["tasks"]))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+            for rejected in ([native[0], native[0]], ["//packages/absent:verify"],
+                             ["//services/runtime:verify"]):
+                for script in (install, verify):
+                    result = invoke(script, OWNER_TASKS_JSON=json.dumps(rejected))
+                    self.assertNotEqual(result.returncode, 0, rejected)
+            (repo / roots[0] / "mise.toml").write_text("[tasks.verify]\nrun = 'true'\n")
+            for script in (install, verify):
+                result = invoke(script, OWNER_TASKS_JSON=json.dumps([native[0]]))
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertCountEqual(installs.read_text().splitlines(), roots)
+            self.assertCountEqual(trace.read_text().splitlines(), roots)
+
     def test_actual_github_selector_qualifies_all_known_local_source_inputs(self) -> None:
         """Real GitHub selection script rejects any dirty direct producer or policy."""
         import os
@@ -1522,6 +1616,7 @@ exit 0
         selected_readset = (
             ".github/workflows/ci.yml",
             "tools/repo/ci_owner_shards.py",
+            "tools/repo/ci_mise_source_witness.py",
             "tools/repo/selector_source_contract.py",
             "tools/repo/ci_pr_execution_range.py",
             "services/gateway/tests/test_pg_real_runtime_owner.py",

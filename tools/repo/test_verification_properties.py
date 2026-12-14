@@ -127,6 +127,30 @@ def test_path_alias_preserves_consumer_selection(paths, aliases):
     assert selection(list(reversed(current))) == expected
 
 
+@settings(max_examples=50, deadline=None, derandomize=True)
+@given(st.lists(st.sampled_from(PATH_CASES), min_size=1, max_size=4, unique=True),
+       st.sets(st.sampled_from(("apps", "packages", "services")), min_size=1))
+def test_isolated_verifiers_extend_impact_without_changing_other_consumers(paths, groups):
+    # The OrdivonR21.impact_add_closed_roots case with no new dependency seams.
+    selector = convergence_plan.affected_owners
+    old = selector.OWNERS
+    added = tuple(
+        selector.Owner(f"//{g}/probe", f"{g}/probe/", f"//{g}/probe:verify", f"//{g}/probe:verify")
+        for g in sorted(groups)
+    )
+    original = convergence_plan.build_plan(changed_files=paths, owners=old)
+    extended = convergence_plan.build_plan(
+        changed_files=paths + [p.root + "mise.toml" for p in added], owners=old + added,
+    )
+    assert extended["verificationOwners"] == sorted(
+        original["verificationOwners"] + [p.name for p in added]
+    )
+    assert Counter(extended["queueVerifyTasks"]) == Counter(
+        original["queueVerifyTasks"] + [p.queue_task for p in added]
+    )
+    assert extended["taskLocalTestConsumers"] == original["taskLocalTestConsumers"]
+
+
 @settings(max_examples=160, deadline=None, derandomize=True)
 @given(st.lists(st.sampled_from(TASKS), unique=True),
        st.integers(min_value=1, max_value=ci_owner_shards.MAX_SHARDS),

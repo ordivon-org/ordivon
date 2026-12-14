@@ -17,10 +17,10 @@ from tempfile import TemporaryFile
 from typing import TypeGuard
 
 if __package__:
-    from .affected_owners import Owner, parse_owners
+    from .affected_owners import Owner, parse_owners, verification_projects
     from .source_content_facets import _source_git_env, current_tree
 else:
-    from affected_owners import Owner, parse_owners
+    from affected_owners import Owner, parse_owners, verification_projects
     from source_content_facets import _source_git_env, current_tree
 
 HEADER = "__ORDIVON_HISTORY_RECORD__"
@@ -37,10 +37,11 @@ def git(repo: Path, *args: str) -> str:
 
 
 def source_owners(repo: Path, canonical_revision: str) -> tuple[Owner, ...]:
-    """Read the canonical typed Owner manifest from the exact source cut."""
+    """Bind declared and discovered verification roots to the same exact source cut."""
     exact_manifest = git(repo, "--no-replace-objects", "show", canonical_revision + ":tools/repo/owners.toml")
     # Git text uses surrogateescape for filenames; the manifest itself is UTF-8.
-    return parse_owners(exact_manifest.encode("utf-8", errors="surrogateescape").decode("utf-8"))
+    declared = parse_owners(exact_manifest.encode("utf-8", errors="surrogateescape").decode("utf-8"))
+    return verification_projects(repo, canonical_revision, owners=declared)
 
 
 def owner_regions(registered: tuple[Owner, ...]) -> list[tuple[str, str]]:

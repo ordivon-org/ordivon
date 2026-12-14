@@ -268,7 +268,8 @@ def add_current_owner_source_zones(zones: list[dict], owner_manifest: dict,
         if (not isinstance(root, str) or not root.endswith("/")
             or root.startswith("/") or ".." in root.split("/")
             or "\\" in root or "//" in root
-            or not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9-]*", name)):
+            or not isinstance(name, str)
+            or (name != "//" + root[:-1] and not re.fullmatch(r"[a-z][a-z0-9-]*", name))):
             raise ValueError("noncanonical source owner root/name")
         # Only add a source-only label if existing historical/migration
         # regions leave an actual tracked file under this owner unclassified.
@@ -277,8 +278,8 @@ def add_current_owner_source_zones(zones: list[dict], owner_manifest: dict,
             for zone in zones
         ) for path in current_paths)
         if uncovered:
-            zones.append({"legacyName": None, "sourcePrefix": root,
-                          "sourceRef": "zone/registered-source-owner-" + name})
+            label = root[:-1] if name.startswith("//") else "registered-source-owner-" + name
+            zones.append({"legacyName": None, "sourcePrefix": root, "sourceRef": "zone/" + label})
 
 
 def validate_specific_aliases(specific: list[dict]) -> None:
@@ -296,8 +297,10 @@ def validate_specific_aliases(specific: list[dict]) -> None:
 
 def compile_projection(repo: Path, cut: str) -> dict:
     if __package__:
+        from .affected_owners import verification_manifest
         from .selector_source_contract import deployed_source_moves
     else:
+        from affected_owners import verification_manifest
         from selector_source_contract import deployed_source_moves
 
     rows=exact_tree(repo,cut)
@@ -392,7 +395,7 @@ def compile_projection(repo: Path, cut: str) -> dict:
     current_owner_manifest = tomllib.loads(git(
         "show", cut+":tools/repo/owners.toml", repo=repo
     ).decode("utf8"))
-    add_current_owner_source_zones(zones, current_owner_manifest, current_paths)
+    add_current_owner_source_zones(zones, verification_manifest(repo, cut, current_owner_manifest), current_paths)
     validate_specific_aliases(specific)
     oids=sorted({x["blobOid"] for x in rows if x["objectType"]=="blob"})
     sizes=batch_sizes(repo,oids)

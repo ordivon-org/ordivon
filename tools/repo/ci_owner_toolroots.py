@@ -18,12 +18,16 @@ from typing import Callable
 ManifestReader = Callable[[str], dict | None]
 
 
-def validate_tasks(tasks: object, by_task: dict[str, str]) -> None:
+def _task_list(tasks: object) -> list[str]:
     if not isinstance(tasks, list) or not all(isinstance(t, str) for t in tasks):
         raise ValueError("invalid selected Owner task list")
     if len(tasks) != len(set(tasks)):
         raise ValueError("duplicate selected Owner task")
-    if set(tasks) - by_task.keys():
+    return tasks
+
+
+def validate_tasks(tasks: object, by_task: dict[str, str]) -> None:
+    if set(_task_list(tasks)) - by_task.keys():
         raise ValueError("unregistered selected Owner task")
 
 
@@ -47,7 +51,7 @@ def project(tasks: object, by_task: dict[str, str], read: ManifestReader) -> lis
         return manifest
 
     for task in tasks:
-        manifest = include(by_task[task])
+        manifest = include(by_task[task], required=task.startswith("//"))
         if manifest is None:
             continue
         native_tasks = manifest.get("tasks", {})
@@ -104,9 +108,10 @@ def main() -> int:
         ).strip()
         if os.environ.get("GITHUB_SHA", head) != head:
             raise ValueError("checkout differs from provider GITHUB_SHA")
-        from affected_owners import OWNERS
-        tasks = json.loads(os.environ["OWNER_TASKS_JSON"])
-        by_task = {owner.queue_task: owner.root.rstrip("/") for owner in OWNERS}
+        from affected_owners import projects_for_tasks
+        tasks = _task_list(json.loads(os.environ["OWNER_TASKS_JSON"]))
+        projects = projects_for_tasks(tasks, repo, head)
+        by_task = {project.queue_task: project.root.rstrip("/") for project in projects}
         validate_tasks(tasks, by_task)
 
         # project() reads only selected manifests and these two explicit
