@@ -24,6 +24,9 @@ DEPENDENCY_PATH = Path(__file__).with_name("dependency_contracts.toml")
 ROOT_TASKS_PATH = Path(__file__).resolve().parents[2] / "mise.toml"
 
 
+_TLA_TOOL_INPUTS = ("services/runtime/formal/toolchain.lock.json", "services/runtime/scripts/tla-formal")
+
+
 # gatewayOwnerObservationFormal drives the whole gateway:formal:verify suite.
 # Keep its inputs independent of worktree existence: a deleted model or
 # counterexample must select the same checker as a modification.
@@ -39,7 +42,7 @@ _GATEWAY_OBSERVATION_INPUTS = {
     "services/gateway/src/ordivon_gateway/logic/runtime_status.py",
     "services/gateway/src/ordivon_gateway/capabilities/discovery.py",
     "services/gateway/src/ordivon_gateway/capabilities/owner_observation.py",
-    "services/runtime/formal/toolchain.lock.json", "services/runtime/scripts/tla-formal",
+    *_TLA_TOOL_INPUTS,
     "mise.toml", ".github/workflows/ci.yml", "tools/repo/convergence_plan.py",
 }
 
@@ -129,6 +132,8 @@ def load_dependency_graph(
             )
             if declared not in approved_tool_consumers:
                 raise ValueError("unapproved upstream toolchain-only seam")
+            if test_only_consumers is not None:
+                test_only_consumers.extend((left, right, tool, "PATH") for tool in _TLA_TOOL_INPUTS)
             continue
         if seam.get("kind") == "RESEARCH_SOURCE_PROJECTION":
             # A pinned source-corpus citation is not an executable or runtime

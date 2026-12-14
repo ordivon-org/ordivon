@@ -2390,6 +2390,31 @@ class ConvergencePlanTests(unittest.TestCase):
         self.assertEqual(runtime["verificationOwners"], ["//packages/composition", "//services/runtime"])
         self.assertEqual(runtime["taskLocalTestConsumers"], ["//packages/composition"])
 
+    def test_pinned_tool_changes_select_only_their_real_queue_consumers(self) -> None:
+        # Directory and command evidence are independent of dependency graph construction.
+        repo = MODULE_PATH.parents[2]
+        inputs = ["services/runtime/scripts/tla-formal", "services/runtime/formal/toolchain.lock.json"]
+        self.assertIn('LOCK="$ROOT/formal/toolchain.lock.json"', (repo / inputs[0]).read_text())
+        consumers = set()
+        for directory, role in (("services/harness", "queue"), ("packages/composition", "verify")):
+            tasks = tomllib.loads((repo / directory / "mise.toml").read_text())["tasks"]
+            self.assertIn("mise run formal:verify", tasks[role]["run"])
+            self.assertIn('scripts/tla-formal" ensure', tasks["formal:verify"]["run"])
+            consumers.add("//" + directory)
+        for paths in ([inputs[0]], [inputs[1]], inputs, list(reversed(inputs))):
+            with self.subTest(paths=paths):
+                plan = MODULE.build_plan(changed_files=paths)
+                self.assertEqual(set(plan["taskLocalTestConsumers"]), consumers)
+                self.assertEqual(sorted(plan["queueVerifyTasks"]), [
+                    "//packages/composition:verify", "//services/harness:queue",
+                    "//services/runtime:verify", "gateway:verify",
+                ])
+                self.assertTrue(plan["gatewayOwnerObservationFormal"])
+        for path in inputs:
+            adjacent = MODULE.build_plan(changed_files=[path + ".bak"])
+            self.assertNotIn("//services/harness:queue", adjacent["queueVerifyTasks"])
+            self.assertFalse(adjacent["gatewayOwnerObservationFormal"])
+
     def test_formal_toolchain_exception_rejects_unapproved_consumer_paths(self) -> None:
         """The tool-only exemption is an exact named file, not owner authority."""
         policy = MODULE.DEPENDENCY_PATH.read_text(encoding="utf-8")
