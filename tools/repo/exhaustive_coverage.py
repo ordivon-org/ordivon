@@ -17,6 +17,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -24,6 +25,8 @@ from typing import Literal, TypedDict
 if __package__:
     from .selector_source_contract import matches_source_path, source_partition
 else:
+    if __name__ == "__main__" and sys.flags.safe_path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
     from selector_source_contract import matches_source_path, source_partition
 
 
@@ -2354,8 +2357,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    import sys
-
-    if not __package__ and sys.flags.safe_path:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
     raise SystemExit(main())
