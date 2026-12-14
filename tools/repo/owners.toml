@@ -110,6 +110,11 @@ name = "chaoxing-autosign"
 root = "apps/chaoxing-autosign/"
 verify_task = "chaoxing:verify"
 
+[[owners]]
+name = "experimental-episode-store"
+root = "studies/experimental-episodes/episode-store/"
+verify_task = "experimental-episodes:verify"
+
 # All project Skills are advisory source content.
 [[source_regions]]
 name = "agent-method-content"
@@ -160,10 +165,6 @@ paths = ["studies/data-lifecycle/"]
 [[source_regions]]
 name = "experimental-episode-study"
 paths = ["studies/experimental-episodes/experiments/", "studies/experimental-episodes/evidence/"]
-
-[[source_regions]]
-name = "experimental-episode-store"
-paths = ["studies/experimental-episodes/episode-store/"]
 
 [[source_regions]]
 name = "catalog-contract-tests"

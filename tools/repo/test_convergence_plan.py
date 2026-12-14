@@ -61,6 +61,52 @@ class GatewayObservationSelectionTests(unittest.TestCase):
                     self.assertIn("gateway:verify", plan["queueVerifyTasks"])
 
 
+    def test_source_explanation_preserves_exact_gateway_checker_decision(self):
+        cut = MODULE._git("rev-parse", "HEAD")
+        for name, want in (("GatewayRoutingR1.tla", True), ("Other.cfg", False)):
+            plan = MODULE.build_plan(changed_files=["services/gateway/formal/" + name])
+            with self.subTest(name=name):
+                result = MODULE.explain_source_impacts(plan, source_cut=cut)
+                self.assertIs(result.get("gatewayOwnerObservationFormal"), want)
+                self.assertEqual(result["queueVerifyTasks"], ["gateway:verify"])
+                self.assertEqual(result["verificationStanding"], "REQUIRED_NOT_EXECUTED_BY_PROJECTION")
+            for value in (not want, int(want), None):
+                with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                    MODULE.explain_source_impacts(
+                        dict(plan, gatewayOwnerObservationFormal=value), source_cut=cut
+                    )
+
+
+class EpisodeVerificationSelectionTests(unittest.TestCase):
+    def test_episode_verifier_follows_package_and_consumed_data_not_the_entire_study(self):
+        root = "studies/experimental-episodes/"
+        task = "experimental-episodes:verify"
+        for path in (
+            root + "episode-store/pyproject.toml",
+            root + "episode-store/tests/test_ingest_contract.py",
+            root + "episode-store/src/ordivon_experimental_episode_store/ingest.py",
+            root + "evidence/acceptance/experimental-episode-rw5-bindings.json",
+            root + "evidence/corpus-r1/manifest.json",
+            root + "evidence/data-products/experimental-episode-analysis-r1/receipt.json",
+            "catalogs/data-products/experimental-episode-corpus-r1/odcs.json",
+            "studies/data-lifecycle/evidence/data-products-r2/federated-catalog.dcat.jsonld",
+            "capabilities/artifact/artifact-delivery/shadow-contracts/dataset-contract-v1.schema.json",
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertEqual(plan["queueVerifyTasks"].count(task), 1)
+                self.assertNotIn(task + ":postgres", plan["queueVerifyTasks"])
+        for path in (
+            root + "experiments/evidence-consumer-pilot-r1/pilot.py",
+            root + "evidence/analysis/experimental-system-analysis-r1.json",
+            root + "evidence/corpus-r1/manifest.json.bak",
+            "services/runtime/crates/ordivon-runtime-core/src/lib.rs",
+            "catalogs/data-products/unrelated/odcs.json",
+        ):
+            with self.subTest(path=path):
+                self.assertNotIn(task, MODULE.build_plan(changed_files=[path])["queueVerifyTasks"])
+
+
 class CandidateSourceRedundancyTests(unittest.TestCase):
     """Independent immutable-Git oracle; no operational deletion side effects."""
 

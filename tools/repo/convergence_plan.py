@@ -618,6 +618,10 @@ def explain_source_impacts(
     ):
         if plan.get(name) != canonical[name]:
             raise ValueError("noncanonical source impact: changed-path verification selection")
+    # A false/missing flag (or integer 1 equal to True) can silently drop the
+    # additional Gateway checker while every ordinary queue task still agrees.
+    if plan.get("gatewayOwnerObservationFormal") is not canonical["gatewayOwnerObservationFormal"]:
+        raise ValueError("noncanonical Gateway checker selection")
     inventory = source_tools.classification(repo, cut)
     problems = source_tools.derived_problem_legos(inventory, repo=repo)
     indexed = {row["path"]: row for row in inventory["sourcePaths"]}
@@ -680,6 +684,7 @@ def explain_source_impacts(
         "directOwners": plan["directOwners"],
         "verificationOwners": verify_owners,
         "queueVerifyTasks": queue_tasks,
+        "gatewayOwnerObservationFormal": canonical["gatewayOwnerObservationFormal"],
         # R2.1 nonvacuity: an empty scoped task set is not a required
         # unexecuted task. It still cannot certify globally absent consumers.
         "verificationStanding": (
