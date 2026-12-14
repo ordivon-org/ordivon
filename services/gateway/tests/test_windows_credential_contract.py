@@ -32,10 +32,22 @@ def test_windows_credential_materializer_requires_stopped_candidate() -> None:
 
 def test_windows_credential_materializer_protects_exact_principals() -> None:
     text = MATERIALIZER.read_text(encoding="utf-8")
-    assert "'/inheritance:r'" in text
-    assert "'*S-1-5-18:(F)'" in text
-    assert "'*S-1-5-32-544:(F)'" in text
-    assert '"*$($ServiceSid):(R)"' in text
+    assert "$acl.SetAccessRuleProtection($true, $false)" in text
+    assert "'S-1-5-18' = [System.Security.AccessControl.FileSystemRights]::FullControl" in text
+    assert "'S-1-5-32-544' = [System.Security.AccessControl.FileSystemRights]::FullControl" in text
+    assert (
+        "$serviceSid = [System.Security.AccessControl.FileSystemRights]'Read, Synchronize'" in text
+    )
+    assert "$rule.FileSystemRights -ne $Rights[$sid]" in text
+    assert "$rule.AccessControlType -ne 'Allow'" in text
+    create = text.index("New-Item -ItemType File -Path $tmp")
+    install = text.index("Set-NewCredentialAcl -Path $tmp")
+    before = text.index("Assert-CredentialAcl -Path $tmp")
+    write = text.index("WriteAllBytes")
+    after = text.index("Assert-CredentialAcl -Path $tmp", write)
+    move = text.index("Move-Item -LiteralPath $tmp")
+    final = text.index("Assert-CredentialAcl -Path $destination")
+    assert create < install < before < write < after < move < final
     assert "credential ACL principal set mismatch" in text
     assert "IsInherited" in text
 
