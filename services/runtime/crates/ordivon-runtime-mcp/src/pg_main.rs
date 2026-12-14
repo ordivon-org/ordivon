@@ -96,6 +96,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     #[cfg(target_os = "linux")]
+    if std::env::args().skip(1).eq(["--storage-pressure-registry"]) {
+        // Only the existing local operator's explicit PG connection is used.
+        // Do not print a driver/configuration error containing connection details.
+        let observe = || -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+            let dsn = std::env::var("ORDIVON_PG_DSN")?;
+            let schema = std::env::var("ORDIVON_PG_SCHEMA")?;
+            let source = std::env::var("ORDIVON_PG_SOURCE_SHA256")?;
+            Ok(ordivon_runtime_core::PgRuntime::observe_registry_pressure(
+                &dsn, &schema, &source,
+            )?)
+        };
+        let observation =
+            observe().map_err(|_| "qualified PostgreSQL pressure observation unavailable")?;
+        println!("{}", serde_json::to_string(&observation)?);
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
     if std::env::args().skip(1).eq(["--storage-pressure-plan"]) {
         use std::io::Read;
         let mut bytes = Vec::new();

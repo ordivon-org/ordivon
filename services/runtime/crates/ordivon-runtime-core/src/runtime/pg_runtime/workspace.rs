@@ -230,6 +230,73 @@ impl PgWorkspaceGetResult {
 }
 
 impl PgRuntime {
+    /// Local read-only registry pressure observation. Count the same protected
+    /// Jobs as Workspace get/list/close, across every principal in one PG cut.
+    /// This is not a physical settlement certificate or maintenance permission.
+    pub fn observe_registry_pressure(
+        dsn: &str,
+        schema: &str,
+        expected_source: &str,
+    ) -> RuntimeResult<serde_json::Value> {
+        let mut db = PgAdmissionStore::connect(dsn, schema).map_err(pg)?;
+        let mut tx = db
+            .client
+            .build_transaction()
+            .isolation_level(postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .map_err(io)?;
+        tx.batch_execute("SET LOCAL statement_timeout = '5000ms'")
+            .map_err(io)?;
+        let writer = tx.query_opt(
+            "SELECT state,source_sha256,promotion_allowed FROM _stage_control WHERE id='source'",
+            &[],
+        ).map_err(io)?;
+        if !writer.is_some_and(|row| {
+            row.get::<_, String>(0) == "QUALIFIED_WRITER"
+                && row.get::<_, String>(1) == expected_source
+                && row.get::<_, bool>(2)
+        }) {
+            return Err(error("PG pressure writer not qualified"));
+        }
+        crate::pg_admission::require_pg_writer_epoch(&mut tx, expected_source, false)
+            .map_err(pg)?;
+        let epoch: String = tx
+            .query_one(
+                "SELECT source_sha256 FROM _stage_control WHERE id='epoch'",
+                &[],
+            )
+            .map_err(io)?
+            .get(0);
+        let counts = tx.query_one(
+            "SELECT
+                (SELECT COUNT(*) FROM jobs),
+                (SELECT COUNT(*) FROM jobs WHERE resolution IS NULL OR current_attempt_id IS NOT NULL),
+                (SELECT COUNT(*) FROM workspace_consumer_claims WHERE state='held'),
+                (SELECT COUNT(*) FROM concurrency_reservations WHERE state='active'),
+                (SELECT COUNT(*) FROM concurrency_reservations WHERE state='held_orphaned'),
+                (SELECT COUNT(*) FROM attempts WHERE finished_at_ms IS NULL
+                    AND state IN ('starting','stopping','recovering'))",
+            &[],
+        ).map_err(io)?;
+        let protected: i64 = tx
+            .query_one(&workspace_consumer_sql("count(*)", "TRUE", ""), &[])
+            .map_err(io)?
+            .get(0);
+        tx.commit().map_err(io)?;
+        Ok(json!({
+            "backend": "postgresql",
+            "writerEpoch": epoch,
+            "jobsTotal": counts.get::<_, i64>(0),
+            "unresolvedJobs": counts.get::<_, i64>(1),
+            "heldWorkspaceClaims": counts.get::<_, i64>(2),
+            "activeReservations": counts.get::<_, i64>(3),
+            "heldReservations": counts.get::<_, i64>(4),
+            "unfinishedTransitionAttempts": counts.get::<_, i64>(5),
+            "protectedJobs": protected,
+        }))
+    }
+
     /// Common qualified, lock-ordered transaction for every Workspace write.
     /// Do not take a SERIALIZABLE/REPEATABLE READ snapshot while *waiting* on
     /// the global advisory lock: it can predate a completed Job admission.

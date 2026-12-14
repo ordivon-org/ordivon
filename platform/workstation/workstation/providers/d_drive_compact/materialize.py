@@ -169,6 +169,13 @@ def _pressure(pressure: dict, invalid: list[str]) -> dict:
                 invalid.append(f"pressure.{name}")
         if not invalid and result["unresolvedJobs"] > result["jobsTotal"]:
             invalid.append("pressure.unresolvedJobsExceedsTotal")
+    if "protectedJobs" in signal:
+        protected = signal["protectedJobs"]
+        if (not _count(protected) or not all(name in result for name in roots)
+                or not result["unresolvedJobs"] <= protected <= result.get("jobsTotal", -1)):
+            invalid.append("pressure.protectedJobs")
+        else:
+            result["protectedJobs"] = protected
     return {} if invalid else result
 
 
@@ -181,9 +188,11 @@ def pg_blockers(observations: dict) -> dict:
     pressure = _pressure(_object(observations.get("pressure")), pressure_errors)
     if not {"unresolvedJobs", "heldWorkspaceClaims"} <= pressure.keys():
         gaps.append("globalPendingJobsAndClaims")
+    if "protectedJobs" not in pressure:
+        gaps.append("globalWorkspaceProtectionRoots")
     blockers = {k: pressure[k] for k in ("activeReservations", "heldReservations",
                                         "unfinishedTransitionAttempts", "unresolvedJobs",
-                                        "heldWorkspaceClaims") if pressure.get(k)}
+                                        "heldWorkspaceClaims", "protectedJobs") if pressure.get(k)}
     # Runtime job.list returns a principal-scoped PgSettlement projection, NOT
     # a global census. Its current wire schema exports neither epoch nor principal.
     page = _object(observations.get("jobList"))
