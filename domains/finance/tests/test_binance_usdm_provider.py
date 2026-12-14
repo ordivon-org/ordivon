@@ -212,14 +212,55 @@ def test_private_provider_uses_signed_user_data_read_truth():
     assert private["executionAdmitted"] is False
 
 
+@pytest.mark.parametrize("error", (ConnectionError, TimeoutError, ValueError))
+def test_private_read_failures_only_retain_the_exception_class(error):
+    from ordivon_capital.trading import binance_usdm_private_capture as observer
+
+    def failed():
+        raise error("SYNTHETIC_PRIVATE_DETAIL")
+
+    call = observer._call("account_information_v3", failed)
+    assert call == {"ok": False, "errorType": error.__name__}
+    legacy = {**call, "error": {"cause": ["SYNTHETIC_PRIVATE_DETAIL"]}}
+    summary = observer.qualification_summary({"calls": {"account_information_v3": legacy}})
+    assert summary["callStatus"]["account_information_v3"] == call
+
+
+@pytest.mark.parametrize("malformed", ("PRIVATE_TEXT", {"message": "PRIVATE_TEXT"}, ["PRIVATE_TEXT"]))
+def test_legacy_summary_never_forwards_untyped_errors_or_failed_account_fields(malformed):
+    from ordivon_capital.trading.binance_usdm_private_capture import qualification_summary
+
+    legacy = {
+        "ok": False,
+        "errorType": malformed,
+        "error": malformed,
+        "data": {"can_trade": malformed},
+    }
+    summary = qualification_summary({"calls": {
+        "futures_account_configuration": legacy,
+        "get_current_multi_assets_mode": {"ok": True, "data": {"multi_assets_margin": malformed}},
+        "get_current_position_mode": {"ok": True, "data": {"dual_side_position": malformed}},
+    }})
+    assert "PRIVATE_TEXT" not in json.dumps(summary)
+    assert summary["accountConfigurationObserved"] is False
+    assert summary["accountCanTradeProviderField"] is None
+
+
 @pytest.mark.provider_qualification
 def test_private_readonly_preflight_is_credential_free():
-    p = subprocess.run(
+    result = subprocess.run(
         [str(ROOT / "scripts/check-binance-usdm-private-readonly-preflight")],
         cwd=ROOT,
-        text=True,
         capture_output=True,
         check=True,
+        timeout=20,
     )
-    assert "credentialsLoaded=false" in p.stdout
-    assert "GET-only" in p.stdout
+    receipt = json.loads(result.stdout)
+    assert receipt.pop("offlineSignedGets") in (12, 13)  # wallet SDK optional
+    assert receipt == {
+        "publicRead": "NOT_REQUESTED",
+        "runtimeObserverFiles": "NOT_CHECKED",
+        "privateRequestSent": False,
+        "liveCredentialsLoaded": False,
+        "externalFinancialWriteAttempted": False,
+    }

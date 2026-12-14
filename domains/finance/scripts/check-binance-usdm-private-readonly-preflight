@@ -1,59 +1,144 @@
-#!/usr/bin/env bash
-set -euo pipefail
-repo="$(cd "$(dirname "$0")/.." && pwd)"
-py=/root/external/binance-sdk-usdm/17.4.0/.venv/bin/python
+#!/root/external/binance-sdk-usdm/17.4.0/.venv/bin/python -I
+"""Observe real SDK requests without sending one. Optionally check public connectivity."""
 
-"$py" - <<'PY'
-import importlib.metadata as m
-from binance_common.configuration import ConfigurationRestAPI
-from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import DerivativesTradingUsdsFutures
-
-assert m.version('binance-sdk-derivatives-trading-usds-futures') == '17.4.0'
-
-usdm=DerivativesTradingUsdsFutures(config_rest_api=ConfigurationRestAPI(api_key='',api_secret='')).rest_api
-
-required={
-'account_information_v3','futures_account_balance_v3','futures_account_configuration',
-'get_current_multi_assets_mode','get_current_position_mode','notional_and_leverage_brackets',
-'position_adl_quantile_estimation','position_information_v3','current_all_open_orders','account_trade_list'
-}
-missing=sorted(required-set(dir(usdm)))
-if missing:
-    raise SystemExit(f'missing USD-M read methods: {missing}')
-print('PASS official Binance USD-M private GET surfaces; credentialsLoaded=false networkCalled=false')
-PY
-
-python3 - "$repo/src/ordivon_capital/trading/binance_usdm_private_capture.py" <<'PY'
-from pathlib import Path
+import argparse
+import json
+import os
+import subprocess
 import sys
-s=Path(sys.argv[1]).read_text()
-required=(
- 'usdm.account_information_v3',
- 'usdm.futures_account_balance_v3',
- 'usdm.futures_account_configuration',
- 'usdm.get_current_multi_assets_mode',
- 'usdm.get_current_position_mode',
- 'usdm.notional_and_leverage_brackets',
- 'usdm.position_adl_quantile_estimation',
- 'usdm.position_information_v3',
- 'usdm.current_all_open_orders',
- 'usdm.account_trade_list',
-)
-for token in required:
-    assert token in s, token
-forbidden=(
- '.new_order(',
- '.cancel_',
- '.modify_',
- '.change_initial_leverage(',
- '.change_margin_type(',
- '.change_position_mode(',
- '.change_multi_assets_mode(',
- '/root/.config/ordivon/secrets/binance',
- 'stock/contract',
-)
-for token in forbidden:
-    assert token not in s, token
-assert '/run/ordivon/inputs/binance-observer' in s
-print('PASS private observer source is GET-only and bound-input-only')
-PY
+from base64 import b64decode
+from collections import Counter
+from importlib.metadata import version
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+from Crypto.PublicKey import ECC
+from Crypto.Signature import eddsa
+from requests import Response, Session
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from ordivon_capital.trading import binance_usdm_private_capture as observer  # noqa: E402
+
+
+def offline_signed_gets():
+    providers = json.loads((ROOT / "config/capability_dependencies.json").read_text())[
+        "capabilities"
+    ]
+    usdm = providers["binanceUsdmFutures"]
+    assert version(usdm["package"]) == usdm["version"]
+    key = ECC.generate(curve="Ed25519")
+    verifier = eddsa.new(key.public_key(), "rfc8032")
+    response = Response()
+    response.headers["Content-Type"] = "application/json"
+    with (
+        TemporaryDirectory() as directory,
+        patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": directory}, clear=True),
+        patch.object(Session, "send", autospec=True, return_value=response) as send,
+    ):
+        root = Path(directory)
+        (root / "api_key").write_text("synthetic")
+        (root / "private.pem").write_text(key.export_key(format="PEM"))
+        assert observer._bound_directory() == root
+        response.status_code, response._content = 200, b'{"canTrade":false}'
+        assert observer._read_access_standing(root) == "SIGNED_READ_CONFIRMED"
+        send.assert_called_once()
+        session, request = send.call_args.args
+        assert not session.trust_env and session.max_redirects == 0
+        assert urlsplit(request.url).path == "/fapi/v1/accountConfig"
+
+        response.status_code, response._content = 401, b'{"msg":"DO_NOT_EMIT","code":-2015}'
+        snapshot = observer.capture(symbol="BTCUSDT", credential_dir=root, client_order_id="test")
+        assert snapshot["standing"] == "USER_DATA_GET_FAILED"
+        assert all(c["errorType"] == "UnauthorizedError" for c in snapshot["calls"].values())
+        assert "DO_NOT_EMIT" not in json.dumps([snapshot, observer.qualification_summary(snapshot)])
+
+    routes = json.loads((ROOT / "config/network_v2_public_data.json").read_text())["authorities"]
+    paths = Counter()
+    for call in send.call_args_list:
+        request = call.args[1]
+        url = urlsplit(request.url)
+        route = routes["binanceWalletRest" if url.path.startswith("/sapi/") else "binanceUsdmRest"]
+        assert request.method == "GET" and url.scheme == "https" and url.netloc == route["host"]
+        assert call.kwargs["proxies"]["https"] == route["proxy"]
+        assert request.headers["X-MBX-APIKEY"] == "synthetic"
+        query = parse_qs(url.query)
+        assert query["recvWindow"] == ["5000"] and len(query["timestamp"]) == 1
+        (signature,) = query["signature"]
+        verifier.verify(url.query.rpartition("&signature=")[0].encode(), b64decode(signature))
+        paths[url.path] += 1
+    # Wallet permissions are an adjunct, not a prerequisite for a USD-M account read.
+    if snapshot["credentialRestrictions"].get("reason") != "OFFICIAL_WALLET_SDK_UNAVAILABLE":
+        wallet = providers["binanceWallet"]
+        assert version(wallet["package"]) == wallet["version"]
+        assert paths.pop("/sapi/v1/account/apiRestrictions") == 1
+    assert paths == Counter(
+        [
+            "/fapi/v1/accountConfig",
+            "/fapi/v1/accountConfig",
+            "/fapi/v3/account",
+            "/fapi/v3/balance",
+            "/fapi/v1/multiAssetsMargin",
+            "/fapi/v1/positionSide/dual",
+            "/fapi/v1/leverageBracket",
+            "/fapi/v1/adlQuantile",
+            "/fapi/v3/positionRisk",
+            "/fapi/v1/openOrders",
+            "/fapi/v1/userTrades",
+            "/fapi/v1/order",
+        ]
+    )
+    return send.call_count
+
+
+def main():
+    if not __debug__:
+        sys.exit("Preflight requires Python assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check-public",
+        action="store_true",
+        help="run the existing public capture and check bound filenames only",
+    )
+    args = parser.parse_args()
+    report = dict(
+        offlineSignedGets=offline_signed_gets(),
+        publicRead="NOT_REQUESTED",
+        runtimeObserverFiles="NOT_CHECKED",
+        privateRequestSent=False,
+        liveCredentialsLoaded=False,
+        externalFinancialWriteAttempted=False,
+    )
+    if args.check_public:
+        try:
+            observer._observer_files(observer._bound_directory())
+            report["runtimeObserverFiles"] = "PRESENT_NOT_VALIDATED"
+        except OSError, observer.BinanceUsdmPrivateCaptureError:
+            report["runtimeObserverFiles"] = "UNAVAILABLE"
+        try:
+            capture = subprocess.run(
+                [ROOT / "scripts/capture-binance-usdm-public-r1"],
+                capture_output=True,
+                check=True,
+                timeout=60,
+            )
+            receipt = json.loads(capture.stdout)
+        except OSError, ValueError, subprocess.SubprocessError:
+            receipt = None
+        observed = (
+            isinstance(receipt, dict)
+            and receipt.get("kind") == "ordivon.capital.markets.binance-usdm-public-capture"
+            and receipt.get("credentialsLoaded") is False
+            and receipt.get("privateAccountDataUsed") is False
+            and receipt.get("externalFinancialWriteAttempted") is False
+            and type(receipt.get("observedAtMs")) is int
+        )
+        report["publicRead"] = "CONFIRMED" if observed else "NOT_CONFIRMED"
+    print(json.dumps(report, sort_keys=True))
+    return 3 if report["publicRead"] == "NOT_CONFIRMED" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

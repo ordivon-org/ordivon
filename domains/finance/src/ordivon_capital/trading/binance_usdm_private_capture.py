@@ -15,15 +15,44 @@ class BinanceUsdmPrivateCaptureError(RuntimeError):
     pass
 
 
+_READ_FAILURES = {
+    "UnauthorizedError": "SIGNED_REQUEST_UNAUTHORIZED",
+    "ForbiddenError": "SIGNED_REQUEST_FORBIDDEN",
+    "NetworkError": "SIGNED_READ_NETWORK_FAILED",
+    "TooManyRequestsError": "SIGNED_REQUEST_RATE_LIMITED",
+    "RateLimitBanError": "SIGNED_REQUEST_RATE_LIMITED",
+    "BadRequestError": "SIGNED_REQUEST_REJECTED",
+    "ServerError": "SIGNED_READ_PROVIDER_FAILED",
+    "ConnectionError": "SIGNED_READ_NETWORK_FAILED",
+    "TimeoutError": "SIGNED_READ_NETWORK_FAILED",
+}
+
+
+def _error_type(value: Any) -> str:
+    # Historical snapshots may contain raw provider text even in the error slot.
+    if isinstance(value, str) and (value in _READ_FAILURES or value in {"ValueError", "TypeError"}):
+        return value
+    return "Exception"
+
+
 def _call(name: str, fn: Callable[..., Any], **kwargs: Any) -> dict[str, Any]:
     try:
         return {"ok": True, "data": unwrap_sdk_oneof(fn(**kwargs).data())}
     except Exception as exc:
-        return {
-            "ok": False,
-            "errorType": type(exc).__name__,
-            "error": str(exc)[:1000],
-        }
+        # Transport errors can contain a complete signed URL or provider response.
+        return {"ok": False, "errorType": _error_type(type(exc).__name__)}
+
+
+def _bound_directory() -> Path:
+    return Path(os.environ.get("CREDENTIALS_DIRECTORY") or "/run/ordivon/inputs/binance-observer")
+
+
+def _observer_files(credential_dir: Path) -> tuple[Path, Path]:
+    api_key_path = credential_dir / "api_key"
+    private_key_path = credential_dir / "private.pem"
+    if not api_key_path.is_file() or not private_key_path.is_file():
+        raise BinanceUsdmPrivateCaptureError("bound observer credential files are missing")
+    return api_key_path, private_key_path
 
 
 def _open_observer(
@@ -38,10 +67,7 @@ def _open_observer(
         DerivativesTradingUsdsFutures,
     )
 
-    api_key_path = credential_dir / "api_key"
-    private_key_path = credential_dir / "private.pem"
-    if not api_key_path.is_file() or not private_key_path.is_file():
-        raise BinanceUsdmPrivateCaptureError("bound observer credential files are missing")
+    api_key_path, private_key_path = _observer_files(credential_dir)
 
     api_key = api_key_path.read_text().strip()
     private_key = private_key_path.read_bytes()
@@ -100,15 +126,7 @@ def _read_access_standing(bound: Path) -> str:
                 return "SIGNED_READ_CONFIRMED"
         return "SIGNED_READ_RESPONSE_UNRECOGNIZED"
     except Exception as exc:
-        return {
-            "UnauthorizedError": "SIGNED_REQUEST_UNAUTHORIZED",
-            "ForbiddenError": "SIGNED_REQUEST_FORBIDDEN",
-            "NetworkError": "SIGNED_READ_NETWORK_FAILED",
-            "TooManyRequestsError": "SIGNED_REQUEST_RATE_LIMITED",
-            "RateLimitBanError": "SIGNED_REQUEST_RATE_LIMITED",
-            "BadRequestError": "SIGNED_REQUEST_REJECTED",
-            "ServerError": "SIGNED_READ_PROVIDER_FAILED",
-        }.get(type(exc).__name__, "SIGNED_READ_NOT_CONFIRMED")
+        return _READ_FAILURES.get(type(exc).__name__, "SIGNED_READ_NOT_CONFIRMED")
 
 
 def _query_order_exact(
@@ -333,16 +351,25 @@ def capture(
 
 def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
     calls = result.get("calls") or {}
-    position_data = unwrap_sdk_oneof((calls.get("position_information_v3") or {}).get("data"))
-    positions = position_data if isinstance(position_data, list) else []
-    orders_data = (calls.get("current_all_open_orders") or {}).get("data")
-    orders = orders_data if isinstance(orders_data, list) else []
-    trades_data = (calls.get("account_trade_list") or {}).get("data")
-    trades = trades_data if isinstance(trades_data, list) else []
 
-    config = (calls.get("futures_account_configuration") or {}).get("data")
-    multi = (calls.get("get_current_multi_assets_mode") or {}).get("data")
-    posmode = (calls.get("get_current_position_mode") or {}).get("data")
+    def observed(name: str) -> Any:
+        call = calls.get(name)
+        if isinstance(call, dict) and call.get("ok") is True:
+            return unwrap_sdk_oneof(call.get("data"))
+        return None
+
+    def flag(data: Any, field: str) -> bool | None:
+        value = data.get(field) if isinstance(data, dict) else None
+        return value if type(value) is bool else None
+
+    def rows(name: str) -> list:
+        values = observed(name)
+        return values if isinstance(values, list) else []
+
+    positions = rows("position_information_v3")
+    orders = rows("current_all_open_orders")
+    trades = rows("account_trade_list")
+    config = observed("futures_account_configuration")
 
     return {
         "schemaVersion": 2,
@@ -354,20 +381,15 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
         "callStatus": {
             name: {
                 "ok": call.get("ok") is True,
-                "errorType": call.get("errorType") if call.get("ok") is not True else None,
-                "error": call.get("error") if call.get("ok") is not True else None,
+                "errorType": None if call.get("ok") is True else _error_type(call.get("errorType")),
             }
             for name, call in calls.items()
             if isinstance(call, dict)
         },
         "accountConfigurationObserved": isinstance(config, dict),
-        "accountCanTradeProviderField": config.get("can_trade")
-        if isinstance(config, dict)
-        else None,
-        "multiAssetsMode": multi.get("multi_assets_margin") if isinstance(multi, dict) else None,
-        "dualSidePosition": posmode.get("dual_side_position")
-        if isinstance(posmode, dict)
-        else None,
+        "accountCanTradeProviderField": flag(config, "can_trade"),
+        "multiAssetsMode": flag(observed("get_current_multi_assets_mode"), "multi_assets_margin"),
+        "dualSidePosition": flag(observed("get_current_position_mode"), "dual_side_position"),
         "leverageBracketObserved": (calls.get("notional_and_leverage_brackets") or {}).get("ok")
         is True,
         "positionAdlObserved": (calls.get("position_adl_quantile_estimation") or {}).get("ok")
@@ -414,8 +436,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    bound_dir = os.environ.get("CREDENTIALS_DIRECTORY")
-    bound = Path(bound_dir) if bound_dir else Path("/run/ordivon/inputs/binance-observer")
+    bound = _bound_directory()
     if args.check_read_access:
         if args.credential_dir is not None or args.output is not None:
             parser.error(
