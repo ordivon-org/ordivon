@@ -191,3 +191,32 @@ def test_retired_support_and_recursive_assumptions_preserve_stronger_rank():
         "RECURSIVE_ASSUMPTION",
     }
     assert result["proofReuseAdmissible"] is False
+
+
+def test_bridge_between_recursive_components_is_blocked_but_not_recursive():
+    dependencies = {
+        "proof:loop": ["proof:loop"],
+        "proof:bridge": ["proof:loop"],
+        "proof:a": ["proof:b", "proof:bridge"],
+        "proof:b": ["proof:a"],
+        "proof:leaf": ["proof:a"],
+    }
+    graph = [
+        {"id": key, "dependsOn": refs, "dependenciesComplete": True}
+        for key, refs in dependencies.items()
+    ]
+    result = _impact(graph=graph)
+    assert result["cyclicObligationIds"] == ["proof:a", "proof:b", "proof:loop"]
+    assert _statuses(result) == dict.fromkeys(dependencies, "UNKNOWN")
+    assert result["proofReuseAdmissible"] is False
+
+
+def test_previous_graph_must_resolve_its_own_edges_before_retirement():
+    old = {"id": "proof:retired", "dependsOn": ["source:new"], "dependenciesComplete": True}
+    with pytest.raises(CircuitContractError, match="depends on unknown"):
+        select_impacted_obligations(
+            authority_refs=["source:new"],
+            obligations=[],
+            changed_refs=[],
+            previous_graph={"authorityRefs": [], "obligations": [old]},
+        )

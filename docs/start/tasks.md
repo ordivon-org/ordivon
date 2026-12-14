@@ -1,16 +1,15 @@
 # Find the Ordivon owner for your task
 
-Choose by the **outcome and authoritative fact or effect**, not by a
-technology label or directory name. The
-[owner task-to-authority table](../../README.md#where-to-start) is the
-human navigation entry; [owners.toml](../../tools/repo/owners.toml) is
-the repository's mechanical ownership and verification-task mapping.
-Neither grants authority, exclusive execution rights or sign-off power, and neither proves that an Owner is installed and ready. A retired Owner Agent is not a task lock: an otherwise authorized Agent can continue at the existing Work, Topic and repository without awaiting its reply.
+Choose by the **outcome and authoritative fact or effect**. The
+[Owner queries](../../README.md#where-to-start) list registered roots and
+verification tasks. Registration grants no exclusive execution rights or
+sign-off power. A retired Owner Agent leaves the existing Work and Topic
+available to other authorized Agents.
 
 ## Human: goal to a usable result
 
-1. Find the outcome in the [owner table](../../README.md#where-to-start),
-   then follow the selected Owner's README.
+1. Find the responsible Owner in [owners.toml](../../tools/repo/owners.toml)
+   and inspect its consumer entrypoints.
 2. Ask for a live consumer observation (not only a source commit or test).
    Runtime execution, Host continuity, installed service and domain outcome
    are distinct facts.
@@ -41,7 +40,4 @@ Neither grants authority, exclusive execution rights or sign-off power, and neit
    specific identity/effect or migration evidence. A permanent NO_GO with no
    reachable positive case is not a valid qualification process.
 
-A directory, package, Skill, external provider, or historical plan is not
-a substitute for the actual authority. If an outcome has no table entry,
-inspect its current source and deployment rather than inventing a new Owner
-or producing an empty README.
+If no Owner covers the outcome, inspect current source and deployment.

@@ -112,42 +112,59 @@ def test_entrypoint_navigation_encoded_traversal_is_rejected(tmp_path: Path) -> 
         module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
 
 
-def test_readme_owner_navigation_matches_mechanical_owner_source() -> None:
-    module.validate_owner_navigation(ROOT)
+def _assert_native_owner_routes(root: Path) -> None:
+    """Mise owns task resolution. Only check registration and direct source identity."""
+    import subprocess
+
+    from tools.repo.affected_owners import load_owners
+
+    rows = json.loads(subprocess.check_output(
+        ["mise", "--cd", str(root), "tasks", "ls", "--all", "--json"], timeout=30,
+    ))
+    tasks = {row["name"]: row for row in rows}
+    for owner in load_owners(root / "tools/repo/owners.toml"):
+        directory = root / owner.root
+        assert directory.is_dir() and directory.resolve() == directory, owner.root
+        for name in {owner.task, owner.queue_task}:
+            entry = tasks.get("//:" + name)
+            assert entry and Path(entry["source"]) == root / "mise.toml", name
+            if entry["run"]:
+                continue  # Root-owned inline runner. Never interpret its shell.
+            sources = {Path(tasks[ref]["source"]) for ref in entry["depends"] if ref in tasks}
+            assert directory / "mise.toml" in sources, (name, owner.root, entry["depends"])
 
 
-def test_readme_owner_navigation_cannot_omit_a_real_owner() -> None:
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    lines = readme.splitlines(keepends=True)
-    row = next(
-        i for i, value in enumerate(lines)
-        if "| [game](domains/game/README.md)" in value
+def test_registered_owner_routes_match_native_mise() -> None:
+    _assert_native_owner_routes(ROOT)
+
+
+@pytest.mark.parametrize("wrong", ["//other:queue", "//consumer:missing", None])
+def test_owner_queue_routes_need_an_actual_local_target_without_docs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrong: str | None,
+) -> None:
+    monkeypatch.setenv("MISE_TRUSTED_CONFIG_PATHS", str(tmp_path))
+    manifest = tmp_path / "tools/repo/owners.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        'schema_version = 1\ntruth_role = "repository-mechanics-only-not-domain-authority"\n'
+        '[[owners]]\nname = "consumer"\nroot = "consumer/"\n'
+        'verify_task = "consumer:verify"\nqueue_verify_task = "consumer:queue"\n',
+        encoding="utf-8",
     )
-    lines.pop(row)
-    with pytest.raises(module.ArchitectureDocsError, match="missing=.*domains/game"):
-        module.validate_owner_navigation(ROOT, readme_text="".join(lines))
-
-
-def test_readme_owner_navigation_cannot_route_two_owners_to_one() -> None:
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    bad = readme.replace(
-        "[game](domains/game/README.md)",
-        "[game](domains/finance/README.md)",
+    for project in ("consumer", "other"):
+        (tmp_path / project).mkdir()
+        (tmp_path / project / "mise.toml").write_text('[tasks.queue]\nrun = "exit 1"\n')
+    config = (
+        'monorepo_root = true\n[monorepo]\nconfig_roots = ["consumer", "other"]\n'
+        '[tasks."consumer:verify"]\nrun = "exit 1"\n'
     )
-    assert bad != readme
-    with pytest.raises(module.ArchitectureDocsError, match="repeated=.*domains/finance"):
-        module.validate_owner_navigation(ROOT, readme_text=bad)
-
-
-def test_readme_owner_navigation_rejects_unregistered_owner_route() -> None:
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    bad = readme.replace(
-        "[game](domains/game/README.md)",
-        "[game](domains/retired-game/README.md)",
-    )
-    assert bad != readme
-    with pytest.raises(module.ArchitectureDocsError, match="unexpected=.*retired-game"):
-        module.validate_owner_navigation(ROOT, readme_text=bad)
+    task = '[tasks."consumer:queue"]\ndepends = ["//consumer:queue"]\n'
+    path = tmp_path / "mise.toml"
+    path.write_text(config + task)
+    _assert_native_owner_routes(tmp_path)
+    path.write_text(config + (task.replace("//consumer:queue", wrong) if wrong else ""))
+    with pytest.raises(AssertionError, match="consumer:queue"):
+        _assert_native_owner_routes(tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -2209,7 +2226,7 @@ def test_repo_test_function_names_are_unique() -> None:
 
 
 def test_mise_managed_uv_requests_match_execution_context() -> None:
-    """Development tracks latest; the Host immutable installer requires an exact uv."""
+    """Every managed uv uses an exact release selectable by native Renovate."""
     import re
     import subprocess
     import tomllib
@@ -2226,10 +2243,9 @@ def test_mise_managed_uv_requests_match_execution_context() -> None:
         request = config.get("tools", {}).get("uv")
         if request is not None:
             declared[relative] = request
-    assert declared.get("mise.toml") == "latest"
-    host_release = declared.pop("services/host/mise.toml")
-    assert isinstance(host_release, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", host_release)
-    assert all(request == "latest" for request in declared.values()), declared
+    assert {"mise.toml", "services/host/mise.toml"} <= declared.keys()
+    for relative, request in declared.items():
+        assert isinstance(request, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", request), (relative, request)
     for owner in ("catalogs/authorities", "studies/experimental-episodes/episode-store"):
         config = tomllib.loads((ROOT / owner / "pyproject.toml").read_text(encoding="utf-8"))
         assert "required-version" not in config["tool"]["uv"]
@@ -2267,7 +2283,7 @@ def test_git01_three_uv_owner_nonmerge_effects_use_current_verified_consumers() 
                 ROOT / owner / "evidence/r7-artifact-development-publication-intent.json"
             ).is_file()
         else:
-            assert mise["tools"]["uv"] == "latest"
+            assert "uv" in mise["tools"]
         assert task in mise["tasks"]
     module.validate_formal_issue_census(census, plans)
 
