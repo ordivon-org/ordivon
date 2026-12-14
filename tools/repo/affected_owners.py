@@ -191,6 +191,45 @@ _EPISODE_PRODUCT_INPUTS = frozenset({
 })
 
 
+# packages/data:verify collects pytest and unittest outside its Owner root.
+# Match discovery even on deletion. Helpers, receipts and Harness fixtures are
+# actual pilot reads, not an Owner-wide Data <-> Harness product dependency.
+_DATA_PILOT = "studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/"
+_DATA_PILOT_INPUTS = frozenset({
+    *(_DATA_PILOT + name for name in (
+        "pilot.py", "deliver_research.py", "task_outcome_pilot.py", "task-outcomes-20261109.json",
+    )),
+    "catalogs/data-products/experimental-episode-corpus-r1/odps.json",
+    "studies/experimental-episodes/evidence/analysis/experimental-system-analysis-r1.json",
+    "studies/experimental-episodes/evidence/corpus-r1/manifest.json",
+    "studies/experimental-episodes/evidence/data-products/experimental-episode-analysis-r1/receipt.json",
+    *("services/harness/evals/harness-repository-repair-001/" + name for name in (
+        "task.json", "verifier/test_outcome.py", "oracle/allocation.py",
+        "known-invalid/visible-suite-overfit.py",
+    )),
+    *("services/harness/fixtures/harness-replacement-repository-repair-v1/" + name for name in (
+        "SPEC.md", "allocation.py", "test_allocation.py", "artifacts/.gitkeep",
+    )),
+})
+
+
+def _data_external_input(path: str) -> bool:
+    if path in _DATA_PILOT_INPUTS:
+        return True
+    name = path.rsplit("/", 1)[-1]
+    if path.startswith("studies/data-lifecycle/tests/"):
+        return name in {"conftest.py", "__init__.py"} or name.endswith("_test.py") or (
+            name.startswith("test_") and name.endswith(".py")
+        )
+    # unittest recurses through package entry points. Do not consult the
+    # current tree: either the package marker or the test may be deleted.
+    if path.startswith(_DATA_PILOT):
+        return (name.startswith("test_") and name.endswith(".py")) or (
+            name == "__init__.py" and "/" in path[len(_DATA_PILOT):]
+        )
+    return False
+
+
 def owners_for_paths(
     paths: Iterable[str], *, owners: tuple[Owner, ...] = OWNERS
 ) -> tuple[Owner, ...]:
@@ -214,6 +253,7 @@ def owners_for_paths(
         path.startswith("catalogs/knowledge/") for path in normalized
     )
     episode_input_changed = not _EPISODE_PRODUCT_INPUTS.isdisjoint(normalized)
+    data_input_changed = any(map(_data_external_input, normalized))
     selected: list[Owner] = []
     for owner in owners:
         if (
@@ -228,6 +268,7 @@ def owners_for_paths(
             or (project_skill_consumer_changed and owner.name == "skills")
             or (knowledge_catalog_consumer_changed and owner.name == "composition")
             or (episode_input_changed and owner.name == "experimental-episode-store")
+            or (data_input_changed and owner.name == "data")
             # Tagged Runtime release builds and attests Runtime artifacts.
             or (
                 owner.name == "runtime"

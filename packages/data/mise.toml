@@ -21,6 +21,7 @@ uv run --locked --no-sync python -I -B -m unittest discover -s ../../studies/exp
 """
 
 [tasks."verify:digest"]
+alias = ["readback-no-args:digest-source-refinement"]
 description = "Read the five keyed source/Lean digest obligations as one Composition sample"
 run = "cd ../../tools/formal && mise exec -- python3 -I -B ../../packages/data/formal/digest_source_refinement.py --check-model"
 

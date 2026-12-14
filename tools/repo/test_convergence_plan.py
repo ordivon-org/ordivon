@@ -2363,6 +2363,93 @@ class OwnerSelectorFailClosedRegression(unittest.TestCase):
 class DataProducerToConsumerImpactTests(unittest.TestCase):
     """Protect the actual GitHub owner queue from missed Data consumers."""
 
+    def test_data_native_external_discovery_and_scoped_inputs(self):
+        pilot = "studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/"
+        lifecycle = "studies/data-lifecycle/tests/"
+        tracked = subprocess.check_output(
+            ["git", "-C", str(MODULE_PATH.parents[2]), "ls-files", "--",
+             ":(glob)" + pilot + "test_*.py", ":(glob)" + lifecycle + "test_*.py"],
+            text=True,
+        ).splitlines()
+        for directory in (pilot, lifecycle):
+            self.assertTrue(any(path.startswith(directory) for path in tracked))
+        for path in (
+            *tracked, pilot + "test_removed.py", lifecycle + "test_removed.py",
+            pilot + "pilot.py", pilot + "deliver_research.py", pilot + "task_outcome_pilot.py",
+            pilot + "task-outcomes-20261109.json",
+            "studies/experimental-episodes/evidence/analysis/experimental-system-analysis-r1.json",
+            "services/harness/evals/harness-repository-repair-001/verifier/test_outcome.py",
+            "services/harness/fixtures/harness-replacement-repository-repair-v1/SPEC.md",
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertEqual(plan["queueVerifyTasks"].count("data:verify"), 1)
+                if path.startswith((pilot, lifecycle)):
+                    self.assertEqual(plan["queueVerifyTasks"], ["data:verify"])
+        for path in (
+            pilot + "README.md", pilot + "result-20261108.json", pilot + "delivery-20261109.json",
+            pilot + "test_unused.py.bak", pilot + "unused.py", lifecycle + "unused.py",
+            "services/harness/evals/harness-repository-repair-001/known-invalid/floor-only.py",
+        ):
+            with self.subTest(path=path):
+                self.assertNotIn("data:verify", MODULE.build_plan(changed_files=[path])["queueVerifyTasks"])
+
+    def test_native_package_entry_and_nested_test_changes_affect_pilot_discovery(self):
+        pilot = "studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/"
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td) / "data_pilot_test_fixtures" / "cases"
+            folder.mkdir(parents=True)
+            (folder.parent / "__init__.py").touch()
+            test = folder / "test_nested.py"
+            test.write_text("import unittest\\nclass T(unittest.TestCase):\\n def test_one(self): pass\\n")
+            package = folder / "__init__.py"
+
+            def count():
+                return unittest.TestLoader().discover(td, pattern="test_*.py").countTestCases()
+
+            def check(file, expected):
+                path = pilot + file.relative_to(td).as_posix()
+                self.assertEqual(count(), expected)
+                self.assertEqual(MODULE.build_plan(changed_files=[path])["queueVerifyTasks"], ["data:verify"])
+
+            with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", sys.path.copy()):
+                self.assertEqual(count(), 0)
+                package.touch()
+                check(package, 1)
+                package.unlink()
+                check(package, 0)
+                package.touch()
+                test.unlink()
+                check(test, 0)
+            for path in ("examples/cases/helper.py", "examples/test_pkg/notes.txt"):
+                self.assertEqual(MODULE.build_plan(changed_files=[pilot + path])["queueVerifyTasks"], [])
+
+    def test_projection_discovers_only_selected_native_readback_tasks_without_running_them(self):
+        plan = MODULE.build_plan(changed_files=[
+            "packages/data/mise.toml", "services/runtime/mise.toml", "services/gateway/mise.toml",
+        ])
+        cut = MODULE._git("rev-parse", "HEAD")
+        evidence = MODULE.explain_source_impacts(plan, source_cut=cut)
+        self.assertEqual(evidence["queueVerifyTasks"], plan["queueVerifyTasks"])
+        routes = evidence["nativeReadbacks"]
+        self.assertEqual(set(routes), set(plan["verificationOwners"]))
+        self.assertNotIn("workstation", routes)
+        self.assertEqual(routes["gateway"], [])
+        data, = routes["data"]
+        self.assertEqual(data["operation"], "digest-source-refinement")
+        self.assertEqual(data["argv"], ["mise", "--cd", "packages/data", "run", "verify:digest"])
+        native = json.loads(subprocess.check_output(
+            ["mise", "--cd", str(MODULE_PATH.parents[2]), "tasks", "--all", "--json"], text=True,
+        ))
+        task, = [row for row in native if row["name"] == "//packages/data:verify:digest"]
+        self.assertIn("readback-no-args:" + data["operation"], task["aliases"])
+        runtime, = routes["runtime"]
+        self.assertNotIn("argv", runtime)
+        self.assertEqual(runtime["argvPrefix"], ["mise", "--cd", "services/runtime", "run", "readback", "--"])
+        self.assertEqual(runtime["helpArgv"], [*runtime["argvPrefix"], "--help"])
+        self.assertIs(evidence["proofReuseAdmissible"], False)
+        self.assertEqual(evidence["verificationStanding"], "REQUIRED_NOT_EXECUTED_BY_PROJECTION")
+
     def test_capital_odps_change_requires_data_consumer_without_reverse_edge(self) -> None:
         upstream = MODULE.build_plan(
             changed_files=["domains/finance/data-products/crypto-public-shadow-r2/odps.json"]

@@ -564,6 +564,45 @@ def build_plan(
     }
 
 
+def _native_readbacks(repo: Path, indexed: dict, selected: list[str]) -> dict[str, list[dict]]:
+    """Selected Owner declarations only. No Mise execution or receipt qualification."""
+    from exhaustive_coverage import git
+
+    routes: dict[str, list[dict]] = {name: [] for name in selected}
+    for owner in affected_owners.OWNERS:
+        if owner.name not in routes:
+            continue
+        path = owner.root + "mise.toml"
+        if path not in indexed:
+            continue
+        identity = indexed[path]["sourceIdentity"]
+        if not identity.startswith(("100644:blob:", "100755:blob:")):
+            raise ValueError("nonregular native readback manifest: " + path)
+        source = git(repo, "cat-file", "blob", identity.split(":")[-1])
+        manifest = repo / path
+        if manifest.resolve() != manifest or manifest.read_bytes() != source:
+            raise ValueError("native readback manifest differs from Git source: " + path)
+        for name, task in tomllib.loads(source.decode()).get("tasks", {}).items():
+            if not isinstance(task, dict) or not task.get("run"):
+                continue
+            argv = ["mise", "--cd", owner.root.rstrip("/"), "run", name]
+            if name == "readback":
+                # The producer owns its argument schema. Never guess from shell text.
+                routes[owner.name].append({
+                    "standing": "ARGUMENTS_REQUIRED", "argvPrefix": [*argv, "--"],
+                    "helpArgv": [*argv, "--", "--help"],
+                })
+            elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", name):
+                aliases = task.get("alias", [])
+                for alias in ([aliases] if isinstance(aliases, str) else aliases):
+                    match = re.fullmatch(r"readback-no-args:([a-z0-9][a-z0-9_.-]*)", alias)
+                    if match:
+                        routes[owner.name].append({
+                            "standing": "DECLARED_NOT_EXECUTED", "operation": match[1], "argv": argv,
+                        })
+    return routes
+
+
 def explain_source_impacts(
     plan: dict[str, object], *, source_cut: str, repo: Path | None = None,
 ) -> dict[str, object]:
@@ -673,6 +712,7 @@ def explain_source_impacts(
             "installedStanding": "UNKNOWN",
             "formalRefinementStanding": "UNKNOWN",
         })
+    readbacks = _native_readbacks(repo, indexed, verify_owners)
     qualify_selector_source(repo, cut, scope="projection")
     return {
         "schemaVersion": 1,
@@ -684,6 +724,7 @@ def explain_source_impacts(
         "directOwners": plan["directOwners"],
         "verificationOwners": verify_owners,
         "queueVerifyTasks": queue_tasks,
+        "nativeReadbacks": readbacks,
         "gatewayOwnerObservationFormal": canonical["gatewayOwnerObservationFormal"],
         # R2.1 nonvacuity: an empty scoped task set is not a required
         # unexecuted task. It still cannot certify globally absent consumers.
