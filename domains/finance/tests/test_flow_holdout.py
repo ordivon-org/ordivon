@@ -81,3 +81,19 @@ def test_running_fold_never_counts_as_a_profit():
     assert partial["methods"]["FIXED"]["positiveFolds"] == 0
     interim = h.assess([sample(2, 9), sample(3, -2)], 200, 500, 350, 3)
     assert interim["methods"]["FIXED"]["foldNetUSDT"] == ["9", None, None]
+
+
+def test_empty_fold_blocks_aggregate_risk_and_profit():
+    report = h.assess([sample(2, 9), sample(4, -1)], 200, 500, 550, 3)
+    assert report["state"] == "INCOMPLETE"
+    m = report["methods"]["FIXED"]
+    assert m["observedNetUSDT"] == "8" and m["foldNetUSDT"] == ["9", None, "-1"]
+    assert m["completeNetUSDT"] is None and m["maxDrawdownUSDT"] is None
+
+
+def test_unmatched_entry_is_an_intent_without_supported_exposure():
+    report = h.assess([sample(2, 9, matched=False, action="ENTER")], 200, 500, 550, 1)
+    assert report["state"] == "UNSUPPORTED"
+    assert report["entered"] == 0
+    assert report["proposedEntries"] == 1
+    assert report["methods"]["FIXED"]["priced"] == 0

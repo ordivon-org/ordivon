@@ -44,6 +44,7 @@ class Report(TypedDict):
     folds: int
     observations: int
     foldSizes: list[int]
+    proposedEntries: int
     entered: int
     unsupported: int
     pending: int
@@ -154,7 +155,7 @@ def assess(
                 [r["choices"][k] if r["matched"] else None for r in data],
                 indices,
                 sizes,
-                not wait,
+                not wait and all(sizes),
                 closed_folds,
             )
             for k in keys
@@ -177,7 +178,8 @@ def assess(
         foldSizes=sizes,
         pending=pending,
         unsupported=unsupported,
-        entered=sum(r["action"] == "ENTER" for r in data),
+        proposedEntries=sum(r["action"] == "ENTER" for r in data),
+        entered=sum(r["matched"] and r["action"] == "ENTER" for r in data),
         methods=methods,
         inputDigest=digest([train_before_ms, end_exclusive_ms, folds, data]),
         financialWrites=False,
