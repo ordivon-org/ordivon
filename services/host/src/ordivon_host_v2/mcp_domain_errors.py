@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from functools import wraps
-from typing import Literal
+from typing import Literal, TypedDict
 
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
@@ -10,6 +10,7 @@ from psycopg.errors import CheckViolation, SequenceGeneratorLimitExceeded
 from psycopg_pool import PoolTimeout, TooManyRequests
 from pydantic import ValidationError
 
+from .collection_pagination import MIN_MESSAGE_COLLECTION_MAX_BYTES
 from .errors import (
     ActorRefNotFound,
     ConflictError,
@@ -19,7 +20,7 @@ from .errors import (
     WorkSnapshotPreconditionFailed,
 )
 from .social_errors import MessageNotFound, SpaceNotFound, TopicNotFound, TopicResumeCursorAhead
-from .wire_common import AttentionContinuation, TopicContinuation
+from .wire_common import AttentionContinuation, HostMessageCollectionBytes, TopicContinuation
 
 
 class _CursorMismatch(InvalidArgumentError):
@@ -36,6 +37,36 @@ def bound_sequence(
     if cursor.get(key) != ref:
         raise _CursorMismatch(key)
     return cursor["afterSequence"]
+
+
+class _TopicResumeReadArguments(TypedDict, closed=True):
+    topicRef: str
+    afterSequence: TopicContinuation
+    limit: Literal[1]
+    maxBytes: HostMessageCollectionBytes
+
+
+class _TopicResumeReadAction(TypedDict, closed=True):
+    action: Literal["topic.resume"]
+    effect: Literal["read"]
+    purpose: Literal["navigation_readback"]
+    advancesConsumption: Literal[False]
+    arguments: _TopicResumeReadArguments
+
+
+def _topic_resume_restart(topic_ref: str) -> _TopicResumeReadAction:
+    return {
+        "action": "topic.resume",
+        "effect": "read",
+        "purpose": "navigation_readback",
+        "advancesConsumption": False,
+        "arguments": {
+            "topicRef": topic_ref,
+            "afterSequence": {"topicRef": topic_ref, "afterSequence": 0},
+            "limit": 1,
+            "maxBytes": MIN_MESSAGE_COLLECTION_MAX_BYTES,
+        },
+    }
 
 
 def _domain_error_payload(exc: Exception) -> dict[str, object]:
@@ -132,6 +163,8 @@ def _domain_error_payload(exc: Exception) -> dict[str, object]:
             requestedAfterSequence=exc.after_sequence,
             observedTopicHighSequence=exc.topic_high,
             evidenceBoundary="same-transaction-topic-message-horizon",
+            nextAction=_topic_resume_restart(exc.topic_ref),
+            # Plain display only, for already-installed clients.
             suggestedAction="reread-topic-horizon-and-check-cursor-domain",
         )
     elif isinstance(exc, ConflictError):
@@ -189,6 +222,16 @@ def _project_domain_errors(func):
                 is_error=True,
                 structured_content={"error": error},
                 content=[TextContent(type="text", text=json.dumps(error, sort_keys=True))],
+            )
+        except TopicResumeCursorAhead as exc:
+            error = _domain_error_payload(exc)
+            legacy = json.dumps(error, sort_keys=True, separators=(",", ":"))
+            return CallToolResult(
+                is_error=True,
+                structured_content={"error": error},
+                content=[
+                    TextContent(type="text", text=f"Error executing tool topic.resume: {legacy}")
+                ],
             )
         except (CheckViolation, SequenceGeneratorLimitExceeded) as exc:
             # Do not turn unrelated SQL constraint failures into capacity errors.

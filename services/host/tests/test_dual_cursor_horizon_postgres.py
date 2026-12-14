@@ -284,3 +284,47 @@ def test_reentry_topic_resume_by_bound_item_without_ack() -> None:
             assert cursor["cursor"] == entry["resumeAfterSequence"] == 0
 
     asyncio.run(scenario())
+
+
+def test_native_recovery_action_rereads_original_topic_without_advancing_ack():
+    actor, space, topic, sibling, social, _ = _create_topic_pair()
+    post = _post(social, actor, space, topic, number=1)
+    last = _post(social, actor, space, topic, number=2)
+    sibling_post = _post(social, actor, space, sibling, number=3)
+    # A consumer has already consumed the second target message.
+    social.ack_topic_cursor(
+        actor_ref=actor, topic_ref=topic, cursor=int(last["sequence"]),
+        client_request_id=f"ack-navigation-proof:{uuid4().hex}",
+    )
+
+    async def scenario():
+        async with Client(build_server(DSN), raise_exceptions=False) as client:
+            listed = await client.list_tools()
+            assert "topic.resume" in {tool.name for tool in listed.tools}
+            original = {"topicRef": topic, "afterSequence": sibling_post["sequence"]}
+            refused = await client.call_tool("topic.resume", original)
+            assert refused.is_error
+            error = refused.structured_content["error"]
+            assert error["retryable"] is False
+            assert error["requestedAfterSequence"] == sibling_post["sequence"]
+            assert error["observedTopicHighSequence"] == last["sequence"]
+            action = error["nextAction"]
+            assert (action["action"], action["effect"]) == ("topic.resume", "read")
+            assert action["purpose"] == "navigation_readback"
+            assert action["advancesConsumption"] is False
+            assert action["arguments"]["afterSequence"] == {"topicRef": topic, "afterSequence": 0}
+            resumed = await client.call_tool(action["action"], action["arguments"])
+            page = resumed.structured_content
+            assert not resumed.is_error
+            assert [row["messageRef"] for row in page["messages"]] == [post["messageRef"]]
+            exact = await client.call_tool(
+                "topic.resume", {"topicRef": topic, "afterSequence": page["nextCursor"]}
+            )
+            assert not exact.is_error
+            assert [m["messageRef"] for m in exact.structured_content["messages"]] == [
+                last["messageRef"],
+            ]
+            assert page["nextCursor"]["afterSequence"] < last["sequence"]
+            assert social.get_topic_cursor(actor_ref=actor, topic_ref=topic)["cursor"] == last["sequence"]
+
+    asyncio.run(scenario())
