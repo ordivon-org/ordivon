@@ -253,7 +253,52 @@ contract_ref = "catalogs/capabilities/ele/README.md"
 from_owner = "finance"
 to_owner = "network"
 source_glob = "domains/finance/tests/test_finance_packaging.py"
-allowed_fragment = "platform/network/consumers/finance/config/egress.json"
+allowed_fragment = "platform/network/consumers/finance/config/"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "domains/finance/scripts/install-finance-agent"
+
+[[seams]]
+from_owner = "finance"
+to_owner = "network"
+source_glob = "domains/finance/tests/test_finance_packaging.py"
+allowed_fragment = "platform/network/consumers/finance/systemd/"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "domains/finance/scripts/install-finance-agent"
+
+[[seams]]
+from_owner = "finance"
+to_owner = "network"
+source_glob = "domains/finance/tests/test_finance_packaging.py"
+allowed_fragment = "platform/network/consumers/finance/Taskfile.yml"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "domains/finance/scripts/install-finance-agent"
+
+[[seams]]
+from_owner = "finance"
+to_owner = "network"
+source_glob = "domains/finance/tests/test_finance_packaging.py"
+allowed_fragment = "platform/network/consumers/finance/ready.sh"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "domains/finance/scripts/install-finance-agent"
+
+[[seams]]
+from_owner = "finance"
+to_owner = "network"
+source_glob = "domains/finance/tests/test_finance_packaging.py"
+allowed_fragment = "platform/network/scripts/native-sourcecut.py"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "domains/finance/scripts/install-finance-agent"
+
+[[seams]]
+from_owner = "finance"
+to_owner = "network"
+source_glob = "domains/finance/tests/test_finance_packaging.py"
+allowed_fragment = "platform/network/mise.toml"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "domains/finance/scripts/install-finance-agent"

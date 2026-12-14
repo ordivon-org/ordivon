@@ -9,13 +9,33 @@ release="$prefix/releases/$rev"
 install -d -m 0755 "$prefix/releases"
 if [[ ! -e "$release" ]]; then
     stage="$(mktemp -d "$prefix/releases/.stage.XXXXXXXX")"
+    trap 'rm -rf -- "$stage"' EXIT
     git -C "$root" archive "$rev" -- domains/finance/{tools,scripts,src,config,contracts,pyproject.toml,uv.lock,infra/systemd/$unit,infra/systemd/ordivon-capital-research-paper.{service,timer},infra/systemd/ordivon-capital-tape.service,infra/systemd/ordivon-capital-opportunities.{service,timer}} \
-        platform/network/consumers/finance/config | tar -xC "$stage"
+        platform/network/{consumers/finance/{config,Taskfile.yml,ready.sh,systemd},scripts/native-sourcecut.py} | tar -xC "$stage"
+    # Bind the existing Network-owned Go Task; never install it or rely on a login shim.
+    (
+        cd "$root/platform/network"
+        export MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 MISE_NO_UPDATE_NOTIFIER=1
+        git -C "$root" show "$rev:platform/network/mise.toml" | cmp - mise.toml
+        pin="$(python3 -c 'import tomllib;print(tomllib.load(open("mise.toml", "rb"))["tools"]["task"])')"
+        mise tool task --json | jq -e --arg pin "$pin" --arg source "$PWD/mise.toml" '
+            .backend == "aqua:go-task/task" and
+            .config_source.type == "mise.toml" and .config_source.path == $source and
+            .active_versions == [$pin] and (.installed_versions | index($pin) != null)
+        ' >/dev/null || { echo "Network Task provider, source or version mismatch" >&2; exit 2; }
+        task_bin="$(mise which task)"
+        task_root="$(mise where "task@$pin")"
+        [[ "$task_bin" = /* && "$task_bin" = "$task_root/task" && -x "$task_bin" &&
+           "$(realpath -e "$task_bin")" = "$task_bin" && "$("$task_bin" --version)" = "$pin" ]] ||
+            { echo "Network Task executable unavailable or not owned by task@$pin" >&2; exit 2; }
+        sha256sum -- "$task_bin" > "$stage/platform/network/task.sha256"
+    )
     # Keep the on-disk release layout used by installed units and archived revisions.
     mv -T "$stage/domains/finance" "$stage/domains/capital"
     echo "$rev" > "$stage/domains/capital/REVISION"
     chmod 0755 "$stage"
     mv -T "$stage" "$release"
+    trap - EXIT
 fi
 cd "$release/domains/capital"
 uv sync --locked --no-dev --group research --python "$(readlink -f "$capital/.venv/bin/python")"
