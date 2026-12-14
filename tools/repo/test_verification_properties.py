@@ -27,19 +27,23 @@ TASKS_BY_OWNER: dict[str, str] = {}
 # An alias is a convenience for people, never an extra queue obligation.
 ROOT_TASKS = tomllib.loads((HERE.parents[1] / "mise.toml").read_text())["tasks"]
 for key, row in ROOT_TASKS.items():
-    project, _, role = key.partition(":")
-    if role == "verify" and isinstance(row, dict) and "dir" in row and "run" in row:
+    if key.partition(":")[2] == "verify" and isinstance(row, dict) and "dir" in row and "run" in row:
+        project = "//" + row["dir"]
         assert project not in ROOTS, project
         ROOTS[project] = row["dir"] + "/"
         TASKS_BY_OWNER[project] = key
 # A path-qualified dependency supplies its own expected project identity.
 # Derive the oracle from both ends of the edge, independently of discovery.
-for project in sorted({seam[end] for seam in SEAMS for end in ("from_owner", "to_owner")
-                       if seam[end].startswith("//")}):
+for project in sorted({seam[end] for seam in SEAMS for end in ("from_owner", "to_owner")} - ROOTS.keys()):
+    assert project.startswith("//"), project
     ROOTS[project] = project[2:] + "/"
     # A bare local task name cannot opt a project into a special queue.
-    delegated = [project + suffix for suffix in (":queue", ":ci")
-                 for row in ROOT_TASKS.values() if row == {"depends": [project + suffix]}]
+    delegated = [
+        project + suffix for suffix in (":queue", ":ci")
+        for row in ROOT_TASKS.values()
+        if isinstance(row, dict) and isinstance(row.get("description", ""), str)
+        and {k: v for k, v in row.items() if k != "description"} == {"depends": [project + suffix]}
+    ]
     assert len(delegated) <= 1, project
     TASKS_BY_OWNER[project] = delegated[0] if delegated else project + ":verify"
 TASKS = tuple(TASKS_BY_OWNER.values())
@@ -79,7 +83,7 @@ SOURCE_CASES = tuple(
 
 @pytest.mark.parametrize(("project", "root"), sorted(ROOTS.items()))
 def test_declared_project_has_its_own_queue_route(project, root):
-    path = root + ("mise.toml" if project.startswith("//") else "verification-probe.py")
+    path = root + ("mise.toml" if TASKS_BY_OWNER[project].startswith("//") else "verification-probe.py")
     plan = convergence_plan.build_plan(changed_files=[path])
     assert plan["directOwners"] == [project]
     assert plan["queueVerifyTasks"].count(TASKS_BY_OWNER[project]) == 1

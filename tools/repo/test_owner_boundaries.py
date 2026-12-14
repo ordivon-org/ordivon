@@ -228,7 +228,7 @@ class OwnerBoundaryTests(unittest.TestCase):
             OWNERS,
         )
         self.assertEqual(len(observed), 1)
-        self.assertEqual(observed[0].to_owner, "gateway")
+        self.assertEqual(observed[0].to_owner, "//services/gateway")
 
     def test_native_harness_issuer_behavior_follows_module_move_but_never_grants_directory(self) -> None:
         """Real one-test consumer, not a source-file-name or directory permission."""

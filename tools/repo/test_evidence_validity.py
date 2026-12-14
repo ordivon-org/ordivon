@@ -703,12 +703,13 @@ def test_native_provider_rerun_artifact_attempt_is_unqualified(native_provider_p
 
 
 def test_cross_sha_prior_pass_uses_native_owner_impact_not_false_reuse(monkeypatch):
-    native = {
-        "changedPaths": ["services/gateway/src/ordivon_gateway/mcp_server.py"],
-        "verificationOwners": ["//services/harness", "gateway"],
-        "queueVerifyTasks": ["//services/harness:queue", "gateway:verify"],
-        "proofReuseAdmissible": False,
-    }
+    native = module.convergence_plan.build_plan(
+        changed_files=["services/runtime/formal/toolchain.lock.json"]
+    )
+    assert "//services/gateway" in native["verificationOwners"]
+    assert "gateway" not in native["verificationOwners"]
+    assert native["queueVerifyTasks"].count("gateway:verify") == 1
+    assert "//services/harness:queue" in native["queueVerifyTasks"]
     called = Mock(return_value=native)
     monkeypatch.setattr(module.convergence_plan, "build_plan", called)
     past = dict(GOOD, id=93, head_sha=PREVIOUS)
@@ -719,6 +720,7 @@ def test_cross_sha_prior_pass_uses_native_owner_impact_not_false_reuse(monkeypat
         github=provider(previous=[past]),
     )
     assert result["disposition"] == "SOURCE_AFFECTED"
+    assert result["sourceImpact"]["verificationOwners"] == native["verificationOwners"]
     assert result["sourceImpact"]["queueVerifyTasks"] == native["queueVerifyTasks"]
     assert result["proofReuseAdmissible"] is False
     called.assert_called_once_with(base=PREVIOUS, head=CURRENT)
@@ -1019,7 +1021,7 @@ def test_exact_check_consumer_finite_contract(
     affected = impact_kind == "AFFECTED"
     impact = None if impact_kind == "UNKNOWN" else {
         "changedPaths": ["services/gateway/foo.py"] if affected else [],
-        "verificationOwners": ["gateway"] if affected else [],
+        "verificationOwners": ["//services/gateway"] if affected else [],
         "queueVerifyTasks": ["gateway:verify"] if affected else [],
     }
     current, prior = check(now, CURRENT), check(past, PREVIOUS)

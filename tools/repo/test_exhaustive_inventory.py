@@ -298,7 +298,7 @@ class LiveRecursiveCellsTests(unittest.TestCase):
         ])
         plugin = out["lookups"][0]
         self.assertEqual(plugin["carrierType"], "plugin.json")
-        self.assertEqual(plugin["sourceCell"]["sourceZone"], "ROOT:control-plugin")
+        self.assertEqual(plugin["sourceCell"]["sourceZone"], "ROOT://extensions/ordivon-control-plane")
         self.assertEqual(plugin["semanticStanding"], "UNKNOWN")
         self.assertIsNone(out["lookups"][2]["sourceIdentity"])
 

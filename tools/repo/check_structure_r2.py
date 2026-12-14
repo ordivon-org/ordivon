@@ -8,9 +8,9 @@ from typing import Any
 
 
 if __package__:
-    from .selector_source_contract import deployed_source_moves
+    from .selector_source_contract import deployed_source_moves, matches_source_path
 else:
-    from selector_source_contract import deployed_source_moves
+    from selector_source_contract import deployed_source_moves, matches_source_path
 
 
 class StructureR2Error(ValueError):
@@ -230,7 +230,7 @@ def validate_plan(value: dict[str, Any]) -> None:
                 placement = _repo_relative_path(
                     placement, field=f"{mapping_id}.currentPlacementPath"
                 )
-                if not any(placement.startswith(target) for target in target_paths):
+                if not any(matches_source_path(placement, target) for target in target_paths):
                     raise StructureR2Error(
                         f"{mapping_id}: placed prefix is outside declared targets: {placement}"
                     )

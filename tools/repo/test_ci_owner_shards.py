@@ -389,8 +389,8 @@ class ShardQueueTests(unittest.TestCase):
         by_task = {project.queue_task: project for project in (
             owner("a", "a/", "a:verify", "a:verify"),
             owner("b", "b/", "b:verify", "b:verify"),
-            owner("edge", "services/gateway/", "edge:verify", "edge:queue"),
-            owner("gateway", "services/unrelated/", "gateway:verify", "gateway:verify"),
+            owner("//services/gateway", "services/gateway/", "edge:verify", "edge:queue"),
+            owner("//services/unrelated", "services/unrelated/", "gateway:verify", "gateway:verify"),
         )}
         manifests = {
             "a/mise.toml": {"tasks": {"verify": {"run": ["echo hello", "cd ../../tools/formal"]}}},

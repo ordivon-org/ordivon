@@ -137,7 +137,7 @@ contract_ref = "platform/security/contracts/agent-request-verifier-v1/README.md"
 # This is test-only: no production dependency, alternative Store, or
 # delegation of physical authority to the Gateway or Harness.
 [[seams]]
-from_owner = "gateway"
+from_owner = "//services/gateway"
 to_owner = "//services/harness"
 source_glob = "services/gateway/tests/test_pg_real_runtime_owner.py"
 allowed_fragment = "ordivon_harness.agent_plugin"
@@ -145,7 +145,7 @@ kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
 contract_ref = "services/harness/rust-migration/consumer-acceptance/real_native_pg_temporal_boundary.md"
 
 [[seams]]
-from_owner = "gateway"
+from_owner = "//services/gateway"
 to_owner = "//services/harness"
 source_glob = "services/gateway/tests/test_pg_real_runtime_owner.py"
 allowed_fragment = "ordivon_harness.plugin_gateway_effect"
@@ -153,7 +153,7 @@ kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
 contract_ref = "services/harness/rust-migration/consumer-acceptance/real_native_pg_temporal_boundary.md"
 
 [[seams]]
-from_owner = "gateway"
+from_owner = "//services/gateway"
 to_owner = "//services/harness"
 source_glob = "services/gateway/tests/test_pg_real_runtime_owner.py"
 allowed_fragment = "ordivon_harness.runtime_port"
@@ -202,7 +202,7 @@ contract_ref = "docs/architecture/RESEARCH_PUBLICATION_CLOSURE_R1.md"
 # Authority, execution, admission and Domain acceptance stay in the originating Owners.
 
 [[seams]]
-from_owner = "capability-catalog"
+from_owner = "//catalogs/capabilities"
 to_owner = "//capabilities/artifact"
 source_glob = "catalogs/capabilities/ele/studies.py"
 allowed_fragment = "capabilities/artifact/docs/"
@@ -210,15 +210,15 @@ kind = "RESEARCH_SOURCE_PROJECTION"
 contract_ref = "catalogs/capabilities/ele/README.md"
 
 [[seams]]
-from_owner = "capability-catalog"
-to_owner = "preservation"
+from_owner = "//catalogs/capabilities"
+to_owner = "//capabilities/preservation"
 source_glob = "catalogs/capabilities/ele/studies.py"
 allowed_fragment = "capabilities/preservation/docs/"
 kind = "RESEARCH_SOURCE_PROJECTION"
 contract_ref = "catalogs/capabilities/ele/README.md"
 
 [[seams]]
-from_owner = "capability-catalog"
+from_owner = "//catalogs/capabilities"
 to_owner = "//domains/finance"
 source_glob = "catalogs/capabilities/ele/studies.py"
 allowed_fragment = "domains/finance/docs/"
@@ -226,7 +226,7 @@ kind = "RESEARCH_SOURCE_PROJECTION"
 contract_ref = "catalogs/capabilities/ele/README.md"
 
 [[seams]]
-from_owner = "capability-catalog"
+from_owner = "//catalogs/capabilities"
 to_owner = "//platform/network"
 source_glob = "catalogs/capabilities/ele/studies.py"
 allowed_fragment = "platform/network/docs/"
@@ -234,7 +234,7 @@ kind = "RESEARCH_SOURCE_PROJECTION"
 contract_ref = "catalogs/capabilities/ele/README.md"
 
 [[seams]]
-from_owner = "capability-catalog"
+from_owner = "//catalogs/capabilities"
 to_owner = "//services/harness"
 source_glob = "catalogs/capabilities/ele/studies.py"
 allowed_fragment = "services/harness/docs/"
@@ -242,7 +242,7 @@ kind = "RESEARCH_SOURCE_PROJECTION"
 contract_ref = "catalogs/capabilities/ele/README.md"
 
 [[seams]]
-from_owner = "capability-catalog"
+from_owner = "//catalogs/capabilities"
 to_owner = "//capabilities/media"
 source_glob = "catalogs/capabilities/ele/studies.py"
 allowed_fragment = "capabilities/media/research/"
@@ -387,7 +387,7 @@ contract_ref = "packages/composition/docs/FINANCE_CONTRACTUAL_EXECUTION_SPEC_R1.
 # authority or private Python dependency to Security.
 [[seams]]
 from_owner = "//platform/security"
-to_owner = "gateway"
+to_owner = "//services/gateway"
 source_glob = "platform/security/services/gateway-authzen/tests/test_gateway_host_delegation.py"
 allowed_fragment = "services/gateway/enforcement-surface.json"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
@@ -400,7 +400,7 @@ contract_ref = "services/gateway/enforcement-surface.json"
 # does not install/import Security as a Gateway production dependency, grant
 # cross-Owner policy authority, or move credentials between service units.
 [[seams]]
-from_owner = "gateway"
+from_owner = "//services/gateway"
 to_owner = "//platform/security"
 source_glob = "services/gateway/tests/test_host_read_authorization.py"
 allowed_fragment = "platform/security/services/gateway-authzen"
@@ -411,7 +411,7 @@ contract_ref = "platform/security/services/gateway-authzen/README.md"
 # The Gateway's test-owned OPA consumer resolves the Security Owner's
 # existing pinned native toolchain, not a mutable default mise shim.
 [[seams]]
-from_owner = "gateway"
+from_owner = "//services/gateway"
 to_owner = "//platform/security"
 source_glob = "services/gateway/tests/test_host_read_authorization.py"
 allowed_fragment = "platform/security/mise.toml"
@@ -589,7 +589,7 @@ contract_ref = "platform/network/formal/control_plane_independence.py"
 
 [[seams]]
 from_owner = "//platform/network"
-to_owner = "gateway"
+to_owner = "//services/gateway"
 source_glob = "platform/network/tests/control-plane-source-bindings.json"
 allowed_fragment = "services/gateway/systemd/ordivon-gateway.service"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
