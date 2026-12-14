@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
 import pathlib
+import shlex
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -127,6 +131,241 @@ class HandoffTofuControllerTests(unittest.TestCase):
             controller.CLOUDFLARE_CONFIG,
             pathlib.Path("/root/.config/ordivon/secrets/cloudflare.json"),
         )
+
+    def test_source_change_invalidates_an_otherwise_eligible_plan_before_external_access(self):
+        receipt = {"eligible_for_apply": True, "source_commit": "a" * 40, "source_digest": "old"}
+        with (
+            mock.patch.object(controller, "load_plan_receipt", return_value=receipt),
+            mock.patch.object(controller, "cloudflare_environment") as environment,
+            mock.patch.object(controller, "_run") as tofu,
+        ):
+            for identity in (("a" * 40, "new"), ("b" * 40, "old")):
+                with (
+                    self.subTest(identity=identity),
+                    mock.patch.object(controller, "_source_identity", return_value=identity),
+                    self.assertRaisesRegex(controller.HandoffTofuError, "source changed"),
+                ):
+                    controller.apply_reviewed_plan("a" * 64)
+            environment.assert_not_called()
+            tofu.assert_not_called()
+
+
+class HandoffInstallationTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.repo = pathlib.Path(directory.name)
+        self.prefix = self.repo / "image"
+        # Relocate the fixture, never add a configurable authority root to the real controller.
+        source = (ROOT / "scripts/install-edge-operations").read_text()
+        self.units = self.repo / "units"
+        self.script = self.repo / "installer"
+        self.script.write_text(source.replace("/usr/local", shlex.quote(str(self.prefix))).replace(
+            "/etc/systemd/system", shlex.quote(str(self.units))))
+        self.assertNotEqual(self.script.read_text(), source)
+        self.entry = self.prefix / "sbin/ordivon-cloudflare-handoff-tofu"
+        self.entry.parent.mkdir(parents=True)
+        self.root = self.prefix / "lib/ordivon-operations/cloudflare-provider/handoff-tofu"
+        self.current = self.root / "current"
+        self.sources = self.repo / "platform/workstation/tofu/agent-birth-handoff"
+        self.carrier = self.repo / MODULE_PATH.relative_to(ROOT.parents[3])
+        self.carrier.parent.mkdir(parents=True)
+        self.sources.mkdir(parents=True)
+        self.env = {"PATH": os.environ["PATH"], "HOME": directory.name, "GIT_CONFIG_NOSYSTEM": "1"}
+        self.git("init", "-q")
+        for name in ("versions.tf", "variables.tf", "outputs.tf", ".terraform.lock.hcl", "tofurc", ".gitignore", "README.md"):
+            (self.sources / name).write_text(".terraform/" if name == ".gitignore" else name)
+        self.commit = self.generation("first")
+        self.carrier.write_text("raise AssertionError('dirty controller was published')")
+        (self.sources / "main.tf").write_text("dirty source")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], text=True, cwd=self.repo, env=self.env).strip()
+
+    def generation(self, label):
+        (self.sources / "main.tf").write_text(label)
+        self.carrier.write_text(
+            "from pathlib import Path\n"
+            f"print({label!r}, (Path({str(self.current)!r}) / 'main.tf').read_text())\n"
+        )
+        self.git("add", "platform")
+        self.git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+                 "commit", "--no-gpg-sign", "-qm", label)
+        return self.git("rev-parse", "HEAD")
+
+    def install(self, *args, expected=0, full=False):
+        result = subprocess.run(
+            ["bash", self.script, *(() if full else args or ["--handoff-only"])],
+            cwd=self.repo if full else self.carrier.parent.parent, env=self.env,
+            capture_output=True, text=True, timeout=8,
+        )
+        self.assertEqual(result.returncode, expected, result.stderr)
+        return result
+
+    def invoke(self):
+        return subprocess.check_output([self.entry], text=True, timeout=5).strip()
+
+    def test_narrow_committed_pair_replay_and_invalid_scope(self):
+        self.install("--handof-only", expected=2)
+        self.assertEqual(list(self.entry.parent.iterdir()), [])
+        self.install()
+        self.assertEqual(self.current.resolve().name, self.commit)
+        self.assertEqual(self.invoke(), "first first")
+        self.assertEqual(list(self.entry.parent.iterdir()), [self.entry])
+        self.assertEqual(list(self.root.parent.iterdir()), [self.root])
+        original = self.current.lstat().st_ino
+        self.install()
+        self.assertEqual(self.current.lstat().st_ino, original)
+
+    def test_incomplete_release_and_reader_exclude_publication(self):
+        self.install()
+        new = self.generation("second")
+        import fcntl
+
+        lock = os.open(self.root, os.O_RDONLY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            self.install(expected=75)
+        finally:
+            os.close(lock)
+        partial = self.root / "releases" / new
+        partial.mkdir()
+        (partial / "main.tf").write_text("second")
+        self.install(expected=1)
+        self.assertEqual(self.invoke(), "first first")
+        self.assertEqual(self.current.resolve().name, self.commit)
+
+    @contextlib.contextmanager
+    def active(self, path):
+        with subprocess.Popen(
+            [path, "hold"], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        ) as process:
+            try:
+                self.assertEqual(process.stdout.readline().strip(), "old legacy")
+                yield
+            finally:
+                remaining, _ = process.communicate("\n", timeout=5)
+                self.assertEqual(remaining.strip(), "legacy")
+
+    def legacy(self):
+        old = self.root / "releases" / ("a" * 40)
+        shutil.copytree(self.sources, old)
+        (old / "main.tf").write_text("legacy")
+        self.current.symlink_to(old)
+        self.entry.write_text(
+            "#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\n"
+            f"source = Path({str(self.current)!r}) / 'main.tf'\n"
+            "print('old', source.read_text(), flush=True)\n"
+            "if len(sys.argv)>1: input(); print(source.read_text())\n"
+        )
+        self.entry.chmod(0o750)
+        return old
+
+    def test_symlink_parent_refused_before_creation(self):
+        outside = self.repo / "outside"
+        outside.mkdir()
+        (self.prefix / "lib").symlink_to(outside)
+        self.install(expected=1)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_full_legacy_and_managed_scopes(self):
+        (self.prefix / "bin").mkdir()
+        self.units.mkdir()
+        self.env["PATH"] = str(self.repo) + ":" + self.env["PATH"]
+        control = self.repo / "systemctl"
+        control.write_text('#!/bin/sh\necho "$@" >> operations\n')
+        control.chmod(0o755)
+        for name in ("ordivon_edge_client", "ordivon_edge_release", "ordivon_edge_gc",
+                     "configure_r2_lifecycle", "ordivon_cloudflare_tofu_handoff"):
+            path = self.repo / "scripts" / (name + ".py")
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("#!/usr/bin/env python3\nprint('full')\n")
+        for name in ("config/edge-policy.json", "deploy/systemd/ordivon-edge-gc.service",
+                     "deploy/systemd/ordivon-edge-gc.timer"):
+            p = self.repo / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(name)
+        self.install(full=True)
+        self.assertEqual(self.invoke(), "full")
+        self.assertEqual(self.current.resolve().name, self.commit)
+        self.generation("second")
+        self.assertIn("drain_unproven", self.install(expected=75).stderr)
+        managed = self.entry.read_bytes()
+        (self.repo / "config/edge-policy.json").write_text("new")
+        self.install(full=True, expected=75)
+        self.assertEqual(self.entry.read_bytes(), managed)
+        self.assertEqual((self.root.parent / "edge-policy.json").read_text(), "new")
+        self.assertEqual(self.invoke(), "full")
+        self.entry.write_bytes(managed[:65])
+        self.install(full=True, expected=75)
+        self.assertEqual(self.entry.read_bytes(), managed[:65])
+        self.assertEqual((self.repo / "operations").read_text().splitlines(),
+                         ["daemon-reload", "enable --now ordivon-edge-gc.timer"] * 3)
+
+    def test_cold_first_entry_can_resume_a_complete_pair(self):
+        script = self.script.read_text()
+        self.script.write_text('mv() { command mv "$@"; [[ ${!#} != "$ENTRY" ]] || exit 42; }\n' + script)
+        self.install(expected=42)
+        self.assertTrue(self.entry.exists())
+        self.script.write_text(script)
+        self.install()
+        self.assertEqual(self.invoke(), "first first")
+
+    def test_interrupted_bridge_never_exposes_an_unwitnessed_entry(self):
+        old = self.legacy()
+        plain = self.entry.read_bytes()
+        backup = self.root / ("legacy-" + old.name)
+        original = self.script.read_text()
+        for path in (backup, backup / "cut", self.entry):
+            for side in ("before", "after"):
+                with self.subTest(path=path, side=side):
+                    fail = 'if [[ ${!#} == ' + shlex.quote(str(path)) + ' ]]; then exit 42; fi\n'
+                    move = 'command mv "$@"\n'
+                    body = fail + move if side == "before" else move + fail
+                    self.script.write_text("mv() {\n" + body + "}\n" + original)
+                    self.install(expected=42)
+                    self.assertEqual(self.invoke(), "old legacy")
+                    self.assertEqual(self.current.resolve(), old)
+                    if path == self.entry and side == "after":
+                        self.assertTrue((backup / "cut").is_file())
+                    else:
+                        self.assertEqual(self.entry.read_bytes(), plain)
+                    self.script.write_text(original)
+                    self.install(expected=75)
+                    self.assertTrue((backup / "cut").is_file())
+                    self.assertEqual(self.invoke(), "old legacy")
+                    self.entry.write_bytes(plain)
+                    shutil.rmtree(backup)
+
+    def test_plain_controller_transition_requires_drain_independent_of_argv(self):
+        old = self.legacy()
+        before = {p.name: p.read_bytes() for p in old.iterdir()}
+        alias = self.repo / "another-name"
+        alias.symlink_to(self.entry)
+        with self.active(alias):
+            with self.active(self.entry):
+                self.install(expected=75)
+                self.assertIn("legacy_active", self.install(expected=75).stderr)
+            self.assertIn("drain_unproven", self.install(expected=75).stderr)
+        self.assertEqual(self.invoke(), "old legacy")
+        self.assertEqual(before, {p.name: p.read_bytes() for p in old.iterdir()})
+        probe = self.repo / "pgrep"
+        probe.write_text("#!/bin/sh\nexit 3\n")
+        probe.chmod(0o755)
+        self.env["PATH"] = str(self.repo) + ":" + self.env["PATH"]
+        self.assertIn("process_check_failed", self.install(expected=75).stderr)
+        probe.unlink()
+        backup = self.root / ("legacy-" + old.name)
+        marker = backup / "cut"
+        saved = marker.read_bytes()
+        for invalid in (b"", b"malformed", saved[:-1] + b"X", saved):
+            marker.unlink(missing_ok=True)
+            if invalid:
+                marker.write_bytes(invalid)
+                marker.chmod(0o400)
+            self.install(expected=75)
+            self.assertEqual(self.current.resolve(), old)
+            self.assertEqual(self.invoke(), "old legacy")
 
 
 if __name__ == "__main__":
