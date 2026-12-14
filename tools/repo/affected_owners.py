@@ -20,7 +20,9 @@ SOURCE_REPO_ROOT = MANIFEST_PATH.resolve().parents[2]
 
 
 @dataclass(frozen=True)
-class Owner:
+class VerificationProject:
+    """A native verification target. Its name carries no execution rights."""
+
     name: str
     root: str
     task: str
@@ -30,6 +32,10 @@ class Owner:
     sources: tuple[str, ...] = field(default=(), kw_only=True)
     # Only the queried Git tree can witness a retired route's root wrapper.
     delegated_by: str | None = field(default=None, kw_only=True, compare=False)
+
+
+# Historical selector imports and callers still construct Owner(...).
+Owner = VerificationProject
 
 
 def root_delegates(declared: dict) -> dict[str, str]:
@@ -52,7 +58,7 @@ def root_delegates(declared: dict) -> dict[str, str]:
     }
 
 
-def load_owners(path: Path = MANIFEST_PATH) -> tuple[Owner, ...]:
+def load_owners(path: Path = MANIFEST_PATH) -> tuple[VerificationProject, ...]:
     return parse_owners(path.read_text(encoding="utf-8"))
 
 
@@ -79,7 +85,7 @@ def _source_regions(manifest: dict) -> list[dict]:
     return rows
 
 
-def parse_owners(text: str) -> tuple[Owner, ...]:
+def parse_owners(text: str) -> tuple[VerificationProject, ...]:
     """One typed manifest contract, independent of the source transport."""
     data = tomllib.loads(text)
     _manifest_version(data)
@@ -89,7 +95,7 @@ def parse_owners(text: str) -> tuple[Owner, ...]:
     if not isinstance(rows, list):
         raise ValueError("owner manifest must contain an owners list")
 
-    owners: list[Owner] = []
+    owners: list[VerificationProject] = []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
             raise ValueError(f"owner row {index} must be a table")
@@ -106,12 +112,12 @@ def parse_owners(text: str) -> tuple[Owner, ...]:
         normalized = _normalize(root).rstrip("/") + "/"
         if normalized != root:
             raise ValueError(f"owner {name}: root is not canonical: {root}")
-        owners.append(Owner(name=name, root=root, task=task, queue_task=queue_task))
+        owners.append(VerificationProject(name=name, root=root, task=task, queue_task=queue_task))
 
     return _unique_projects(tuple(owners))
 
 
-def _unique_projects(owners: tuple[Owner, ...]) -> tuple[Owner, ...]:
+def _unique_projects(owners: tuple[VerificationProject, ...]) -> tuple[VerificationProject, ...]:
     names = [owner.name for owner in owners]
     roots = [owner.root for owner in owners]
     tasks = [owner.task for owner in owners]
@@ -168,11 +174,11 @@ def _normalize(path: str) -> str:
 
 
 _MOVES = "docs/architecture/structure-r2-transition-r1.json"
-_Relocations = tuple[tuple[str, Owner], ...]
+_Relocations = tuple[tuple[str, VerificationProject], ...]
 
 
 def _deployed_relocation_origins(
-    owners: tuple[Owner, ...], root: Path | None = None,
+    owners: tuple[VerificationProject, ...], root: Path | None = None,
 ) -> _Relocations:
     root = MANIFEST_PATH.resolve().parents[2] if root is None else root.resolve()
 
@@ -189,7 +195,7 @@ def _deployed_relocation_origins(
 
 
 def _relocations(
-    owners: tuple[Owner, ...], mapping: dict, moved: Callable[[str, str], bool],
+    owners: tuple[VerificationProject, ...], mapping: dict, moved: Callable[[str, str], bool],
 ) -> _Relocations:
     """Route only a deployed move with an absent origin and matching project."""
     if __package__:
@@ -199,7 +205,7 @@ def _relocations(
 
     by_root = {owner.root: owner for owner in owners}
     by_project = {o.name: o for o in owners if o.name == "//" + o.root.rstrip("/")}
-    aliases: list[tuple[str, Owner]] = []
+    aliases: list[tuple[str, VerificationProject]] = []
     for row in object_rows(mapping, "mappings"):
         for old, new in deployed_source_moves(row):
             former = row.get("owner")
@@ -334,7 +340,7 @@ def _source_matcher(pattern: str) -> Callable[[str], bool]:
 
 def _project_verifier(
     root: str, tasks: dict[str, str], wrappers: dict[str, str], role: str | None,
-) -> Owner | None:
+) -> VerificationProject | None:
     # Root shortcuts are evidence for retired locations, never routing inputs.
     if role == "queue" and "verify" not in tasks:
         raise ValueError(f"{root}: {CI_ALIAS} queue requires a local verify task")
@@ -344,13 +350,13 @@ def _project_verifier(
     queue = role or primary
     name = "//" + root[:-1]
     task = f"{name}:{primary}"
-    return Owner(name, root, task, f"{name}:{queue}", task_source=tasks[primary],
+    return VerificationProject(name, root, task, f"{name}:{queue}", task_source=tasks[primary],
                  queue_source=tasks[queue], delegated_by=wrappers.get(task))
 
 
 def _legacy_project_verifier(
     root: str, tasks: dict[str, str], wrappers: dict[str, str], declared: dict,
-) -> Owner | None:
+) -> VerificationProject | None:
     """Reproduce the paired root-wrapper interpretation of version 1 Git trees."""
     name = "//" + root[:-1]
     verify, queue, ci = name + ":verify", name + ":queue", name + ":ci"
@@ -370,19 +376,19 @@ def _legacy_project_verifier(
                 or ("verify" in tasks and ci_group != group)
                 or ("verify" not in tasks and ci_group + ":verify" in wrappers.values())):
             return None
-        return Owner(name, root, ci, ci, task_source=tasks["ci"],
+        return VerificationProject(name, root, ci, ci, task_source=tasks["ci"],
                      queue_source=tasks["ci"], delegated_by=wrappers[ci])
     if "verify" not in tasks:
         return None
     if use_queue and ("queue" not in tasks or not group or prefix(queue) != group):
         return None
-    return Owner(name, root, verify, queue if use_queue else verify, task_source=tasks["verify"],
+    return VerificationProject(name, root, verify, queue if use_queue else verify, task_source=tasks["verify"],
                  queue_source=tasks["queue" if use_queue else "verify"], delegated_by=wrappers.get(verify))
 
 
 @dataclass(frozen=True)
 class _GitProjects:
-    projects: tuple[Owner, ...] = ()
+    projects: tuple[VerificationProject, ...] = ()
     tracked: frozenset[str] = frozenset()
     regions: tuple[dict, ...] | None = None
     moves: bytes | None = None
@@ -580,7 +586,7 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
                     raise ValueError("conflicting project and explicit root verify task")
                 # A task can be renamed or reused. The Git project owns its
                 # directory regardless of which manifest supplies the runner.
-                result.append(Owner("//" + directory, root, task, task, sources=_task_sources(root, row)))
+                result.append(VerificationProject("//" + directory, root, task, task, sources=_task_sources(root, row)))
     for root, tasks in sorted(projects.items()):
         project = (
             _legacy_project_verifier(root, tasks, wrappers, declared)
@@ -616,8 +622,8 @@ def verification_manifest(repo: Path, revision: str, manifest: dict) -> dict:
 
 
 def verification_projects(
-    repo: Path = SOURCE_REPO_ROOT, revision: str = "HEAD", *, owners: tuple[Owner, ...] = (),
-) -> tuple[Owner, ...]:
+    repo: Path = SOURCE_REPO_ROOT, revision: str = "HEAD", *, owners: tuple[VerificationProject, ...] = (),
+) -> tuple[VerificationProject, ...]:
     """Use Mise for execution. Historical inventories can supply their own rows."""
     extra = _native_verifiers(repo, revision, tuple(o.root for o in owners)).projects
     return _unique_projects((*owners, *extra)) if extra else owners
@@ -625,8 +631,8 @@ def verification_projects(
 
 def select_changes(
     paths: tuple[str, ...], *, repo: Path = SOURCE_REPO_ROOT, revision: str | None = None,
-    owners: tuple[Owner, ...] | None = None,
-) -> tuple[tuple[Owner, ...], tuple[Owner, ...]]:
+    owners: tuple[VerificationProject, ...] | None = None,
+) -> tuple[tuple[VerificationProject, ...], tuple[VerificationProject, ...]]:
     """Resolve direct consumers without confusing caller paths with a Git delta."""
     source = _native_verifiers(repo, revision or "HEAD", ())
     if revision is not None:
@@ -653,7 +659,7 @@ def _relocated_path(path: str, source: str) -> bool:
 
 
 def require_registered_execution_paths(
-    paths: Iterable[str], *, owners: tuple[Owner, ...] | None = None
+    paths: Iterable[str], *, owners: tuple[VerificationProject, ...] | None = None
 ) -> None:
     if owners is None:
         owners = verification_projects()
@@ -661,7 +667,7 @@ def require_registered_execution_paths(
 
 
 def _require_execution_paths(
-    paths: Iterable[str], owners: tuple[Owner, ...], relocated: _Relocations,
+    paths: Iterable[str], owners: tuple[VerificationProject, ...], relocated: _Relocations,
 ) -> None:
     unregistered = sorted({
         path for raw in paths
@@ -694,9 +700,9 @@ _EPISODE_PRODUCT_INPUTS = frozenset({
 })
 
 
-# packages/data:verify collects pytest and unittest outside its Owner root.
+# packages/data:verify collects pytest and unittest outside its project root.
 # Match discovery even on deletion. Helpers, receipts and Harness fixtures are
-# actual pilot reads, not an Owner-wide Data <-> Harness product dependency.
+# actual pilot reads, not a project-wide Data <-> Harness product dependency.
 _DATA_PILOT = "studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/"
 _DATA_PILOT_INPUTS = frozenset({
     *(_DATA_PILOT + name for name in (
@@ -737,8 +743,8 @@ _HISTORICAL_INPUTS = {
 
 
 def owners_for_paths(
-    paths: Iterable[str], *, owners: tuple[Owner, ...] | None = None
-) -> tuple[Owner, ...]:
+    paths: Iterable[str], *, owners: tuple[VerificationProject, ...] | None = None
+) -> tuple[VerificationProject, ...]:
     # An alternate label set cannot transfer a physical project's inputs.
     declarations = verification_projects()
     if owners is None:
@@ -749,14 +755,14 @@ def owners_for_paths(
 
 
 def _owners_for_paths(
-    paths: Iterable[str], owners: tuple[Owner, ...], relocated: _Relocations,
-    *, declarations: tuple[Owner, ...] | None = None,
-) -> tuple[Owner, ...]:
+    paths: Iterable[str], owners: tuple[VerificationProject, ...], relocated: _Relocations,
+    *, declarations: tuple[VerificationProject, ...] | None = None,
+) -> tuple[VerificationProject, ...]:
     normalized = tuple(_normalize(path) for path in paths if path)
     if any(path in CROSS_CUTTING_PATHS for path in normalized):
         return owners
     rules = {p.root: p.sources for p in (owners if declarations is None else declarations)}
-    selected: list[Owner] = []
+    selected: list[VerificationProject] = []
     for owner in owners:
         if (
             any(path.startswith(owner.root) for path in normalized)
@@ -793,7 +799,7 @@ def requires_core_formal_verification(paths: Iterable[str]) -> bool:
 
     Broad tools/formal edits retain their existing gate. All other paths are
     admitted only when present in the authoritative source readset; no second
-    hand-maintained per-Owner registry or general media/doc blanket rule.
+    hand-maintained per-project registry or general media/doc blanket rule.
     """
     qualified_inputs = _formal_source_files()
     return any(

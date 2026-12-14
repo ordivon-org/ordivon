@@ -1793,7 +1793,7 @@ class ConvergencePlanTests(unittest.TestCase):
             finished.set()
             raise ValueError("later invalid project")
 
-        with (patch.object(MODULE, "_validate_task_bindings"),
+        with (patch.object(MODULE, "_validate_task_bindings", return_value=(None, [])),
               patch.object(MODULE, "_mise_tasks", read),
               self.assertRaises(ValueError) as failure):
             MODULE.validate_queue_task_selection(
@@ -2063,16 +2063,16 @@ class ConvergencePlanTests(unittest.TestCase):
         self.assertEqual(plan["directOwners"], ["//capabilities/media"])
         self.assertEqual(
             plan["verificationOwners"],
-            ["//capabilities/artifact", "//capabilities/media", "//catalogs/authorities", "//platform/workstation"],
+            ["//capabilities/artifact", "//capabilities/media", "//platform/workstation"],
         )
         self.assertEqual(plan["taskLocalTestConsumers"], ["//platform/workstation"])
-        self.assertEqual(plan["scopeIds"], ["owner-component://capabilities/artifact+//capabilities/media+//catalogs/authorities"])
+        self.assertEqual(plan["scopeIds"], ["owner-component://capabilities/artifact+//capabilities/media"])
         self.assertEqual(plan["verifyTasks"], [
-            "//capabilities/artifact:verify", "//capabilities/media:verify", "//catalogs/authorities:verify",
+            "//capabilities/artifact:verify", "//capabilities/media:verify",
             "//platform/workstation:ci", "formal:verify",
         ])
         self.assertEqual(plan["queueVerifyTasks"], [
-            "//capabilities/artifact:queue", "//capabilities/media:verify", "//catalogs/authorities:verify",
+            "//capabilities/artifact:queue", "//capabilities/media:verify",
             "//platform/workstation:ci", "formal:verify",
         ])
 
@@ -2153,11 +2153,11 @@ class ConvergencePlanTests(unittest.TestCase):
         self.assertEqual(harness["directOwners"], ["//services/harness"])
         self.assertEqual(
             harness["verificationOwners"],
-            ["//apps/web", "//platform/security", "//services/gateway", "//services/harness", "//services/runtime"],
+            ["//services/gateway", "//services/harness", "//services/runtime"],
         )
         self.assertEqual(harness["taskLocalTestConsumers"], ["//services/gateway", "//services/runtime"])
         self.assertEqual(harness["queueVerifyTasks"], [
-            "//apps/web:verify", "//platform/security:verify", "gateway:verify",
+            "gateway:verify",
             "//services/harness:queue", "//services/runtime:verify",
         ])
 
@@ -2237,17 +2237,50 @@ class ConvergencePlanTests(unittest.TestCase):
             "//apps/web:verify", "//platform/security:verify", "gateway:verify", "//services/harness:queue",
         ])
 
-    def test_web_selects_security_and_harness_without_a_transitive_test_edge(self) -> None:
-        plan = MODULE.build_plan(changed_files=["apps/web/src/security-agent-verifier.ts"])
-        self.assertEqual(plan["directOwners"], ["//apps/web"])
-        self.assertEqual(plan["verificationOwners"], ["//apps/web", "//platform/security", "//services/harness"])
-        self.assertEqual(plan["taskLocalTestConsumers"], [])
-        self.assertEqual(plan["verifyTasks"], [
-            "//apps/web:verify", "//platform/security:verify", "//services/harness:verify",
+    def test_consumer_changes_do_not_select_providers_or_siblings(self):
+        for path, project in (
+            ("apps/web/src/security-agent-verifier.ts", "//apps/web"),
+            ("studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/ingest.py",
+             "//studies/experimental-episodes/episode-store"),
+            ("catalogs/authorities/README.md", "//catalogs/authorities"),
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertEqual(plan["verificationOwners"], [project])
+                self.assertEqual(plan["queueVerifyTasks"], [project + ":verify"])
+                self.assertEqual(plan["taskLocalTestConsumers"], [])
+
+    def test_venue_profile_selects_its_actual_reader_only(self):
+        profile = "catalogs/authorities/venues/fse-2027-research-r1.json"
+        for path, expected in ((profile, ["//capabilities/artifact"]), (profile + ".old", [])):
+            plan = MODULE.build_plan(changed_files=[path])
+            self.assertEqual(plan["verificationOwners"], [*expected, "//catalogs/authorities"])
+            self.assertEqual(plan["taskLocalTestConsumers"], expected)
+            self.assertEqual("//capabilities/artifact:queue" in plan["queueVerifyTasks"], bool(expected))
+
+    def test_package_selects_study_even_when_study_does_not_select_package(self):
+        plan = MODULE.build_plan(changed_files=["packages/composition/README.md"])
+        self.assertEqual(plan["verificationOwners"], [
+            "//catalogs/authorities", "//packages/composition", "//studies/experimental-episodes/episode-store",
         ])
-        self.assertEqual(plan["queueVerifyTasks"], [
-            "//apps/web:verify", "//platform/security:verify", "//services/harness:queue",
-        ])
+
+    def test_agent_projection_describes_selection_without_granting_execution(self):
+        paths = ["platform/security/README.md", "packages/composition/README.md"]
+        plan = MODULE.build_plan(changed_files=paths)
+        self.assertEqual(plan["selectionEffect"], "VERIFICATION_ONLY")
+        selections = plan["verificationProjects"]
+        self.assertEqual([p["project"] for p in selections], plan["verificationOwners"])
+        self.assertEqual([p["queueTask"] for p in selections], plan["queueVerifyTasks"])
+        rows = {p["project"]: (p["scope"], p["reason"]) for p in selections}
+        self.assertEqual(rows["//services/harness"], ("core_service", "dependency"))
+        self.assertEqual(rows["//apps/web"], ("pilot", "dependency"))
+        self.assertEqual(rows["//catalogs/authorities"], ("reference_catalog", "test"))
+        self.assertEqual(rows["//studies/experimental-episodes/episode-store"], ("study", "dependency"))
+        self.assertEqual(rows["//platform/security"], ("platform", "direct"))
+        self.assertIn(["//platform/security", "//apps/web"], plan["directedVerificationEdges"])
+        with mock.patch.object(MODULE, "_project_scope", return_value="pilot"):
+            changed = MODULE.build_plan(changed_files=paths)
+        self.assertEqual({**plan, "verificationProjects": changed["verificationProjects"]}, changed)
 
     def test_cross_cutting_change_requires_all_owner_verification(self) -> None:
         plan = MODULE.build_plan(
@@ -2673,9 +2706,8 @@ class ConvergencePlanTests(unittest.TestCase):
     def test_queue_native_empty_script_warning_covers_root_task_composition(self) -> None:
         """The native warning is on a transitive task, not necessarily its caller.
 
-        Mise's native dependency listing does not include run task steps. Root
-        manifest health is conservative here: unrelated empty task entries
-        also invalidate native queue admission; do not claim a closed graph.
+        A direct inline command has no native task edges. Composed tasks
+        must retain diagnostics from their callees, including run objects.
         """
         import json
 
@@ -2709,8 +2741,11 @@ class ConvergencePlanTests(unittest.TestCase):
                         for issue in json.loads(result.stdout)["issues"]
                     ))
                     with _standalone_runner(manifest):
-                        with self.assertRaisesRegex(ValueError, "empty-script"):
+                        if relation == "unrelated":
                             MODULE.validate_queue_task_selection([], selected, changed)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "empty-script"):
+                                MODULE.validate_queue_task_selection([], selected, changed)
 
     def test_selected_queue_preserves_native_mise_task_object_forms(self) -> None:
         """Do not replace the real Mise type system with a string-only validator."""
