@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Literal, get_args
 
 from .capabilities.discovery import CapabilityCatalog
 from .capabilities.execution.commands import ExecutionCommandMethods
@@ -26,6 +26,9 @@ from .logic.execution_refs import GatewayError
 from .logic.execution_refs import parse_execution_ref as parse_execution_ref
 from .logic.owner_protocol import OwnerToolCaller
 from .logic.routing import default_routes
+
+SkillOperation = Literal["describe", "list", "search", "resolve", "read"]
+_SKILL_FORWARD_OPERATIONS = frozenset(get_args(SkillOperation)) - {"describe"}
 
 
 class GatewayService:
@@ -99,7 +102,7 @@ class GatewayService:
 
     async def skills_call(self, operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Stable read-only ABI; Skills owns live argument and result contracts."""
-        allowed = {"list", "search", "resolve", "read"}
+        allowed = _SKILL_FORWARD_OPERATIONS
         if operation == "describe":
             if arguments:
                 raise ValueError("skills describe accepts no arguments")

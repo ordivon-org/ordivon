@@ -248,6 +248,39 @@ def load_dependency_graph(
                     (left, right, allowed_paths[fragment], "PATH")
                 )
             continue
+        if seam.get("kind") == "BUILD_ONLY_TYPED_CONTRACT_PROJECTION":
+            # The Gateway verification task regenerates the shipped Host types
+            # and compares the native Host MCP catalog. Host changes therefore
+            # select that consumer, but Gateway edits do not require Host's
+            # independent product queue. This is not a reciprocal product edge.
+            source = "services/gateway/packaging/project_host_reads.py"
+            module = seam.get("allowed_fragment")
+            contracts = {
+                "ordivon_host_v2.social_contracts": "services/host/src/ordivon_host_v2/social_contracts.py",
+                "ordivon_host_v2.work_contracts": "services/host/src/ordivon_host_v2/work_contracts.py",
+            }
+            contract = contracts.get(module) if isinstance(module, str) else None
+            repo = Path(__file__).resolve().parents[2]
+            if (
+                (consumer_root, provider_root, seam.get("source_glob")) !=
+                ("services/gateway/", "services/host/", source)
+                or contract is None
+                or seam.get("contract_ref") != contract
+                or not all(
+                    (repo / path).is_file() and not (repo / path).is_symlink()
+                    for path in (source, contract)
+                )
+            ):
+                raise ValueError("unapproved build-only typed contract projection")
+            # Actual imports and obsolete seams are checked by the existing
+            # owner-boundary gate; the selector binds the literal source paths
+            # without repeating its AST scan on every impact query.
+            if test_only_consumers is not None:
+                # The independent consumer invokes the whole Host MCP build,
+                # not just the two imported DTO files. Keep provider-side
+                # selection conservative until its complete readset is known.
+                test_only_consumers.append((left, right, contract, "OWNER"))
+            continue
         if seam.get("kind") == "NATIVE_MIGRATION_CONSUMER":
             # The maintenance playbook consumes one immutable Runtime migration,
             # not the whole Runtime Owner. Verify both actual participants when

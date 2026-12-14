@@ -614,6 +614,22 @@ kind = "NATIVE_MIGRATION_CONSUMER"
 contract_ref = "services/runtime/docs/operations.md"
 
 [[seams]]
+from_owner = "//services/gateway"
+to_owner = "//services/host"
+source_glob = "services/gateway/packaging/project_host_reads.py"
+allowed_fragment = "ordivon_host_v2.social_contracts"
+kind = "BUILD_ONLY_TYPED_CONTRACT_PROJECTION"
+contract_ref = "services/host/src/ordivon_host_v2/social_contracts.py"
+
+[[seams]]
+from_owner = "//services/gateway"
+to_owner = "//services/host"
+source_glob = "services/gateway/packaging/project_host_reads.py"
+allowed_fragment = "ordivon_host_v2.work_contracts"
+kind = "BUILD_ONLY_TYPED_CONTRACT_PROJECTION"
+contract_ref = "services/host/src/ordivon_host_v2/work_contracts.py"
+
+[[seams]]
 from_owner = "//services/harness"
 to_owner = "//packages/data"
 source_glob = "services/harness/tests/native_readback_baseline.py"
