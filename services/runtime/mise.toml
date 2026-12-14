@@ -244,11 +244,15 @@ done
 # actual upstream TLC model checking. Reuse the pinned toolchain owner; do not
 # install a second verifier. CI cold starts bootstrap only the locked cache.
 [tasks."formal:verify"]
-description = "Validate Runtime dispatch contract trace and model-check pinned TLA+"
+description = "Check Runtime dispatch plus Lean-to-native refinement"
 run = """
 set -euo pipefail
 python scripts/verify_formal_trace.py
 python scripts/verify_formal_trace.py --native-profile pg
+mise run formal:workspace-close-proposal
+mise run formal:workspace-inspection
+mise run formal:input-completion
+mise run formal:artifact-read
 # Read the cache path from the existing upstream-locked toolchain contract.
 local_jar=$(python -c 'import json; print(json.load(open("formal/toolchain.lock.json", encoding="utf-8"))["cacheRelativePath"])')
 if [[ "${ORDIVON_TLA_TOOLS_JAR+x}" != x && ! -f "$local_jar" ]]; then
