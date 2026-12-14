@@ -91,6 +91,38 @@ def matches_source_path(path: str, source: str) -> bool:
     return path.startswith(source) if source.endswith("/") else path == source
 
 
+def source_matches(path: str, policy: dict) -> list[tuple[str, str]]:
+    hit = [("ROOT", o["name"]) for o in policy.get("owners", [])
+           if path.startswith(o["root"])]
+    # Owner roots are strictly unique physical partitions. A source region
+    # may overlap an owner rule, but never grants additional verification rights.
+    if len(hit) > 1:
+        raise ValueError(f"overlapping registered owner roots for {path}")
+    if hit:
+        return hit
+    return [("REGION", region["name"])
+            for region in policy.get("source_regions", [])
+            if any(matches_source_path(path, rule) for rule in region["paths"])
+            and not any(matches_source_path(path, rule) for rule in region.get("exclude", []))]
+
+
+def source_partition(path: str, policy: dict) -> dict:
+    found = source_matches(path, policy)
+    return {"standing": "CLASSIFIED" if len(found) == 1 else
+            "UNASSIGNED" if not found else "AMBIGUOUS",
+            "classification": f"{found[0][0]}:{found[0][1]}" if len(found) == 1 else None,
+            "matches": [f"{kind}:{name}" for kind, name in found]}
+
+
+def registration_gaps(paths: tuple[str, ...], policy: dict) -> list[dict]:
+    """Path coverage only. A source region never grants execution ownership."""
+    return [
+        {"path": path, "standing": row["standing"], "matches": row["matches"]}
+        for path in paths
+        if (row := source_partition(path, policy))["standing"] != "CLASSIFIED"
+    ]
+
+
 def deployed_source_moves(row: dict) -> tuple[tuple[str, str], ...]:
     """Resolve a same-parent owner rename separately from the planned R2 move."""
     sources, targets = row.get("sourcePaths"), row.get("targetPaths")

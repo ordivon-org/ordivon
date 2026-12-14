@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Iterable
+from typing import Callable, Iterable
 
 MANIFEST_PATH = Path(__file__).with_name("owners.toml")
 SOURCE_REPO_ROOT = MANIFEST_PATH.resolve().parents[2]
@@ -145,27 +145,38 @@ CROSS_CUTTING_PATHS = frozenset(
 
 
 def _normalize(path: str) -> str:
-    value = path.strip()
-    if value.startswith("/") or ".." in value.split("/") or chr(92) in value:
+    if path.startswith("/") or ".." in path.split("/") or chr(92) in path:
         raise ValueError(f"noncanonical repository path: {path}")
-    return PurePosixPath(value).as_posix()
+    return PurePosixPath(path).as_posix()
 
 
-def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> tuple[tuple[str, Owner], ...]:
-    """Route deleted former source locators through the existing Structure R2 map.
+_MOVES = "docs/architecture/structure-r2-transition-r1.json"
+_Relocations = tuple[tuple[str, Owner], ...]
 
-    Only an exact deployed move with an absent origin and a matching
-    current verification project can qualify a historical path.
-    """
+
+def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> _Relocations:
+    root = MANIFEST_PATH.resolve().parents[2]
+
+    def moved(old: str, new: str) -> bool:
+        origin, target = root / old, root / new
+        return (
+            not origin.exists() and not origin.is_symlink()
+            and target.resolve() == target
+            and (target.is_dir() if new.endswith("/") else target.is_file())
+        )
+
+    return _relocations(owners, json.loads((root / _MOVES).read_bytes()), moved)
+
+
+def _relocations(
+    owners: tuple[Owner, ...], mapping: dict, moved: Callable[[str, str], bool],
+) -> _Relocations:
+    """Route only a deployed move with an absent origin and matching project."""
     if __package__:
         from .selector_source_contract import deployed_source_moves
     else:
         from selector_source_contract import deployed_source_moves
 
-    root = MANIFEST_PATH.resolve().parents[2]
-    mapping = json.loads(
-        (root / "docs/architecture/structure-r2-transition-r1.json").read_text(encoding="utf-8")
-    )
     by_root = {owner.root: owner for owner in owners}
     by_project = {o.name: o for o in owners if o.name == "//" + o.root.rstrip("/")}
     aliases: list[tuple[str, Owner]] = []
@@ -176,10 +187,8 @@ def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> tuple[tuple[str, 
                 # A single-file move is an exact locator, never a subtree.
                 # Only an explicit physical project ID can witness this case.
                 project = by_project.get(former) if isinstance(former, str) else None
-                target = root / new
                 if (project and new.startswith(project.root) and _normalize(new) == new
-                        and _normalize(old) == old and target.is_file() and target.resolve() == target
-                        and not (root / old).exists() and not (root / old).is_symlink()):
+                        and _normalize(old) == old and moved(old, new)):
                     aliases.append((old, project))
                 continue
             owner = by_root.get(new)
@@ -193,9 +202,8 @@ def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> tuple[tuple[str, 
                         or owner.delegated_by != former + ":verify"
                         or not isinstance(tasks, list) or owner.delegated_by not in tasks):
                     continue
-            if (root / old).exists() or not (root / new).is_dir():
-                continue
-            aliases.append((old, owner))
+            if moved(old, new):
+                aliases.append((old, owner))
     return tuple(aliases)
 
 
@@ -292,10 +300,38 @@ def _legacy_project_verifier(
                  queue_source=tasks["queue" if use_queue else "verify"], delegated_by=wrappers.get(verify))
 
 
-def _native_verifiers(repo: Path, revision: str, roots: tuple[str, ...]) -> tuple[Owner, ...]:
+@dataclass(frozen=True)
+class _GitProjects:
+    projects: tuple[Owner, ...] = ()
+    tracked: frozenset[str] = frozenset()
+    regions: tuple[dict, ...] | None = None
+    relocated: _Relocations = ()
+
+    def check_coverage(self, changed: tuple[str, ...]) -> None:
+        # Standalone Mise trees have no repository partition. Legacy v1 trees
+        # need their own historical inventory, not today's verification roots.
+        if self.regions is None or not changed:
+            return
+        if __package__:
+            from .selector_source_contract import registration_gaps
+        else:
+            from selector_source_contract import registration_gaps
+
+        # Deleted paths still participate in routing. Only present entries
+        # can be gaps in the selected commit's source partition.
+        paths = tuple(sorted(self.tracked.intersection(map(_normalize, changed))))
+        gaps = registration_gaps(paths, {
+            "owners": [{"name": p.name, "root": p.root} for p in self.projects],
+            "source_regions": self.regions,
+        })
+        if gaps:
+            raise ValueError(json.dumps({"kind": "ordivon.source-registration-gaps", "gaps": gaps}))
+
+
+def _native_verifiers(repo: Path, revision: str, roots: tuple[str, ...]) -> _GitProjects:
     """Discover direct verification targets without evaluating project code."""
     if revision == "HEAD" and not (repo / ".git").exists():
-        return ()  # Standalone manifest, no Git project discovery.
+        return _GitProjects()  # Standalone manifest, no Git project discovery.
     commit = subprocess.check_output(
         ["git", "--no-replace-objects", "-C", str(repo), "rev-parse", "--verify",
          "--end-of-options", revision + "^{commit}"], env=_source_git_env(), stderr=subprocess.PIPE,
@@ -304,7 +340,7 @@ def _native_verifiers(repo: Path, revision: str, roots: tuple[str, ...]) -> tupl
 
 
 @lru_cache(maxsize=8)
-def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tuple[Owner, ...]:
+def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _GitProjects:
     # Cache immutable declarations only. Native Mise checks the actual task,
     # source, directory and script at the queue consumer.
     def git(*args: str, input: bytes | None = None) -> bytes:
@@ -316,34 +352,41 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
     files = {}
     scripts = set()
     directories = set()
+    tracked = set()
+    regular = set()
     policy = "tools/repo/owners.toml"
     for row in git("ls-tree", "-rzt", "--full-tree", commit).split(b"\0"):
-        if row.startswith(b"040000 tree "):
-            directory = os.fsdecode(row.split(b"\t", 1)[1])
-            directories.add(directory)
+        if not row:
             continue
-        if b"/mise-tasks/" in row and row.startswith(b"100755 blob "):
-            scripts.add(os.fsdecode(row.split(b"\t", 1)[1]))
-        if row.endswith((b"mise.toml", b"tools/repo/owners.toml")):
-            meta, path = row.split(b"\t", 1)
-            mode, kind, oid = meta.split()
-            if kind == b"blob" and mode in (b"100644", b"100755"):
-                files[os.fsdecode(path)] = oid
+        meta, raw = row.split(b"\t", 1)
+        mode, kind, oid = meta.split()
+        path = os.fsdecode(raw)
+        if kind == b"tree":
+            directories.add(path)
+            continue
+        tracked.add(path)
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            continue
+        regular.add(path)
+        if "/mise-tasks/" in path and mode == b"100755":
+            scripts.add(path)
+        if path.endswith("mise.toml") or path in (policy, _MOVES):
+            files[path] = oid
     if "mise.toml" not in files:
-        return ()
+        return _GitProjects()
     if __package__:
         from .ci_mise_source_witness import PROJECT_MANIFESTS, PROJECT_ROLES, load_git_blobs
     else:
         from ci_mise_source_witness import PROJECT_MANIFESTS, PROJECT_ROLES, load_git_blobs
 
     blobs: dict[bytes, bytes] = {}
-    load_git_blobs(git, [files[key] for key in ("mise.toml", policy) if key in files], blobs)
+    load_git_blobs(git, [files[key] for key in ("mise.toml", policy, _MOVES) if key in files], blobs)
     config = tomllib.loads(blobs[files["mise.toml"]].decode())
     if config.get("monorepo_root") is not True:
-        return ()
+        return _GitProjects()
     monorepo = config.get("monorepo")
     if not isinstance(monorepo, dict) or not isinstance(monorepo.get("config_roots"), list):
-        return ()
+        return _GitProjects()
     configured = monorepo["config_roots"]
     manifest = tomllib.loads(blobs[files[policy]].decode()) if policy in files else None
     legacy = manifest is not None and _manifest_version(manifest) == 1
@@ -426,12 +469,28 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> tup
         )
         if project is not None:
             result.append(project)
-    return _unique_projects(tuple(result))
+
+    def moved(old: str, new: str) -> bool:
+        origin = old.removesuffix("/")
+        return (
+            origin not in tracked and origin not in directories
+            and (new[:-1] in directories if new.endswith("/") else new in regular)
+        )
+
+    verified = _unique_projects(tuple(result))
+    relocated = (
+        _relocations(verified, json.loads(blobs[files[_MOVES]]), moved)
+        if _MOVES in files else ()
+    )
+    return _GitProjects(
+        verified, frozenset(tracked),
+        tuple(regions) if manifest is not None and not legacy else None, relocated,
+    )
 
 
 def verification_manifest(repo: Path, revision: str, manifest: dict) -> dict:
     rows = manifest.get("owners", [])
-    extra = _native_verifiers(repo, revision, tuple(row["root"] for row in rows))
+    extra = _native_verifiers(repo, revision, tuple(row["root"] for row in rows)).projects
     return {**manifest, "owners": [*rows, *(
         {"name": o.name, "root": o.root, "verify_task": o.task,
          **({"queue_verify_task": o.queue_task} if o.queue_task != o.task else {})}
@@ -441,10 +500,31 @@ def verification_manifest(repo: Path, revision: str, manifest: dict) -> dict:
 
 def verification_projects(
     repo: Path = SOURCE_REPO_ROOT, revision: str = "HEAD", *, owners: tuple[Owner, ...] = (),
+    changed_paths: tuple[str, ...] = (),
 ) -> tuple[Owner, ...]:
-    """Use Mise for execution. Historical inventories can supply their own rows."""
-    extra = _native_verifiers(repo, revision, tuple(o.root for o in owners))
-    return _unique_projects((*owners, *extra)) if extra else owners
+    """Use one immutable Git observation for discovery and changed-file coverage."""
+    source = _native_verifiers(repo, revision, tuple(o.root for o in owners))
+    projects = _unique_projects((*owners, *source.projects)) if source.projects else owners
+    source.check_coverage(changed_paths)
+    return projects
+
+
+def select_changes(
+    paths: tuple[str, ...], *, repo: Path = SOURCE_REPO_ROOT, revision: str | None = None,
+    owners: tuple[Owner, ...] | None = None,
+) -> tuple[tuple[Owner, ...], tuple[Owner, ...]]:
+    """Resolve the project set and its direct consumers from the same observation."""
+    if revision is not None:
+        source = _native_verifiers(repo, revision, ())
+        projects = source.projects if owners is None else owners
+        relocated = source.relocated
+        _require_execution_paths(paths, projects, relocated)
+        source.check_coverage(paths)
+    else:
+        projects = owners if owners is not None else verification_projects(repo, changed_paths=paths)
+        relocated = _deployed_relocation_origins(projects)
+        _require_execution_paths(paths, projects, relocated)
+    return projects, _owners_for_paths(paths, projects, relocated)
 
 
 def _relocated_path(path: str, source: str) -> bool:
@@ -460,7 +540,12 @@ def require_registered_execution_paths(
 ) -> None:
     if owners is None:
         owners = verification_projects()
-    relocated = _deployed_relocation_origins(owners)
+    _require_execution_paths(paths, owners, _deployed_relocation_origins(owners))
+
+
+def _require_execution_paths(
+    paths: Iterable[str], owners: tuple[Owner, ...], relocated: _Relocations,
+) -> None:
     unregistered = sorted({
         path for raw in paths
         if (path := _normalize(raw)).startswith(EXECUTABLE_OWNER_ROOTS)
@@ -535,8 +620,13 @@ def owners_for_paths(
 ) -> tuple[Owner, ...]:
     if owners is None:
         owners = verification_projects()
-    normalized = tuple(_normalize(path) for path in paths if path.strip())
-    relocated = _deployed_relocation_origins(owners)
+    return _owners_for_paths(paths, owners, _deployed_relocation_origins(owners))
+
+
+def _owners_for_paths(
+    paths: Iterable[str], owners: tuple[Owner, ...], relocated: _Relocations,
+) -> tuple[Owner, ...]:
+    normalized = tuple(_normalize(path) for path in paths if path)
     if any(path in CROSS_CUTTING_PATHS for path in normalized):
         return owners
     # Repo mechanics (repo:ci) runs unconditionally before owner-task
@@ -638,7 +728,8 @@ def _source_git_env() -> dict[str, str]:
 def _resolve_source_commit(ref: str) -> str:
     """Pin a moving Git ref to the immutable commit used for the source witness."""
     return subprocess.check_output(
-        ["git", "-C", str(SOURCE_REPO_ROOT), "--no-replace-objects", "rev-parse", "--verify",
+        ["git", "-C", str(SOURCE_REPO_ROOT), "--no-replace-objects", "-c",
+         "advice.graftFileDeprecated=false", "rev-parse", "--verify",
          "--end-of-options", f"{ref}^{{commit}}"],
         env=_source_git_env(),
         text=True,
@@ -653,7 +744,8 @@ def _source_diff_base(base: str, head: str) -> str:
     Multiple best merge-bases are ambiguous and cannot certify one readset.
     """
     merge_bases = subprocess.check_output(
-        ["git", "-C", str(SOURCE_REPO_ROOT), "--no-replace-objects", "merge-base", "--all", base, head],
+        ["git", "-C", str(SOURCE_REPO_ROOT), "--no-replace-objects", "-c",
+         "advice.graftFileDeprecated=false", "merge-base", "--all", base, head],
         env=_source_git_env(),
         text=True,
     ).splitlines()
@@ -676,7 +768,8 @@ def changed_paths(
             # SourceCut membership must be the actual immutable Git DAG, not
             # a locally installed refs/replace overlay. A replacement commit
             # could otherwise omit a changed Formal verifier source.
-            "git", "-C", str(repo), "--no-replace-objects", "diff",
+            "git", "-C", str(repo), "--no-replace-objects",
+            "-c", "advice.graftFileDeprecated=false", "diff",
             "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv",
             # A gitlink's exact commit is a source value even when an Agent's
             # local display configuration hides all submodule differences.
@@ -733,9 +826,11 @@ def main() -> int:
             diff_base = _source_diff_base(base, head)
             paths = changed_paths(diff_base, head)
             source_cut = {"base": base, "head": head, "diffBase": diff_base}
-        projects = verification_projects(SOURCE_REPO_ROOT, source_cut["head"] if source_cut else "HEAD")
-        require_registered_execution_paths(paths, owners=projects)
-        selected = owners_for_paths(paths, owners=projects)
+        try:
+            _, selected = select_changes(paths, repo=SOURCE_REPO_ROOT,
+                                         revision=source_cut["head"] if source_cut else None)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
 
     if args.format == "names":
         for owner in selected:

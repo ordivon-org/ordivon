@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import glob
 import json
+import re
 import subprocess
 import tomllib
 from collections.abc import Callable
@@ -13,7 +15,7 @@ from pathlib import Path
 
 import pg_issuer_consumer
 from affected_owners import MANIFEST_PATH, Owner, verification_projects
-from exhaustive_coverage import source_partition
+from selector_source_contract import registration_gaps
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = Path(__file__).with_name("dependency_contracts.toml")
@@ -109,23 +111,18 @@ def tracked_files() -> tuple[str, ...]:
                  for part in output.split(b"\0") if part)
 
 
-def registration_gaps(paths: tuple[str, ...], policy: dict) -> list[dict]:
-    """Path coverage only. A source region never grants execution ownership."""
-    return [
-        {"path": path, "standing": row["standing"], "matches": row["matches"]}
-        for path in paths
-        if (row := source_partition(path, policy))["standing"] != "CLASSIFIED"
-    ]
+@cache
+def _source_pattern(pattern: str) -> re.Pattern[str]:
+    return re.compile(glob.translate(pattern, recursive=False, include_hidden=True, seps="/"))
 
 
 def _matches_source_glob(path: str, pattern: str) -> bool:
-    """A source_glob is an owner-local file pattern: '*' cannot cross '/'."""
-    parts = path.split("/")
-    globs = pattern.split("/")
-    return len(parts) == len(globs) and all(
-        fnmatch.fnmatchcase(part, glob)
-        for part, glob in zip(parts, globs, strict=True)
-    )
+    # Even a nonrecursive glob's [!x] and [.-0] can consume a Git path separator.
+    if path.count("/") != pattern.count("/"):
+        return False
+    if not hasattr(glob, "translate"):  # Standalone Python 3.11 and 3.12.
+        return all(map(fnmatch.fnmatchcase, path.split("/"), pattern.split("/")))
+    return _source_pattern(pattern).fullmatch(path) is not None
 
 
 def _locate_issuer_source() -> str | None:

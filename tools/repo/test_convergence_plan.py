@@ -70,6 +70,88 @@ def _standalone_runner(manifest):
 
 
 class NativeProjectQueueTests(unittest.TestCase):
+    def test_deleted_project_routes_by_subject_tree_not_checkout_residue(self):
+        from contextlib import chdir
+
+        mapping = self.repo / "docs/architecture/structure-r2-transition-r1.json"
+        mapping.parent.mkdir(parents=True)
+        mapping.write_text(json.dumps({"mappings": [{
+            "owner": "//services/runtime", "mode": "move", "standing": "DEPLOYED",
+            "sourcePaths": ["services/retired/"], "targetPaths": ["services/runtime/"],
+        }]}))
+        old = self.repo / "services/retired/source.py"
+        old.parent.mkdir()
+        old.touch()
+        previous = self.snapshot("old path")
+        old.unlink()
+        deleted = self.snapshot("retire path")
+        old.touch()
+        restored = self.snapshot("restore path")
+        old.unlink()
+        (old.parent / "cache").touch()
+        with chdir(self.repo):
+            for changed in (False, True):
+                if changed:
+                    mapping.write_text('{"mappings":[]}')
+                plan = MODULE.build_plan(base=previous, head=deleted)
+                self.assertEqual(plan["directOwners"], ["//services/runtime"])
+                self.assertIn("//services/runtime:verify", plan["queueVerifyTasks"])
+                with self.assertRaisesRegex(ValueError, "unregistered owner path"):
+                    MODULE.build_plan(base=deleted, head=restored)
+
+    def test_partition_checks_the_subject_tree_even_on_cross_cutting_changes(self):
+        from contextlib import chdir
+
+        policy = self.repo / "tools/repo/owners.toml"
+        policy.parent.mkdir(parents=True)
+        policy.write_bytes(MODULE.affected_owners.MANIFEST_PATH.read_bytes())
+        base = self.snapshot("current policy")
+        probes = ("catalogs/probe/mise.toml", "studies/experimental-episodes/probe/mise.toml",
+                  "tools/probe/mise.toml")
+        for name in probes:
+            file = self.repo / name
+            file.parent.mkdir(parents=True)
+            file.write_text('[tasks.utility]\nrun = "false"\n')
+        gap = self.snapshot("unclassified additions")
+        self.root.write_text(self.root.read_text() + "\n# unrelated root change\n")
+        mixed = self.snapshot("select every project")
+        for name in probes:
+            (self.repo / name).unlink()
+        removed = self.snapshot("remove unclassified additions")
+        with chdir(self.repo):
+            for cut in (gap, mixed):
+                with self.assertRaises(ValueError) as ex:
+                    MODULE.build_plan(base=base, head=cut)
+                self.assertEqual(json.loads(str(ex.exception)), {
+                    "kind": "ordivon.source-registration-gaps",
+                    "gaps": [{"path": p, "standing": "UNASSIGNED", "matches": []} for p in probes],
+                })
+            self.assertEqual(MODULE.build_plan(base=mixed, head=removed)["queueVerifyTasks"], [])
+
+    def test_partition_tracks_exact_git_names_and_reports_overlapping_regions(self):
+        from contextlib import chdir
+
+        policy = self.repo / "tools/repo/owners.toml"
+        policy.parent.mkdir(parents=True)
+        policy.write_bytes(MODULE.affected_owners.MANIFEST_PATH.read_bytes())
+        base = self.snapshot("current policy")
+        path = "tools/probe/odd\tname\n.json"
+        (self.repo / path).parent.mkdir(parents=True)
+        (self.repo / path).touch()
+        (self.repo / "mise.toml ").touch()
+        policy.write_text(policy.read_text() + "".join(
+            f'\n[[source_regions]]\nname = "{name}"\npaths = ["tools/probe/"]\n'
+            for name in ("one", "two")
+        ))
+        invalid = self.snapshot("ambiguous regions")
+        policy.write_bytes(MODULE.affected_owners.MANIFEST_PATH.read_bytes())
+        with chdir(self.repo), self.assertRaises(ValueError) as ex:
+            MODULE.build_plan(base=base, head=invalid)
+        self.assertEqual(json.loads(str(ex.exception))["gaps"], [
+            {"path": "mise.toml ", "standing": "UNASSIGNED", "matches": []},
+            {"path": path, "standing": "AMBIGUOUS", "matches": ["REGION:one", "REGION:two"]},
+        ])
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="ordivon-mise-project-")
         self.addCleanup(directory.cleanup)

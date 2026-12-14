@@ -42,6 +42,51 @@ def _seed_runtime_project(repo: Path) -> None:
 
 
 class ProjectRoleTests(unittest.TestCase):
+    def test_partition_cli_uses_git_presence_and_never_runs_a_project(self):
+        import shutil
+
+        for name in ("affected_owners.py", "selector_source_contract.py", "ci_mise_source_witness.py"):
+            shutil.copyfile(MODULE_PATH.with_name(name), self.policy.with_name(name))
+        mapping = self.repo / "docs/architecture/structure-r2-transition-r1.json"
+        mapping.parent.mkdir(parents=True)
+        mapping.write_text('{"mappings":[]}')
+        self.policy.write_bytes(MODULE_PATH.with_name("owners.toml").read_bytes())
+        self.config.write_text(self.config.read_text().replace('"services/*"', '"services/*","tools/*"'))
+        base = self.snapshot()
+        path = "tools/new/mise.toml"
+        file = self.repo / path
+        file.parent.mkdir()
+        file.write_text('[tasks.utility]\nrun = "false"\n')
+        gap = self.snapshot()
+
+        def select(*args):
+            return subprocess.run(
+                [sys.executable, str(self.policy.with_name("affected_owners.py")), *args],
+                capture_output=True, text=True, check=False,
+            )
+
+        def rejected(*args):
+            proc = select(*args)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertFalse(proc.stdout)
+            self.assertTrue(proc.stderr.startswith("{"), proc.stderr)
+            self.assertEqual(json.loads(proc.stderr), {
+                "kind": "ordivon.source-registration-gaps",
+                "gaps": [{"path": path, "standing": "UNASSIGNED", "matches": []}],
+            })
+
+        file.write_text('[tasks.verify]\nrun = "exit 97"\n')
+        rejected("--changed-file", path)
+        valid = self.snapshot()
+        rejected("--base", base, "--head", gap)
+        chosen = select("--base", gap, "--head", valid)
+        self.assertEqual(chosen.returncode, 0, chosen.stderr)
+        self.assertEqual([x["task"] for x in json.loads(chosen.stdout)["owners"]],
+                         ["//tools/new:verify"])
+        file.unlink()
+        removed = self.snapshot()
+        self.assertEqual(json.loads(select("--base", valid, "--head", removed).stdout)["owners"], [])
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -832,6 +877,38 @@ class AffectedOwnersTests(unittest.TestCase):
             with self.subTest(unknown=unknown):
                 with self.assertRaisesRegex(ValueError, "unregistered owner path"):
                     MODULE.require_registered_execution_paths([unknown])
+
+    def test_links_are_not_an_absent_origin_or_a_real_target(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            mapping = root / "docs/architecture/structure-r2-transition-r1.json"
+            mapping.parent.mkdir(parents=True)
+            mapping.write_text(json.dumps({"mappings": [{
+                "owner": "finance", "mode": "move", "renamedFrom": "domains/capital/",
+                "sourcePaths": ["domains/finance/"],"targetPaths": ["packages/finance/"],
+                "verifyTasks": ["finance:verify"]}]}))
+            current = root / "domains/finance"
+            old = root / "domains/capital"
+            current.mkdir(parents=True)
+            name = "//domains/finance"
+            owner = MODULE.Owner(name, "domains/finance/", name + ":verify", name + ":verify",
+                                   delegated_by="finance:verify")
+
+            def selected():
+                return MODULE.owners_for_paths(["domains/capital/example.py"], owners=(owner,))
+
+            with patch.object(MODULE, "MANIFEST_PATH", root / "tools/repo/owners.toml"):
+                self.assertEqual(selected(), (owner,))
+                old.symlink_to(root / "absent", target_is_directory=True)
+                with self.subTest("broken old link"):
+                    self.assertFalse(selected())
+                old.unlink()
+                current.rename(root / "redirect")
+                current.symlink_to(root / "redirect", target_is_directory=True)
+                with self.subTest("redirected current root"):
+                    self.assertFalse(selected())
 
     def test_retired_path_needs_matching_unique_git_wrapper_and_move_task(self) -> None:
         from unittest.mock import patch

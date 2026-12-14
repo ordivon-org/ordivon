@@ -457,7 +457,9 @@ def validate_queue_task_selection(
     The only source-only verification task is the existing formal:verify. It
     is never a fake Owner or a substitute for another Owner's queue gate.
     """
-    projects = affected_owners.verification_projects(ROOT_TASKS_PATH.parent)
+    projects = affected_owners.verification_projects(
+        ROOT_TASKS_PATH.parent, changed_paths=tuple(changed_paths),
+    )
     canonical = {owner.name: owner.queue_task for owner in projects}
     # The queue consumes the already projected source impact, not merely the
     # producer's asserted Owner list. Otherwise a consistently empty/partial
@@ -542,14 +544,13 @@ def build_plan(
     owners: tuple[affected_owners.Owner, ...] | None = None,
     dependency_path: Path = DEPENDENCY_PATH,
 ) -> dict[str, object]:
-    explicit_paths = tuple(path for path in changed_files if path.strip())
+    explicit_paths = tuple(path for path in changed_files if path)
     if explicit_paths:
         paths = explicit_paths
         base_revision = None
         head_revision = None
         head_tree = None
-        if owners is None:
-            owners = affected_owners.verification_projects()
+        repo = affected_owners.SOURCE_REPO_ROOT
     else:
         if not base or not head:
             raise ValueError("base and head are required when changed_files is empty")
@@ -559,17 +560,15 @@ def build_plan(
         # Bind this consumer's actual Git-selected repository to the same
         # immutable object namespace as its own _git SourceCut reads.
         repo = Path(_git("rev-parse", "--show-toplevel"))
-        if owners is None:
-            owners = affected_owners.verification_projects(repo, head_revision)
         paths = affected_owners.changed_paths(
             base_revision, head_revision, source_repo_root=repo
         )
-
-    affected_owners.require_registered_execution_paths(paths, owners=owners)
+    owners, direct = affected_owners.select_changes(
+        paths, repo=repo, revision=head_revision, owners=owners,
+    )
     # Preserve original changedPaths for provenance, but use the same
     # canonical representation for every selection rule.
     normalized_paths = tuple(affected_owners._normalize(path) for path in paths)
-    direct = affected_owners.owners_for_paths(normalized_paths, owners=owners)
     direct_names = tuple(owner.name for owner in direct)
     cross_cutting = _is_cross_cutting(normalized_paths)
     test_only_consumers: list[tuple[str, str, str, str]] = []
