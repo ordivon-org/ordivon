@@ -87,43 +87,34 @@ impl<'a> PgInputKeyCompletion<'a> {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(extend("anyOf" = [
-    {"required":["effectBudget"], "properties":{"effectBudget":{"type":"array"}}},
-    {"properties":{"requiredEffects":{"type":"null"},"availableInputKeys":{"type":"null"},"requiredSuccessKeys":{"type":"null"},"goalSuccessKeys":{"type":"null"},"projection":{"const":"full"}}}
-]))]
+// Keep all query fields on one object for MCP consumers that project
+// root unions independently. An absent or null budget permits only full discovery.
+#[schemars(extend("if" = {"properties":{"effectBudget":{"type":"null"}}}))]
+#[schemars(extend("then" = {"properties":{
+    "requiredEffects":{"type":"null"},"availableInputKeys":{"type":"null"},
+    "requiredSuccessKeys":{"type":"null"},"goalSuccessKeys":{"type":"null"},
+    "projection":{"const":"full"}
+}}))]
 struct PgDescribeRequest {
     #[serde(flatten)]
     base: RuntimeDescribeRequest,
     #[serde(default)]
     projection: PgDescribeProjection,
-    #[serde(default, deserialize_with = "pg_unique_set")]
+    #[serde(default, deserialize_with = "QuerySet::deserialize")]
     effect_budget: Option<std::collections::BTreeSet<PgEffect>>,
-    #[serde(default, deserialize_with = "pg_unique_set")]
+    #[serde(default, deserialize_with = "QuerySet::deserialize")]
     required_effects: Option<std::collections::BTreeSet<PgEffect>>,
-    #[serde(default, deserialize_with = "pg_unique_set")]
+    #[serde(default, deserialize_with = "QuerySet::deserialize")]
     available_input_keys: Option<std::collections::BTreeSet<String>>,
-    #[serde(default, deserialize_with = "pg_unique_set")]
+    #[serde(default, deserialize_with = "QuerySet::deserialize")]
     required_success_keys: Option<std::collections::BTreeSet<String>>,
-    #[serde(default, deserialize_with = "pg_unique_set")]
+    #[serde(default, deserialize_with = "QuerySet::deserialize")]
     goal_success_keys: Option<std::collections::BTreeSet<String>>,
 }
 
-// BTreeSet's default decoder silently discards duplicates despite uniqueItems.
-fn pg_unique_set<'de, D: serde::Deserializer<'de>, T: Ord + serde::Deserialize<'de>>(
-    decoder: D,
-) -> Result<Option<std::collections::BTreeSet<T>>, D::Error> {
-    let Some(values) = Option::<Vec<T>>::deserialize(decoder)? else {
-        return Ok(None);
-    };
-    let count = values.len();
-    let budget = values
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>();
-    if budget.len() != count {
-        return Err(serde::de::Error::custom("duplicate query set entry"));
-    }
-    Ok(Some(budget))
-}
+// Preserve JSON Schema uniqueItems instead of silently collapsing duplicates.
+type UniqueSet = serde_with::SetPreventDuplicates<serde_with::Same>;
+type QuerySet = serde_with::As<Option<UniqueSet>>;
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -255,15 +246,8 @@ fn pg_success_object(tool: &Tool) -> Option<&serde_json::Value> {
 // authorize a call or certify the effects of an arbitrary program.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct PgEffectCeiling(
-    #[serde(deserialize_with = "pg_explicit_ceiling")] std::collections::BTreeSet<PgEffect>,
+    #[serde(deserialize_with = "serde_with::As::<UniqueSet>::deserialize")] std::collections::BTreeSet<PgEffect>,
 );
-
-fn pg_explicit_ceiling<'de, D: serde::Deserializer<'de>>(
-    decoder: D,
-) -> Result<std::collections::BTreeSet<PgEffect>, D::Error> {
-    pg_unique_set(decoder)?
-        .ok_or_else(|| serde::de::Error::custom("expected an explicit array of effects"))
-}
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

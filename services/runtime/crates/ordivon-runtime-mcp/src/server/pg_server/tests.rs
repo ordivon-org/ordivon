@@ -660,19 +660,48 @@ fn stable_templates_do_not_share_caller_or_route_mutations() {
 }
 
 #[test]
-fn goal_key_query_is_distinct_from_a_success_guarantee() {
+fn describe_preserves_every_query_key_in_one_mcp_object() {
     use serde_json::json;
+    let tools = PgRuntimeServer::catalog_for_route(false, false);
+    let input = &tools
+        .iter()
+        .find(|t| t.name == "runtime.describe")
+        .unwrap()
+        .input_schema;
+    assert_eq!(input["type"], "object");
+    assert_eq!(input["additionalProperties"], false);
+    for union in ["anyOf", "oneOf"] {
+        assert!(
+            !input.contains_key(union),
+            "root union loses sibling inputs"
+        );
+    }
     let mut q = json!({
-        "projection":"selection", "effectBudget":["read"],
-        "availableInputKeys":["workspaceId"],
-        "goalSuccessKeys":["closeProposal"]
+        "schemaVersion":1, "projection":"selection", "effectBudget":["read"],
+        "requiredEffects":["read"], "availableInputKeys":["workspaceId"],
+        "requiredSuccessKeys":["sourceStateDigest"], "goalSuccessKeys":["closeProposal"]
     });
     let parse = |q| serde_json::from_value::<super::PgDescribeRequest>(q);
-    parse(q.clone()).expect("native conditional output goal");
-    q["goalSuccessKeys"] = json!(["closeProposal", "closeProposal"]);
-    assert!(parse(q.clone()).is_err());
-    q["goalSuccessKeys"] = json!([true]);
-    assert!(parse(q).is_err());
+    let properties = input["properties"].as_object().unwrap();
+    assert_eq!(
+        properties.keys().collect::<Vec<_>>(),
+        q.as_object().unwrap().keys().collect::<Vec<_>>()
+    );
+    parse(q.clone()).expect("conditional goal and required success are independent");
+    for key in [
+        "effectBudget",
+        "requiredEffects",
+        "availableInputKeys",
+        "requiredSuccessKeys",
+        "goalSuccessKeys",
+    ] {
+        let value = q[key].clone();
+        q[key] = json!([value[0], value[0]]);
+        assert!(parse(q.clone()).is_err(), "{key}: duplicate");
+        q[key] = json!([true]);
+        assert!(parse(q.clone()).is_err(), "{key}: invalid type");
+        q[key] = value;
+    }
 }
 
 #[test]

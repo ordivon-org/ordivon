@@ -3185,6 +3185,21 @@ inp, out, rows = map(json.loads, sys.argv[1:])
 for schema in (inp, out):
     Validator.check_schema(schema)
 request, response = Validator(inp), Validator(out)
+# A client projecting the root union as its argument type loses sibling
+# keys. The concrete MCP object must also preserve the budget implication.
+import itertools
+assert not {"anyOf","oneOf"}.intersection(inp)
+assert inp["type"] == "object" and inp["additionalProperties"] is False
+missing = object()
+filters = ("requiredEffects","availableInputKeys","requiredSuccessKeys","goalSuccessKeys")
+for projection, budget, *values in itertools.product(
+        [missing, "full", "selection"], [missing, None, [], ["read"]],
+        *([[missing, None, []]] * len(filters))):
+    query = dict(zip(filters, values), projection=projection, effectBudget=budget)
+    supplied = {k:v for k,v in query.items() if v is not missing}
+    needs_budget = projection == "selection" or any(isinstance(v,list) for v in values)
+    assert request.is_valid(supplied) == (not needs_budget or isinstance(budget,list)), supplied
+
 assert [r['inputKeySelection']['kind'] for _, r in rows] == [
     'no_visible_match', 'keys_unspecified', 'missing_keys',
     'unique_key_match', 'ambiguous_key_matches']
