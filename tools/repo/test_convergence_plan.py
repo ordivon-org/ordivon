@@ -2186,6 +2186,18 @@ class ConvergencePlanTests(unittest.TestCase):
         ], text=True)
         self.assertEqual(result.splitlines()[-1], "formal:verify")
 
+    def test_exact_impact_ignores_unrelated_git_cwd(self):
+        from contextlib import chdir
+
+        repo = MODULE_PATH.parents[2]
+        cut = MODULE._git("-C", str(repo), "rev-parse", "HEAD")
+        plan = MODULE.build_plan(base=cut, head=cut)
+        with tempfile.TemporaryDirectory() as temp, chdir(temp):
+            subprocess.run(["git", "init", "-q"], check=True)
+            result = MODULE.explain_source_impacts(plan, source_cut=cut, repo=repo)
+            self.assertEqual(result["sourceCut"], cut)
+            self.assertEqual(result["queueVerifyTasks"], [])
+
     def test_formal_z3_pin_projects_only_its_finance_consumer(self) -> None:
         from contextlib import chdir
         from ci_owner_shards import shard_queue
@@ -2221,7 +2233,8 @@ class ConvergencePlanTests(unittest.TestCase):
                     head = revision(tools)
                     # Selection reads the two Git objects, not the checkout.
                     Path(source).write_text("[tools]\n" + pin)
-                    plan = MODULE.build_plan(base=base, head=head)
+                    with tempfile.TemporaryDirectory() as other, chdir(other):
+                        plan = MODULE.build_plan(base=base, head=head, source=(Path(tmp), head))
                     consumers = ["//domains/finance:verify"] if required else []
                     tasks = [*consumers, "formal:verify"]
                     self.assertEqual(plan["queueVerifyTasks"], tasks)

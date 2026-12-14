@@ -447,7 +447,7 @@ def _validate_task_bindings(
     return recheck
 
 
-def _finance_z3_changed(paths: tuple[str, ...], base: str | None, head: str | None) -> bool:
+def _finance_z3_changed(repo: Path, paths: tuple[str, ...], base: str | None, head: str | None) -> bool:
     manifest = "tools/formal/mise.toml"
     if manifest not in paths:
         return False
@@ -456,9 +456,9 @@ def _finance_z3_changed(paths: tuple[str, ...], base: str | None, head: str | No
         return True
 
     def pin(revision: str):
-        if not _git("ls-tree", revision, "--", manifest):
+        if not _git("-C", str(repo), "ls-tree", revision, "--", manifest):
             return None
-        config = tomllib.loads(_git("show", f"{revision}:{manifest}"))
+        config = tomllib.loads(_git("-C", str(repo), "show", f"{revision}:{manifest}"))
         return config.get("tools", {}).get("pypi:z3-solver")
 
     return pin(base) != pin(head)
@@ -585,17 +585,21 @@ def build_plan(
         # It is still not a complete base/head Git range.
         repo, revision = source or (affected_owners.SOURCE_REPO_ROOT, None)
     else:
-        if source is not None:
-            raise ValueError("source is only valid with explicit changed files")
         if not base or not head:
-            raise ValueError("base and head are required when changed_files is empty")
-        base_revision = _git("rev-parse", f"{base}^{{commit}}")
-        head_revision = _git("rev-parse", f"{head}^{{commit}}")
+            raise ValueError("base and head are required for a Git interval")
+        # A read-only explanation may run outside the qualified repository.
+        # Use the requested object namespace for both refs and every pin read.
+        repo = source[0] if source else Path(_git("rev-parse", "--show-toplevel"))
+
+        def resolve(spec: str) -> str:
+            return _git("-C", str(repo), "rev-parse", "--verify", "--end-of-options", spec)
+
+        base_revision = resolve(f"{base}^{{commit}}")
+        head_revision = resolve(f"{head}^{{commit}}")
+        if source and head_revision != source[1]:
+            raise ValueError("source cut differs from the Git interval head")
         revision = head_revision
-        head_tree = _git("rev-parse", f"{head_revision}^{{tree}}")
-        # Bind this consumer's actual Git-selected repository to the same
-        # immutable object namespace as its own _git SourceCut reads.
-        repo = Path(_git("rev-parse", "--show-toplevel"))
+        head_tree = resolve(f"{head_revision}^{{tree}}")
         paths = affected_owners.changed_paths(
             base_revision, head_revision, source_repo_root=repo
         )
@@ -665,7 +669,7 @@ def build_plan(
 
     # A solver pin changes one test dependency, not the Finance product.
     # Project identities come from the subject Git tree, never a runner alias.
-    if _finance_z3_changed(normalized_paths, base_revision, head_revision):
+    if _finance_z3_changed(repo, normalized_paths, base_revision, head_revision):
         finance = next((owner for owner in owners if owner.root == "domains/finance/"), None)
         if finance is not None and finance.name not in verification_names:
             verification_names = tuple(sorted((*verification_names, finance.name)))
@@ -823,14 +827,15 @@ def explain_source_impacts(
     # plan at the identical immutable cut instead of rejecting empty input.
     if plan.get("baseRevision") or declared_head:
         canonical = build_plan(
-            base=plan.get("baseRevision"), head=declared_head, changed_files=paths, owners=projects,
+            base=plan.get("baseRevision"), head=declared_head, changed_files=paths,
+            owners=projects, source=(repo, cut),
         )
         if not paths and canonical["changedPaths"]:
             raise ValueError("empty projection contradicts Git changes")
     else:
         canonical = (
             build_plan(changed_files=paths, owners=projects, source=(repo, cut)) if paths
-            else build_plan(base=source_cut, head=source_cut, owners=projects)
+            else build_plan(base=source_cut, head=source_cut, owners=projects, source=(repo, cut))
         )
     _validate_queue_impact(verify_owners, queue_tasks, projects, canonical)
     for name in (
@@ -952,7 +957,7 @@ def build_qualified_temporal_impact(
     if not prefixes or len(prefixes) > 8 or len(set(prefixes)) != len(prefixes):
         raise ValueError("temporal impact requires 1..8 distinct scoped Git prefixes")
     repo = Path(__file__).resolve().parents[2]
-    current = source.exact_commit(repo, _git("rev-parse", "HEAD"))
+    current = source.exact_commit(repo, _git("-C", str(repo), "rev-parse", "HEAD"))
     if head != current:
         raise ValueError("temporal impact requires exact current HEAD SourceCut")
     from selector_source_contract import qualify_selector_source
@@ -978,7 +983,7 @@ def build_qualified_temporal_impact(
         raise ValueError("scoped source delta contradicts canonical exact Git changed paths")
     unseen_paths = sorted(full_cut_paths - changed)
     paths = sorted(changed)
-    plan = build_plan(changed_files=paths, base=base, head=head) if paths else None
+    plan = build_plan(changed_files=paths, base=base, head=head, source=(repo, head)) if paths else None
     if plan is not None:
         # Important: the trusted canonical producer itself verifies that all
         # executable analysis and policy readsets match this exact source cut.
@@ -989,7 +994,7 @@ def build_qualified_temporal_impact(
         # producer could emit a falsely empty complete queue while declaring
         # itself equivalent to the immutable Git SourceCut.
         explained = explain_source_impacts(
-            build_plan(base=head, head=head), source_cut=head, repo=repo
+            build_plan(base=head, head=head, source=(repo, head)), source_cut=head, repo=repo
         )
     return {
         "kind": "ordivon.phase2.temporal-source-verified-consumer-selection",
