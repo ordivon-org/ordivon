@@ -27,6 +27,9 @@ impl Drop for DisposableSqlOwner {
 
 fn git(repo: &Path, args: &[&str]) -> String {
     let mut command = Command::new("/usr/bin/git");
+    // Keep maintenance synchronous: as private PID 1, libtest would inherit
+    // unreaped Git children whose /proc/<pid>/fd blocks a complete negative.
+    command.args(["-c", "maintenance.autoDetach=false"]);
     command.arg("-C").arg(repo).args(args);
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
@@ -113,6 +116,14 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         loop {
             thread::park();
         }
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(expected) = std::env::var("ORDIVON_TEST_PRIVATE_PID_UID") {
+        use std::os::unix::fs::MetadataExt;
+        let uid: u32 = expected.parse().unwrap();
+        assert_ne!(uid, 0);
+        assert_eq!(std::process::id(), 1, "missing private PID namespace");
+        assert_eq!(fs::metadata("/proc/self").unwrap().uid(), uid);
     }
     let dsn = std::env::var("ORDIVON_PG_TEST_DSN")
         .expect("test-only PostgreSQL DSN is explicitly required");
@@ -833,7 +844,22 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         drop(fd);
         let effect = rt
             .retire_incremental_cache(workspace_id, &edited_head, &edited_digest, next_operation)
-            .unwrap();
+            .unwrap_or_else(|error| {
+                let class = match error.message.as_str() {
+                    "CACHE_OS_OBSERVATION_PERMISSION_DENIED" => {
+                        "CACHE_OS_OBSERVATION_PERMISSION_DENIED"
+                    }
+                    "CACHE_OS_OBSERVATION_IO" => "CACHE_OS_OBSERVATION_IO",
+                    _ => match error.code.as_str() {
+                        "REGISTRY_UNAVAILABLE" => "REGISTRY_UNAVAILABLE",
+                        "REGISTRY_BUSY" => "REGISTRY_BUSY",
+                        "WORKSPACE_BUSY" => "WORKSPACE_BUSY",
+                        "IO_ERROR" => "IO_ERROR",
+                        _ => "OTHER",
+                    },
+                };
+                panic!("PG_CACHE_RETIRE_AFTER_DROP_FAILURE: {class}");
+            });
         assert_eq!(effect["effect"], "evicted");
         assert!(!live.exists());
         assert_eq!(fs::read(&binary).unwrap(), b"keep adjacent binary");

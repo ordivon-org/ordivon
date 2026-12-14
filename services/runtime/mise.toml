@@ -92,6 +92,11 @@ cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtim
 "cargo:kani-verifier" = { version = "latest", os = ["linux"], locked = true }
 
 [tasks.verify]
+sources = [
+  "../../.github/workflows/runtime-release.yml",
+]
+outputs = []
+cache = { enabled = false }
 run = """
 set -euo pipefail
 cargo fmt --check
@@ -260,12 +265,22 @@ description = "Run ignored native PG18 challengers; require explicit test DSN an
 run = "python3 scripts/pg_disposable_physical.py --physical"
 
 
+[tasks."test:postgres-registry:hosted"]
+description = "Run complete native PG inventory with an authorized isolated systemd witness"
+run = "python3 scripts/pg_disposable_physical.py --physical-hosted"
+
+[tasks."test:postgres-registry:operator-physical"]
+description = "Run existing native Operator tests using explicit socket-only test databases"
+run = "scripts/owner-environment test-reclaim-physical"
+
+
 [tasks."test:postgres-registry:disposable"]
 description = "Run native PG18 challenger tests in an isolated PostgreSQL instance; never inherit production DSN"
 run = "python scripts/pg_disposable_physical.py"
 
 
 [tasks."test:postgres-registry:quint"]
+tools."http:quint_evaluator" = { version = "0.8.0", url = "https://github.com/quint-co/quint/releases/download/evaluator/v0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz", checksum = "sha256:774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51", size = 981428 }
 description = "Optional dynamic Quint refinement using the existing isolated PG fixture; no repeated default suite"
 run = """
 set -euo pipefail
@@ -276,6 +291,7 @@ python3 scripts/pg_disposable_physical.py --quint
 
 
 [tasks."test:postgres-registry:quint-physical"]
+tools."http:quint_evaluator" = { version = "0.8.0", url = "https://github.com/quint-co/quint/releases/download/evaluator/v0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz", checksum = "sha256:774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51", size = 981428 }
 description = "Run only dynamic Quint refinement against an explicitly supplied PG18 test service"
 run = """
 set -euo pipefail

@@ -321,6 +321,9 @@ class SQLDialectBoundaryTests(unittest.TestCase):
         self.assertEqual(pg_runtime_ddl_structure_issues(name, parsed), [])
         for case, mutant in {
             "missing commit": parsed[:-1],
+            "missing writer validation": parsed[:4] + parsed[5:],
+            "missing atomic grant": parsed[:-2] + parsed[-1:],
+            "grant before projection": parsed[:4] + parsed[-2:-1] + parsed[4:-2] + parsed[-1:],
             "missing trigger": tuple(x for x in parsed if type(x.stmt).__name__ != "CreateTrigStmt"),
             "unrelated statement": parsed + parse_sql("SELECT 1"),
         }.items():

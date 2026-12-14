@@ -1,10 +1,12 @@
 """Existing Finance P0 model checks, collected explicitly by the Finance owner."""
 
+import json
 import os
 import runpy
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,10 +31,22 @@ EXPECTED = {
 
 @pytest.fixture(scope="module")
 def z3() -> Path:
-    tool = subprocess.check_output(
-        ["mise", "-C", FINANCE.parents[1] / "tools/formal", "which", "z3"], text=True
-    )
-    return Path(tool.strip()).resolve(strict=True)
+    # Verus also ships a z3. Even mise which --tool may fall back to it
+    # when the selected release is missing. Check the actual installation.
+    formal = FINANCE.parents[1] / "tools/formal"
+    manifest = formal / "mise.toml"
+    provider = "pypi:z3-solver"
+    pin = tomllib.loads(manifest.read_text())["tools"][provider]
+    mise = ["mise", "-C", formal]
+    (release,) = json.loads(subprocess.check_output([*mise, "ls", "--current", "--json", provider]))
+    assert release["source"]["path"] == str(manifest)
+    assert release["installed"] and release["active"]
+    assert release["version"] == release["requested_version"] == pin
+    root = Path(release["install_path"]).resolve(strict=True)
+    tool = subprocess.check_output([*mise, "which", "--tool", f"{provider}@{pin}", "z3"], text=True)
+    binary = Path(tool.strip()).resolve(strict=True)
+    assert binary.is_relative_to(root) and binary.samefile(root / "bin/z3")
+    return binary
 
 
 @pytest.mark.parametrize("model", EXPECTED)

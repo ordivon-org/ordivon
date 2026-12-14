@@ -42,6 +42,81 @@ def _seed_runtime_project(repo: Path) -> None:
 
 
 class ProjectRoleTests(unittest.TestCase):
+    def test_mise_sources_follow_git_and_both_selected_roles(self):
+        project = self.repo / "services/runtime/mise.toml"
+        project.write_text(
+            '[tasks.verify]\nrun = "exit 97"\nsources = ["../../prior/input"]\noutputs = []\n'
+            '[tasks.queue]\nalias = "ci:verify"\nrun = "exit 97"\n'
+            'sources = ["../../shared/**/test_*.py"]\noutputs = []\n'
+            '[tasks.other]\nrun = "exit 97"\nsources = ["../../unrelated"]\n'
+        )
+        first = self.snapshot()
+        project.write_text(project.read_text().replace("prior/input", "later/input"))
+        second = self.snapshot()
+        project.write_text("invalid =")
+        def selected(cut, *paths):
+            return [p.name for p in MODULE.select_changes(paths, repo=self.repo, revision=cut)[1]]
+
+        for path in ["prior/input", "./shared/test_a.py", "shared/.hidden/n/test_b.py"]:
+            self.assertEqual(selected(first, path), ["//services/runtime"])
+        self.assertEqual(selected(second, "prior/input"), [])
+        self.assertEqual(selected(second, "later/input"), ["//services/runtime"])
+        self.assertEqual(selected(first, "unrelated", "prior/input/child", "shared/test_a.py.bak"), [])
+        self.assertEqual(selected(first, "prior/input", "shared/test_c.py", "services/runtime/a"),
+                         ["//services/runtime"])
+
+    def test_archived_reader_keeps_explicit_git_project_sources(self):
+        project = self.repo / "services/runtime/mise.toml"
+        project.write_text(project.read_text() + 'sources = ["../../outside/lock"]\noutputs = []\n')
+        projects = MODULE.verification_projects(self.repo, self.snapshot())
+        with tempfile.TemporaryDirectory() as archive:
+            _, selected = MODULE.select_changes(("outside/lock",), repo=Path(archive), owners=projects)
+            self.assertEqual([p.name for p in selected], ["//services/runtime"])
+
+    def test_mise_root_sources_and_unselected_role(self):
+        self.config.write_text(self.config.read_text() +
+            '[tasks."probe:verify"]\ndir = "services/probe"\nrun = "exit 97"\n'
+            'sources = ["./**/*", "../../outside/lock"]\noutputs = []\n')
+        file = self.repo / "services/probe/file.py"
+        file.parent.mkdir()
+        file.touch()
+        revision = self.snapshot()
+        _, selected = MODULE.select_changes(("outside/lock",), repo=self.repo, revision=revision)
+        self.assertEqual([p.name for p in selected], ["//services/probe"])
+        self.assertFalse(MODULE.select_changes(("outside/lock.bak",), repo=self.repo, revision=revision)[1])
+
+    def test_removing_all_sources_never_resurrects_a_historical_input(self):
+        def version(n):
+            self.policy.write_text(_MANIFEST_HEADER.replace("= 1", f"= {n}"))
+            return self.snapshot()
+
+        old, current = version(2), version(3)
+        deployed = ".github/workflows/runtime-release.yml"
+        def consumers(cut):
+            return [p.name for p in MODULE.select_changes((deployed,), repo=self.repo, revision=cut)[1]]
+
+        self.assertEqual(consumers(old), ["//services/runtime"])
+        self.assertEqual(consumers(current), [])
+        project = self.repo / "services/runtime/mise.toml"
+        source = f'sources = ["../../{deployed}"]\noutputs = []\n'
+        project.write_text(project.read_text() + source)
+        self.assertEqual(consumers(self.snapshot()), ["//services/runtime"])
+
+    def test_mise_sources_cannot_make_verification_fresh_by_default(self):
+        project = self.repo / "services/runtime/mise.toml"
+        project.write_text(project.read_text() + 'sources = ["../../outside/lock"]\n')
+        with self.assertRaisesRegex(ValueError, "outputs"):
+            MODULE.verification_projects(self.repo, self.snapshot())
+
+    def test_unsupported_verification_sources_are_not_silently_skipped(self):
+        project = self.repo / "services/runtime/mise.toml"
+        for value in ('"../../input"', '[42]', '["../../../escape"]', '["/absolute"]',
+                      '["!negated"]', '["{{config_root}}/a"]', '["../../input/**x"]'):
+            with self.subTest(value=value):
+                project.write_text('[tasks.verify]\nrun="exit 97"\noutputs=[]\nsources=' + value)
+                with self.assertRaisesRegex(ValueError, "sources"):
+                    MODULE.verification_projects(self.repo, self.snapshot())
+
     def test_discovery_does_not_require_a_move_manifest(self):
         mapping = self.repo / "docs/architecture/structure-r2-transition-r1.json"
         mapping.parent.mkdir(parents=True)
@@ -1210,7 +1285,7 @@ class AffectedOwnersTests(unittest.TestCase):
 
     def test_manifest_schema_version_requires_exact_integer(self) -> None:
         text = _MANIFEST_HEADER
-        for version in ("true", "false", "1.0", "1e0", '"1"', "2.0", "2e0", '"2"', "0", "3", "[1]", "{value = 1}"):
+        for version in ("true", "false", "1.0", "1e0", '"1"', "2.0", "2e0", '"2"', "0", "4", "[1]", "{value = 1}"):
             with self.subTest(version=version):
                 invalid = text.replace("schema_version = 1\n", f"schema_version = {version}\n", 1)
                 with self.assertRaisesRegex(ValueError, "schema_version"):

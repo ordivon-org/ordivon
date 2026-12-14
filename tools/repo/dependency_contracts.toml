@@ -606,6 +606,14 @@ selection_scope = "PATH"
 contract_ref = "catalogs/authorities/scripts/check_authority_catalog_r1.py"
 
 [[seams]]
+from_owner = "//platform/workstation"
+to_owner = "//services/runtime"
+source_glob = "platform/workstation/ansible/postgresql-backup.yml"
+allowed_fragment = "services/runtime/crates/ordivon-runtime-core/sql/pg_workspace_activity_generation_r1.sql"
+kind = "NATIVE_MIGRATION_CONSUMER"
+contract_ref = "services/runtime/docs/operations.md"
+
+[[seams]]
 from_owner = "//services/gateway"
 to_owner = "//services/host"
 source_glob = "services/gateway/packaging/project_host_reads.py"

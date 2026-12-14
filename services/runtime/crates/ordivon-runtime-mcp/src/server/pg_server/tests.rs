@@ -6,6 +6,19 @@ mod pg_catalog_consumer_tests {
     use super::PgRuntimeServer;
 
     #[test]
+    fn workspace_close_discovery_preserves_the_consumer_release_input() {
+        let tool = PgRuntimeServer::catalog()
+            .into_iter()
+            .find(|item| item.name.as_ref() == "workspace.close")
+            .expect("PG must expose workspace close");
+        let schema = serde_json::to_value(&tool.input_schema).unwrap();
+        assert_eq!(schema.pointer("/properties/consumerReleased/type"), Some(&serde_json::json!("boolean")));
+        assert_eq!(schema.pointer("/properties/consumerReleased/default"), Some(&serde_json::json!(false)));
+        assert!(!schema["required"].as_array().unwrap().contains(&serde_json::json!("consumerReleased")));
+        assert!(tool.description.unwrap().contains("consumerReleased=true"));
+    }
+
+    #[test]
     fn job_observe_discovery_describes_the_real_gateway_wait_mode() {
         // The actual Gateway consumer calls change_or_terminal; the PG19
         // native HTTP MCP integration test executes that exact mode.

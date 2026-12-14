@@ -25,7 +25,18 @@ if [[ ! -d "$release" ]]; then
     # Keep the on-disk release layout used by installed units and archived revisions.
     mv -T "$stage/release/domains/finance" "$stage/release/domains/capital"
     runtime="$(readlink -f /opt/ordivon/capital-paper/current)/domains/capital/.venv"
-    "$runtime/bin/python" -c 'from importlib.metadata import version; assert version("nautilus-trader") == "2.0.0rc9"'
+    git -C "$repo" show "$commit:domains/finance/uv.lock" | "$runtime/bin/python" -I -c '
+import sys
+import tomllib
+from importlib.metadata import version
+
+records = [
+    row for row in tomllib.loads(sys.stdin.read())["package"]
+    if row["name"] == "nautilus-trader"
+]
+if len(records) != 1 or version("nautilus-trader") != records[0]["version"]:
+    raise SystemExit("Paper carrier Nautilus version differs from the exact source lock")
+'
     ln -s "$runtime" "$stage/release/.venv"
     mv -T "$stage/release" "$release"
 fi

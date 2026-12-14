@@ -269,6 +269,8 @@ mod native_stop;
 mod node_query;
 mod reconciliation;
 mod release;
+#[cfg(target_os = "linux")]
+pub use release::root_bundle;
 mod scheduling;
 #[cfg(windows)]
 mod windows_native;

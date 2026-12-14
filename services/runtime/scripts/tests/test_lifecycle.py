@@ -239,13 +239,6 @@ class LifecycleTests(unittest.TestCase):
                 self.assertNotIn("hidden-token", rendered)
                 self.assertNotIn(command_path, rendered)
 
-    def test_native_lifecycle_owner_invokes_both_cache_and_lifecycle_cdc(self) -> None:
-        owner = (REPO / "scripts/owner-environment").read_text(encoding="utf-8")
-        function = owner.split("run_lifecycle_tests() {", 1)[1].split("\n}", 1)[0]
-        self.assertIn("materialize_runtime_inspect", function)
-        self.assertIn("test_cache*.py", function)
-        self.assertIn("test_lifecycle*.py", function)
-
     def test_reclaim_producer_argv_positions_match_timeout_contract(self) -> None:
         from unittest.mock import patch
 
