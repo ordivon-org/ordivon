@@ -2186,6 +2186,82 @@ class ConvergencePlanTests(unittest.TestCase):
         ], text=True)
         self.assertEqual(result.splitlines()[-1], "formal:verify")
 
+    def test_formal_z3_pin_projects_only_its_finance_consumer(self) -> None:
+        from contextlib import chdir
+        from ci_owner_shards import shard_queue
+
+        source = "tools/formal/mise.toml"
+        pin = '"pypi:z3-solver" = "5.5.0.0"\n'
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            def git(*args):
+                return subprocess.check_output(["git", *args], text=True).strip()
+
+            git("init", "--quiet")
+            git("config", "user.name", "Formal selection fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            _seed_subject_projects(Path(tmp))
+            git("add", ".")
+            Path(source).parent.mkdir(parents=True, exist_ok=True)
+
+            def revision(tools):
+                Path(source).write_text("[tools]\n" + tools)
+                git("add", "--", source)
+                git("commit", "--quiet", "-m", "formal tool configuration")
+                return git("rev-parse", "HEAD")
+
+            base = revision(pin)
+            for tools, required in (
+                (pin.replace("5.5.0.0", "5.4.1.0"), True),
+                ("", True),
+                ('"github:Z3Prover/z3" = "5.3.2"\n', True),
+                (pin + "# comment\n", False),
+                (pin + '"github:informalsystems/quint" = "0.35.0"\n', False),
+            ):
+                with self.subTest(tools=tools):
+                    head = revision(tools)
+                    # Selection reads the two Git objects, not the checkout.
+                    Path(source).write_text("[tools]\n" + pin)
+                    plan = MODULE.build_plan(base=base, head=head)
+                    consumers = ["//domains/finance:verify"] if required else []
+                    tasks = [*consumers, "formal:verify"]
+                    self.assertEqual(plan["queueVerifyTasks"], tasks)
+                    self.assertEqual(plan["directOwners"], [])
+                    self.assertEqual(
+                        [task for lane in shard_queue(tasks)["include"] for task in lane["tasks"]],
+                        consumers,
+                    )
+                    MODULE.validate_queue_task_selection(
+                        plan["verificationOwners"], tasks, [source], base=base, head=head
+                    )
+                    if required:
+                        with self.assertRaisesRegex(ValueError, "queue source impact"):
+                            MODULE.validate_queue_task_selection(
+                                [], ["formal:verify"], [source], base=base, head=head
+                            )
+            self.assertEqual(MODULE.build_plan(changed_files=[source])["queueVerifyTasks"],
+                             ["//domains/finance:verify", "formal:verify"])
+
+            # CI must not mistake a scoped projection for an entire Git delta.
+            other = "tools/formal/Proof.qnt"
+            Path(other).write_text("// also changed\n")
+            git("add", "--", other)
+            mixed = revision(pin.replace("5.5.0.0", "5.4.1.0"))
+            for changed, tasks in (([other], ["formal:verify"]), ([], [])):
+                with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "Git changes"):
+                    MODULE.validate_queue_task_selection([], tasks, changed, base=base, head=mixed)
+
+            for removal in ("delete", "rename"):
+                with self.subTest(removal=removal):
+                    git("switch", "--quiet", "--detach", base)
+                    if removal == "rename":
+                        git("mv", source, "tools/formal/moved.toml")
+                    else:
+                        git("rm", "-q", source)
+                    git("commit", "-qm", removal)
+                    deleted = MODULE.build_plan(base=base, head=git("rev-parse", "HEAD"))
+                    self.assertIn(source, deleted["changedPaths"])
+                    self.assertEqual(deleted["queueVerifyTasks"], ["//domains/finance:verify", "formal:verify"])
+
     def test_formal_source_change_queues_existing_formal_verifier_without_owner(self) -> None:
         """Mathematical source changes need the real formal task, not just REPOSITORY_ONLY."""
         for path in (
@@ -2558,7 +2634,7 @@ class ConvergencePlanTests(unittest.TestCase):
         workflow = (root / ".github/workflows/ci.yml").read_text()
         marker = (
             '          python3 - "$owners_file" "$tasks_file" '
-            '"$RUNNER_TEMP/ordivon-convergence-plan.json" <<' + "'PY'"
+            '"$RUNNER_TEMP/ordivon-convergence-plan.json" "${base:-}" "${head:-}" <<' + "'PY'"
         )
         self.assertEqual(workflow.count(marker), 1)
         body = workflow.split(marker, 1)[1].split("          PY", 1)[0]
@@ -2628,7 +2704,7 @@ class ConvergencePlanTests(unittest.TestCase):
                     plan_path.write_text(__import__("json").dumps({
                         "changedPaths": changed,
                     }))
-                    arguments = [str(owners_path), str(tasks_path), str(plan_path)]
+                    arguments = [str(owners_path), str(tasks_path), str(plan_path), "", ""]
                     if index < original_cases:
                         # Preserve the original fresh-process CLI integration cases.
                         result = subprocess.run(
@@ -3011,6 +3087,23 @@ class OwnerSelectorFailClosedRegression(unittest.TestCase):
                 text=True,
                 timeout=12,
             )
+
+    def test_plan_admission_requires_event_range(self):
+        shell = self.selection_shell()
+        admission = shell[shell.index("mapfile -t owners"):shell.index("# The native convergence plan")]
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = Path(tmp) / "ordivon-convergence-plan.json"
+            plan.write_text(json.dumps({"changedPaths": ["tools/formal/Proof.qnt"]}))
+            owners, tasks = Path(tmp) / "owners", Path(tmp) / "tasks"
+            owners.write_text("")
+            tasks.write_text("formal:verify\n")
+            result = subprocess.run(
+                ["bash", "-ec", "unset base head\n" + admission],
+                cwd=MODULE_PATH.parents[2], capture_output=True, text=True, timeout=20,
+                env=dict(os.environ, RUNNER_TEMP=tmp, owners_file=str(owners), tasks_file=str(tasks)),
+            )
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertIn("missing selection base", result.stderr)
 
     def test_failing_owner_selector_never_becomes_empty_green_scope(self):
         stub = (
