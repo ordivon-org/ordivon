@@ -135,6 +135,12 @@ def test_policy_reachable_one_exit_replay_and_chain(tmp_path, monkeypatch):
         report = logged(
             db, experiment=eid, trainBeforeMs=1790000010000, endExclusiveMs=now[0], folds=3
         )
+        reference = check["holdoutEntry"]
+        assert reference["effects"] == ["READ"] and reference["tool"] == "finance_flow_holdout"
+        tail = logged(db, **reference["args"]["query"])
+        assert tail["result"]["observations"] == 25
+        assert "LOGGED_STOPPING" in tail["result"]["methods"]
+        assert "PREQUENTIAL" not in tail["result"]["methods"]
         assert report["sourceReceipt"] == check["receipt"]
         assert report["timing"] == "POSTHOC_PARTITION"
         assert not report["financialWrites"] and not report["submissionAllowed"]

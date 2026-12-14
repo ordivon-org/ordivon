@@ -248,6 +248,25 @@ def link(tool, **args):
     return dict(tool=tool, args=args, effects=["READ"])
 
 
+def _holdout_link(run, labels):
+    times = [
+        run.panels[n][1]["trials"][0]["plan"]["entry_ms"] - run.config["leadMs"]
+        for n, row in labels.items()
+        if "study" in row
+    ]
+    if len(times) < 2:
+        return None
+    return link(
+        "finance_flow_holdout",
+        query=dict(
+            experiment=run.eid,
+            trainBeforeMs=times[len(times) // 2],
+            endExclusiveMs=times[-1] + 1,
+            folds=3,
+        ),
+    )
+
+
 def query(db, root, q, revision):
     with db.transaction():
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -424,6 +443,7 @@ def project(db, root, q, revision):
             ),
         ),
         historyEntry=history_link(run.rounds),
+        holdoutEntry=_holdout_link(run, labels),
         history=run.record,
         registered=list(ids),
         last=last,

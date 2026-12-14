@@ -1,7 +1,6 @@
 from ordivon_capital.applications import flow_learning, flow_store, opportunity_ledger
 from ordivon_capital.research import flow_holdout as holdout
 from ordivon_capital.research import stopping_study as study
-from ordivon_capital.research.perp_experiment import digest
 from ordivon_capital.trading.usdm_protocol import require
 
 
@@ -34,6 +33,7 @@ def logged(
         label = labels.get(n, {}).get("study")
         plans = [trial["plan"] for trial in p["trials"]]
         options = holdout.choices(study.grid(run.config), label)
+        options["LOGGED_STOPPING"] = options.pop("PREQUENTIAL")
         rows.append(
             holdout.Trial(
                 ordinal=n,
@@ -51,9 +51,7 @@ def logged(
         experiment=experiment,
         revision=run.revision,
         sourceReceipt=run.receipt,
-        designDigest=digest(
-            ["finance.flow.holdout.v1", experiment, trainBeforeMs, endExclusiveMs, folds]
-        ),
+        designDigest=holdout.design_digest(experiment, trainBeforeMs, endExclusiveMs, folds),
         basis="LOGGED_DECISIONS_ONLY",
         timing="POSTHOC_PARTITION",
         skippedRounds=skipped,

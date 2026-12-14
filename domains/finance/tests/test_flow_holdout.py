@@ -72,3 +72,12 @@ def test_known_at_cutoff_only_and_support_is_not_synthetic():
 def test_impossible_timeline_or_unbalanced_cash_rejected(bad):
     with pytest.raises(ValueError):
         h.assess([sample(1, 2), sample(2, 1, **bad)], 100, 300, 500, 2)
+
+
+def test_running_fold_never_counts_as_a_profit():
+    partial = h.assess([sample(2, 9)], 200, 500, 235, 1)
+    assert partial["state"] == "WAIT"
+    assert partial["methods"]["FIXED"]["foldNetUSDT"] == [None]
+    assert partial["methods"]["FIXED"]["positiveFolds"] == 0
+    interim = h.assess([sample(2, 9), sample(3, -2)], 200, 500, 350, 3)
+    assert interim["methods"]["FIXED"]["foldNetUSDT"] == ["9", None, None]

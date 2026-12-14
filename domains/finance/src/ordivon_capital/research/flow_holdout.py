@@ -57,7 +57,7 @@ def _amount(x):
     return format(x.normalize(), "f") if x else "0"
 
 
-def _method(points, indices, sizes, finished):
+def _method(points, indices, sizes, finished, closed_folds):
     cash = peak = drawdown = D(0)
     totals = Counter()
     values = []
@@ -82,7 +82,7 @@ def _method(points, indices, sizes, finished):
         drawdown = max(drawdown, peak - cash)
     complete = finished and bool(values) and len(values) == len(points)
     fold_net = [
-        _amount(fold_cash[j]) if size and size == priced[j] else None
+        _amount(fold_cash[j]) if j < closed_folds and size and size == priced[j] else None
         for j, size in enumerate(sizes)
     ]
     return Metrics(
@@ -147,10 +147,15 @@ def assess(
     pending = sum(r["availableMs"] is None for r in data)
     unsupported = sum(not r["matched"] for r in data)
     wait = bool(pending) or as_of_ms < end_exclusive_ms
+    closed_folds = folds * (as_of_ms - train_before_ms) // (end_exclusive_ms - train_before_ms)
     with localcontext(prec=96):
         methods = {
             k: _method(
-                [r["choices"][k] if r["matched"] else None for r in data], indices, sizes, not wait
+                [r["choices"][k] if r["matched"] else None for r in data],
+                indices,
+                sizes,
+                not wait,
+                closed_folds,
             )
             for k in keys
         }
@@ -214,3 +219,7 @@ class Readback(TypedDict):
     result: Report
     financialWrites: Literal[False]
     submissionAllowed: Literal[False]
+
+
+def design_digest(experiment: str, train_before_ms: int, end_exclusive_ms: int, folds: int) -> str:
+    return digest(["finance.flow.holdout.v1", experiment, train_before_ms, end_exclusive_ms, folds])

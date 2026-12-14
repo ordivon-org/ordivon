@@ -153,6 +153,7 @@ class Catalog(EffectPolicy):
     continuityEntry: Literal["finance_print_continuity"] = "finance_print_continuity"
     residualEntry: Literal["finance_flow_exit"] = "finance_flow_exit"
     flowEntry: Literal["finance_flow"] = "finance_flow"
+    holdoutEntry: Literal["finance_flow_holdout"] = "finance_flow_holdout"
     signalEntry: Literal["finance_signal"] = "finance_signal"
     researchEntry: Literal["finance_next"] = "finance_next"
     paperIocDiscovery: Literal["finance_universe"] = "finance_universe"

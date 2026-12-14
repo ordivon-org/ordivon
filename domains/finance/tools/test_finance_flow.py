@@ -64,6 +64,10 @@ class FlowTests(TestCase):
         )
         residual = run(dict(tool=d["residualEntry"]))
         assert "finance_flow" not in json.dumps(residual) and "opportunity" in json.dumps(residual)
+        holdout = run(dict(tool=d["holdoutEntry"]))
+        assert "finance_flow" not in json.dumps(holdout)
+        for key in ("trainBeforeMs", "endExclusiveMs", "foldNetUSDT", "completeNetUSDT"):
+            assert key in json.dumps(holdout)
         schema = run(dict(tool=d["flowEntry"]))
         assert "finance_flow" not in json.dumps(schema)
         for name in (
