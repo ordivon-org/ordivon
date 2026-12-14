@@ -17,6 +17,11 @@ import subprocess
 import tomllib
 from pathlib import Path, PurePosixPath
 
+if __package__:
+    from .selector_source_contract import deployed_source_moves, matches_source_path
+else:
+    from selector_source_contract import deployed_source_moves, matches_source_path
+
 SEED_PATH = "docs/architecture/evidence/ORDIVON_PHASE1_NAME_SEEDS_20261027_R4.json"
 MAX_READ_BYTES = 98304
 BINARY_EXTENSIONS = frozenset({".png",".jpg",".jpeg",".gif",".webp",".svgz",".ico",".wav",".mp3",".mp4",".mkv",".mov",".ogg",".flac",".pdf",".woff",".woff2",".ttf",".otf",".zip",".gz",".tar",".exe",".dll",".so",".bin",".wasm",".jar",".pkl",".sqlite",".db"})
@@ -237,7 +242,7 @@ def content_probe(path: str, mode: str, size: int, content: bytes | None) -> dic
 
 
 def candidate_zone(path: str,zones: list[dict]) -> str:
-    hits=[z for z in zones if z.get("sourcePrefix") and path.startswith(z["sourcePrefix"])]
+    hits=[z for z in zones if z.get("sourcePrefix") and matches_source_path(path, z["sourcePrefix"])]
     if hits:
         # An explicitly narrower source region (the LEGO method Skill)
         # overrides the broad .agents/skills navigation region. This is
@@ -274,7 +279,7 @@ def add_current_owner_source_zones(zones: list[dict], owner_manifest: dict,
         # Only add a source-only label if existing historical/migration
         # regions leave an actual tracked file under this owner unclassified.
         uncovered = any(path.startswith(root) and not any(
-            zone.get("sourcePrefix") and path.startswith(zone["sourcePrefix"])
+            zone.get("sourcePrefix") and matches_source_path(path, zone["sourcePrefix"])
             for zone in zones
         ) for path in current_paths)
         if uncovered:
@@ -298,10 +303,8 @@ def validate_specific_aliases(specific: list[dict]) -> None:
 def compile_projection(repo: Path, cut: str) -> dict:
     if __package__:
         from .affected_owners import verification_manifest
-        from .selector_source_contract import deployed_source_moves
     else:
         from affected_owners import verification_manifest
-        from selector_source_contract import deployed_source_moves
 
     rows=exact_tree(repo,cut)
     # The bounded source naming seeds are part of the same exact Git cut.
@@ -318,8 +321,8 @@ def compile_projection(repo: Path, cut: str) -> dict:
     current_paths={row["path"] for row in rows}
     moves={}
     for old, new in (pair for row in relocation["mappings"] for pair in deployed_source_moves(row)):
-        if any(path.startswith(old) for path in current_paths) or not any(
-            path.startswith(new) for path in current_paths
+        if any(matches_source_path(path, old) for path in current_paths) or not any(
+            matches_source_path(path, new) for path in current_paths
         ):
             raise ValueError("Deployed source relocation contradicts Git SourceCut: "+old)
         moves[old]=new
@@ -332,7 +335,7 @@ def compile_projection(repo: Path, cut: str) -> dict:
             # semantic zone, Owner, or routing registry. A current target that
             # already has a lexical zone must not be duplicated.
             parents=[z for z in zones if z.get("sourcePrefix")
-                     and old.startswith(z["sourcePrefix"])]
+                     and matches_source_path(old, z["sourcePrefix"])]
             if parents:
                 parent=max(parents,key=lambda z:len(z["sourcePrefix"]))
                 zones.append({**parent,"sourcePrefix":new})
@@ -341,7 +344,7 @@ def compile_projection(repo: Path, cut: str) -> dict:
     specific=seed["specificPathDisplayAliases"]
     def current_prefix(historical: str) -> str:
         for old,new in sorted(moves.items(),key=lambda pair:len(pair[0]),reverse=True):
-            if historical.startswith(old):
+            if matches_source_path(historical, old):
                 return new+historical[len(old):]
         return historical
 
@@ -362,13 +365,13 @@ def compile_projection(repo: Path, cut: str) -> dict:
             # Reuse the nearest seeded parent for both partial and fully deployed
             # placements: lexical classification is not Owner admission.
             parents=[z for z in zones if z.get("sourcePrefix")
-                     and old.startswith(z["sourcePrefix"])]
+                     and matches_source_path(old, z["sourcePrefix"])]
             if parents:
                 specificity=max(len(z["sourcePrefix"]) for z in parents)
                 seeds=[z for z in parents if len(z["sourcePrefix"])==specificity]
         if len(seeds)!=1:
             continue
-        old_still_present=any(path.startswith(old) for path in current_paths)
+        old_still_present=any(matches_source_path(path, old) for path in current_paths)
         if mapping.get("standing")=="DEPLOYED" and old_still_present:
             raise ValueError("deployed source split retains old tracked SourceCut: "+old)
         if mapping.get("standing")=="PARTIALLY_DEPLOYED" and not old_still_present:
@@ -379,7 +382,7 @@ def compile_projection(repo: Path, cut: str) -> dict:
         for placed in placements:
             if (not isinstance(placed,str) or not placed.endswith("/")
                 or placed.startswith("/") or ".." in placed.split("/")
-                or not any(placed.startswith(t) for t in mapping["targetPaths"])
+                or not any(matches_source_path(placed, t) for t in mapping["targetPaths"])
                 or not any(path.startswith(placed) for path in current_paths)):
                 raise ValueError("deployed source split placement not grounded: "+str(placed))
             if any(z["sourcePrefix"]==placed for z in zones):
@@ -414,7 +417,7 @@ def compile_projection(repo: Path, cut: str) -> dict:
         for label in dense:
             prefix=current_prefix(label["sourcePrefix"])
             direct=label["directOnly"]
-            if path.startswith(prefix) and (not direct or "/" not in path[len(prefix):]):
+            if matches_source_path(path, prefix) and (not direct or "/" not in path[len(prefix):]):
                 match.append(label["proposedName"])
         if len(match)>1: ambiguity["DENSE_GROUP_OVERLAP"]+=1
         for name in match:dense_hits[name].append(path)
@@ -431,7 +434,7 @@ def compile_projection(repo: Path, cut: str) -> dict:
     for alias in specific:
         prefix=alias["sourcePrefix"]
         active_prefix=current_prefix(prefix)
-        members=[row for row in path_rows if row["path"].startswith(active_prefix)]
+        members=[row for row in path_rows if matches_source_path(row["path"], active_prefix)]
         contents=collections.Counter(row["contentProbe"]["contentForm"] for row in members)
         # A kind field is a syntactic self-description, not verification
         # of a live authority, producer, consumer or executable behavior.
@@ -473,7 +476,7 @@ def compile_projection(repo: Path, cut: str) -> dict:
                 "WITNESS_GIT_BLOB_AND_LITERAL_MATCH" if marker in blob else
                 "WITNESS_MARKER_MISSING")
         prefix=witness["sourcePrefix"]
-        source_count=sum(x["path"].startswith(prefix) for x in rows)
+        source_count=sum(matches_source_path(x["path"], prefix) for x in rows)
         other=[x["candidateName"] for x in specific if
                x["sourcePrefix"]==prefix]
         peer_summary.append({

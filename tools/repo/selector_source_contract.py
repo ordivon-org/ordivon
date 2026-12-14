@@ -86,6 +86,11 @@ def _object_rows(document: object, field: str) -> list[dict[str, object]]:
     return rows
 
 
+def matches_source_path(path: str, source: str) -> bool:
+    """A trailing slash denotes a subtree. Other Git locators name one entry."""
+    return path.startswith(source) if source.endswith("/") else path == source
+
+
 def deployed_source_moves(row: dict) -> tuple[tuple[str, str], ...]:
     """Resolve a same-parent owner rename separately from the planned R2 move."""
     sources, targets = row.get("sourcePaths"), row.get("targetPaths")

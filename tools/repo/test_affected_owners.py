@@ -382,6 +382,20 @@ class AffectedOwnersTests(unittest.TestCase):
             self.assertEqual([o.task for o in MODULE.verification_projects(repo, standalone, owners=())],
                              ["//services/one:verify"])
 
+    def test_delegate_description_cannot_mask_invalid_metadata_or_behavior(self) -> None:
+        target = "//services/probe:queue"
+        described = {"depends": [target], "description": "Portable queue"}
+        for extra in (
+            {"description": False}, {"description": ["queue"]}, {"description": {}},
+            {"run": "false"}, {"depends_post": ["cleanup"]}, {"env": {"MODE": "other"}},
+            {"depends": [target, "other"]}, {"unknown": "value"},
+        ):
+            with self.subTest(extra=extra):
+                self.assertEqual(MODULE.root_delegates({"probe:queue": {**described, **extra}}), {})
+        self.assertEqual(MODULE.root_delegates({
+            "probe:queue": described, "copy:queue": {"depends": [target]},
+        }), {})
+
     def test_git_delegates_select_only_exact_compatible_roles(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             repo = Path(folder)
@@ -462,6 +476,10 @@ class AffectedOwnersTests(unittest.TestCase):
 
             good = commit(body)
             check(good, expected)
+            described = body.replace("depends =", 'description = "Native task"\ndepends =')
+            check(commit(described), expected)
+            self.assertEqual(MODULE.root_delegates(tomllib.loads(described)["tasks"]),
+                             MODULE.root_delegates(tomllib.loads(body)["tasks"]))
             local = body + '[tasks."local:verify"]\ndepends = ["//services/local:verify"]\n'
             check(commit(local), expected)
             for root, bad in (

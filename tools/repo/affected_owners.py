@@ -34,7 +34,10 @@ def root_delegates(declared: dict) -> dict[str, str]:
     delegates = {}
     for name, row in declared.items():
         match row:
-            case {"depends": [str(target)]} if len(row) == 1 and target.startswith("//"):
+            case {"depends": [str(target)]} if (
+                target.startswith("//") and row.keys() <= {"depends", "description"}
+                and isinstance(row.get("description", ""), str)
+            ):
                 delegates[name] = target
     counts = Counter(delegates.values())
     # A shortcut to verify does not witness a separate queue or CI role.
@@ -384,7 +387,11 @@ def verification_projects(
 
 
 def _relocated_path(path: str, source: str) -> bool:
-    return path.startswith(source) if source.endswith("/") else path == source
+    if __package__:
+        from .selector_source_contract import matches_source_path
+    else:
+        from selector_source_contract import matches_source_path
+    return matches_source_path(path, source)
 
 
 def require_registered_execution_paths(

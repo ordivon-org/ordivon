@@ -38,8 +38,12 @@ for project in sorted({seam[end] for seam in SEAMS for end in ("from_owner", "to
     assert project.startswith("//"), project
     ROOTS[project] = project[2:] + "/"
     # A bare local task name cannot opt a project into a special queue.
-    delegated = [project + suffix for suffix in (":queue", ":ci")
-                 for row in ROOT_TASKS.values() if row == {"depends": [project + suffix]}]
+    delegated = [
+        project + suffix for suffix in (":queue", ":ci")
+        for row in ROOT_TASKS.values()
+        if isinstance(row, dict) and isinstance(row.get("description", ""), str)
+        and {k: v for k, v in row.items() if k != "description"} == {"depends": [project + suffix]}
+    ]
     assert len(delegated) <= 1, project
     TASKS_BY_OWNER[project] = delegated[0] if delegated else project + ":verify"
 TASKS = tuple(TASKS_BY_OWNER.values())
