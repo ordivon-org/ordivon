@@ -27,6 +27,9 @@ impl Drop for DisposableSqlOwner {
 
 fn git(repo: &Path, args: &[&str]) -> String {
     let mut command = Command::new("/usr/bin/git");
+    // Keep maintenance synchronous: as private PID 1, libtest would inherit
+    // unreaped Git children whose /proc/<pid>/fd blocks a complete negative.
+    command.args(["-c", "maintenance.autoDetach=false"]);
     command.arg("-C").arg(repo).args(args);
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
