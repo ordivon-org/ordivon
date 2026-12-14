@@ -22,6 +22,51 @@ from pathlib import Path
 from typing import Any, Literal, TypedDict
 
 
+def mise_lookup_failures(stderr: str) -> tuple[bool, list[str]]:
+    """Read the native warning channel when mise's candidate JSON omits failed requests."""
+    warning = re.compile(r"mise\s+WARN\s+", re.IGNORECASE)
+    failed_request = re.compile(
+        r"Error getting (?:latest version|outdated info) for (\S+):(?:\s|$)", re.IGNORECASE
+    )
+    unchecked = re.compile(r"Could not check [0-9]+ tools? for updates: (.+)$", re.IGNORECASE)
+    had_failure = False
+    tools: set[str] = set()
+    # Error details can contain registry URLs and credentials. Preserve only
+    # unambiguous tool keys, not the request version or the raw diagnostic.
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", stderr).splitlines():
+        prefix = warning.match(line.strip())
+        if not prefix:
+            continue
+        message = prefix.string[prefix.end() :]
+        request = failed_request.match(message)
+        summary = unchecked.match(message)
+        if request:
+            names = [request[1]]
+        elif summary:
+            names = summary[1].split(", ")
+        else:
+            had_failure |= message.lower().startswith(
+                (
+                    "error getting latest version for ",
+                    "error getting outdated info for ",
+                    "could not check ",
+                    "error in parallel outdated version check:",
+                    "failed to list all versions:",
+                )
+            )
+            continue
+        had_failure = True
+        for name in names:
+            if "://" in name:
+                continue
+            tool, separator, version = name.rpartition("@")
+            if not separator or tool.endswith(":") or "/" in version:
+                tool = name  # Legacy warning without a version, including npm:@scope/name.
+            if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:+@-]*", tool):
+                tools.add(tool)
+    return had_failure, sorted(tools)
+
+
 def run_probe(command: list[str], *, cwd: str, timeout: int, input_text: str | None = None) -> dict[str, Any]:
     if shutil.which(command[0]) is None:
         return {"state": "missing", "items": [], "reason": "executable_not_found"}
@@ -39,16 +84,11 @@ def run_probe(command: list[str], *, cwd: str, timeout: int, input_text: str | N
         return {"state": "unknown", "items": [], "reason": "probe_timeout"}
     except OSError:
         return {"state": "unknown", "items": [], "reason": "probe_os_error"}
-    return {
-        "returncode": result.returncode,
-        "stdout": result.stdout,
-        # The official mise CLI can return exit 0 and "{}" even when the
-        # upstream latest-version lookup timed out. Do not publish "current".
-        "latest_lookup_failed": (
-            command[0].rsplit("/", 1)[-1] == "mise"
-            and "error getting latest version for" in result.stderr.lower()
-        ),
-    }
+    receipt: dict[str, Any] = {"returncode": result.returncode, "stdout": result.stdout}
+    if command[0].rsplit("/", 1)[-1] == "mise" and command[1:2] == ["outdated"]:
+        failed, tools = mise_lookup_failures(result.stderr)
+        receipt.update(latest_lookup_failed=failed, unchecked_tools=tools)
+    return receipt
 
 
 def normalize_arch(result: dict[str, Any]) -> dict[str, Any]:
@@ -73,15 +113,20 @@ def normalize_arch(result: dict[str, Any]) -> dict[str, Any]:
 
 class MiseVersionIssue(TypedDict):
     tool: str
-    reason: Literal["invalid_entry", "missing_latest", "null_latest", "invalid_latest_type", "blank_latest"]
+    reason: Literal[
+        "invalid_entry",
+        "missing_latest",
+        "null_latest",
+        "invalid_latest_type",
+        "blank_latest",
+        "latest_lookup_failed",
+    ]
     observedType: str
 
 
 def normalize_mise(result: dict[str, Any]) -> dict[str, Any]:
     if "state" in result:
         return result
-    if result.get("latest_lookup_failed"):
-        return {"state": "unknown", "items": [], "reason": "mise_latest_lookup_failed"}
     if result["returncode"] != 0:
         return {"state": "unknown", "items": [], "reason": "mise_outdated_exit_nonzero"}
     try:
@@ -92,8 +137,16 @@ def normalize_mise(result: dict[str, Any]) -> dict[str, Any]:
         return {"state": "unknown", "items": [], "reason": "mise_unrecognized_json"}
 
     rows = []
-    issues: list[MiseVersionIssue] = []
+    unchecked = set(result.get("unchecked_tools", []))
+    issues: list[MiseVersionIssue] = [
+        {"tool": tool, "reason": "latest_lookup_failed", "observedType": "stderr"}
+        for tool in sorted(unchecked)
+    ]
     for name, info in parsed.items():
+        # Do not offer a conflicting positive row for the very same key.
+        # Never infer that different keys (e.g. two providers' tools) alias.
+        if name in unchecked:
+            continue
         if not isinstance(info, dict):
             issues.append({"tool": name, "reason": "invalid_entry", "observedType": type(info).__name__})
             continue
@@ -119,12 +172,16 @@ def normalize_mise(result: dict[str, Any]) -> dict[str, Any]:
                 "bump": str(info.get("bump") or ""),
             }
         )
-    if issues:
+    if result.get("latest_lookup_failed") or issues:
         return {
             "state": "partial" if rows else "unknown",
             "items": rows,
-            "reason": "mise_incomplete_version_evidence",
-            "issues": issues,
+            "reason": (
+                "mise_latest_lookup_failed"
+                if result.get("latest_lookup_failed")
+                else "mise_incomplete_version_evidence"
+            ),
+            **({"issues": issues} if issues else {}),
         }
     return {"state": "updates_available" if rows else "current", "items": rows}
 

@@ -197,7 +197,78 @@ def test_mise_provider_failure_even_with_zero_exit_and_empty_json(monkeypatch):
         "state": "unknown",
         "items": [],
         "reason": "mise_latest_lookup_failed",
+        "issues": [{"tool": "python", "reason": "latest_lookup_failed", "observedType": "stderr"}],
     }
+
+
+@pytest.mark.parametrize(
+    ("payload", "diagnostics", "standing", "survivors", "failed_tools"),
+    [
+        (
+            {key: {"latest": "2.0"} for key in ("powershell", "python", "rust", "sqlite")},
+            [
+                "Error getting latest version for http:cargo-nextest@0.9.152: no latest version found",
+                "Could not check 1 tool for updates: http:cargo-nextest@0.9.152",
+            ],
+            "partial",
+            ["powershell", "python", "rust", "sqlite"],
+            ["http:cargo-nextest"],
+        ),
+        (
+            {"npm:@scope/compiler": {"latest": "2.0"}, "compiler": {"latest": "3.0"}},
+            ["Could not check 2 tools for updates: npm:@scope/compiler@1.0, github:upstream/other@2.0"],
+            "partial",
+            ["compiler"],
+            ["github:upstream/other", "npm:@scope/compiler"],
+        ),
+        ({}, ["Error getting outdated info for uv@0.13.15: timed out"], "unknown", [], ["uv"]),
+        (
+            {},
+            ["Error getting latest version for npm:@scope/compiler: no latest version found"],
+            "unknown",
+            [],
+            ["npm:@scope/compiler"],
+        ),
+        (
+            {"python": {"latest": "3.15.3"}},
+            ["Error getting latest version for http:https://secret@invalid.invalid/@1.0: detail"],
+            "partial",
+            ["python"],
+            [],
+        ),
+        (
+            {},
+            ["note: upstream said error getting latest version for python: ignored"],
+            "current",
+            [],
+            [],
+        ),
+        ({}, ["Error in parallel outdated version check: failed"], "unknown", [], []),
+    ],
+)
+def test_mise_native_diagnostics_do_not_erase_independent_evidence(
+    monkeypatch, tmp_path, payload, diagnostics, standing, survivors, failed_tools
+):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(module.shutil, "which", lambda _: "/usr/bin/mise")
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps(payload),
+            stderr="\n".join(f"\x1b[32mmise\x1b[0m WARN  {msg}" for msg in diagnostics),
+        ),
+    )
+    result = module.check_mise_scopes(str(tmp_path), ["."])
+    assert result["state"] == standing
+    assert [row["tool"] for row in result["items"]] == survivors
+    assert result["scopes"][0].get("issues", []) == [
+        {"tool": tool, "reason": "latest_lookup_failed", "observedType": "stderr"}
+        for tool in failed_tools
+    ]
+    assert "secret" not in json.dumps(result)
 
 
 def test_mise_unrelated_self_update_notice_is_not_backend_failure(monkeypatch):
