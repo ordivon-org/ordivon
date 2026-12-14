@@ -4,6 +4,13 @@ uv = "0.13.15"
 opa = "1.21.4"
 
 [tasks.verify]
+sources = [
+  "../../tools/repo/source_history_legos.py",
+  "../../tools/repo/source_content_facets.py",
+  "../../catalogs/knowledge/**",
+]
+outputs = []
+cache = { enabled = false }
 run = """
 set -euo pipefail
 # Native mise selects the version; uv must not infer an older interpreter

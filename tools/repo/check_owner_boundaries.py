@@ -14,7 +14,7 @@ from functools import cache
 from pathlib import Path
 
 import pg_issuer_consumer
-from affected_owners import MANIFEST_PATH, Owner, verification_projects
+from affected_owners import MANIFEST_PATH, Owner, task_source_path, verification_projects
 from selector_source_contract import registration_gaps
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -251,6 +251,52 @@ def _mentions_owner_path(line: str, root: str) -> bool:
     return False
 
 
+def _verification_input_lines(path: str, text: str, owner: Owner) -> set[int]:
+    """A task input triggers verification. It does not import the provider.
+
+    Only remove a line when TOML parsing proves it contributes exactly one
+    element to the selected task's committed sources. Identical script text,
+    unselected tasks and unrelated config remain subject to the seam check.
+    """
+    roles = {task.rsplit(":", 1)[1] for task, manifest in (
+        (owner.task, owner.task_source), (owner.queue_task, owner.queue_source)
+    ) if task.startswith("//") and manifest == path}
+    if not owner.sources or not roles or not path.endswith("mise.toml"):
+        return set()
+    lines = text.splitlines(keepends=True)
+    document = tomllib.loads(text)
+    inputs = set()
+    for role in roles:
+        task = document.get("tasks", {}).get(role)
+        if not isinstance(task, dict) or not isinstance(task.get("sources"), list):
+            continue
+        values = task["sources"]
+        for i, line in enumerate(lines):
+            value = line.strip().removesuffix(",").strip()
+            if not value.startswith(('"', "'")):
+                continue
+            try:
+                literal = tomllib.loads("x = " + value)["x"]
+            except tomllib.TOMLDecodeError:
+                continue
+            if literal not in values or not isinstance(literal, str):
+                continue
+            rule = task_source_path(owner.root, literal)
+            if rule not in owner.sources:
+                continue
+            try:
+                reduced = tomllib.loads("".join(lines[:i] + lines[i + 1:]))
+            except tomllib.TOMLDecodeError:
+                continue
+            remaining = reduced.get("tasks", {}).get(role, {}).get("sources", [])
+            if len(remaining) + 1 == len(values) and any(
+                v == literal and values[:n] + values[n + 1:] == remaining
+                for n, v in enumerate(values)
+            ):
+                inputs.add(i + 1)
+    return inputs
+
+
 def findings_for_text(
     source_path: str,
     text: str,
@@ -271,7 +317,10 @@ def findings_for_text(
     if not targets:
         return ()
     findings: list[Finding] = []
+    inputs = _verification_input_lines(source_path, text, source)
     for line_number, line in enumerate(text.splitlines(), start=1):
+        if line_number in inputs:
+            continue
         for target, target_literal in targets:
             if _mentions_owner_path(line, target_literal):
                 findings.append(

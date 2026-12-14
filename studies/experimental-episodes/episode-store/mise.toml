@@ -13,6 +13,26 @@ uv run --locked --no-sync ruff format --check .
 """
 
 [tasks.verify]
+sources = [
+  "../../../capabilities/artifact/artifact-delivery/shadow-contracts/dataset-contract-v1.schema.json",
+  "../../../catalogs/data-products/experimental-episode-corpus-r1/acceptance.json",
+  "../../../catalogs/data-products/experimental-episode-corpus-r1/artifact-dataset-contract.json",
+  "../../../catalogs/data-products/experimental-episode-corpus-r1/governance-policy.odrl.jsonld",
+  "../../../catalogs/data-products/experimental-episode-corpus-r1/odcs.json",
+  "../../../catalogs/data-products/experimental-episode-corpus-r1/odps.json",
+  "../../../studies/data-lifecycle/evidence/data-products-r1/acceptance.json",
+  "../../../studies/data-lifecycle/evidence/data-products-r2/acceptance.json",
+  "../../../studies/data-lifecycle/evidence/data-products-r2/federated-catalog.dcat.jsonld",
+  "../../../studies/data-lifecycle/evidence/github-pilot-r1/standards/OpenLineage-2.0.2.json",
+  "../../../studies/data-lifecycle/evidence/github-pilot-r1/standards/odcs-json-schema-v3.2.0.json",
+  "../../../studies/experimental-episodes/evidence/acceptance/experimental-episode-rw5-bindings.json",
+  "../../../studies/experimental-episodes/evidence/corpus-r1/manifest.json",
+  "../../../studies/experimental-episodes/evidence/data-products/experimental-episode-analysis-r1/artifact-index-verification.json",
+  "../../../studies/experimental-episodes/evidence/data-products/experimental-episode-analysis-r1/openlineage.json",
+  "../../../studies/experimental-episodes/evidence/data-products/experimental-episode-analysis-r1/receipt.json",
+]
+outputs = []
+cache = { enabled = false }
 description = "Local verification; database and archive tests may be skipped"
 depends = ["verify:prepare"]
 run = "uv run --locked --no-sync python -m pytest"

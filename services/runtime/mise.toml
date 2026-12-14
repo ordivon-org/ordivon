@@ -92,6 +92,11 @@ cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtim
 "cargo:kani-verifier" = { version = "latest", os = ["linux"], locked = true }
 
 [tasks.verify]
+sources = [
+  "../../.github/workflows/runtime-release.yml",
+]
+outputs = []
+cache = { enabled = false }
 run = """
 set -euo pipefail
 cargo fmt --check
