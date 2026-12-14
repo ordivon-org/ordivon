@@ -129,9 +129,30 @@ def normalize_mise(result: dict[str, Any]) -> dict[str, Any]:
     return {"state": "updates_available" if rows else "current", "items": rows}
 
 
-def check_global_cargo_hack(cwd: str, probe=run_probe) -> dict[str, Any]:
-    if os.environ.get("MISE_OFFLINE", "").lower() in {"1", "true", "yes", "on"}:
+def _mise_lookup_block(cwd: str, probe) -> dict[str, Any]:
+    # Only a non-empty environment override is shared across projects.
+    # Leave each scope's config to mise and let mise itself parse booleans.
+    if not os.environ.get("MISE_OFFLINE"):
+        return {}
+    setting = probe(["mise", "settings", "get", "offline"], cwd=cwd, timeout=5)
+    if "state" in setting:
+        return setting
+    value = setting.get("stdout")
+    value = value.strip() if isinstance(value, str) else None
+    if setting.get("returncode") != 0 or value not in ("true", "false"):
+        return {"state": "unknown", "items": [], "reason": "mise_offline_setting_unavailable"}
+    if value == "true":
         return {"state": "unknown", "items": [], "reason": "offline_lookup_disabled"}
+    return {}
+
+
+def check_global_cargo_hack(
+    cwd: str, probe=run_probe, *, block: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    if block is None:
+        block = _mise_lookup_block(cwd, probe)
+    if block:
+        return block
     tool = "github:taiki-e/cargo-hack"
     found = probe(["mise", "ls", "--current", "--global", "--json", tool], cwd=cwd, timeout=8)
     if "state" in found:
@@ -254,6 +275,8 @@ def check_mise_scopes(
     cwd: str,
     scopes: list[str],
     probe=run_probe,
+    *,
+    block: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not scopes:
         return {
@@ -265,12 +288,16 @@ def check_mise_scopes(
     # A hard bound ensures systemd TimeoutStartSec stays effective.
     # Every excess or failed scope is visible as coverage debt, not "current".
     checked = scopes[:64]
+    if block is None:
+        block = _mise_lookup_block(cwd, probe)
 
     def inspect(scope: str) -> dict[str, Any]:
         path = Path(cwd, scope)
         # Only repository-relative, pre-existing directories can be probed.
         if not path.is_dir() or not path.resolve().is_relative_to(Path(cwd).resolve()):
             return {"scope": scope, "state": "unknown", "items": [], "reason": "invalid_scope"}
+        if block:
+            return {"scope": scope, **block}
         result = normalize_mise(
             probe(
                 ["mise", "outdated", "--bump", "--json", "--local"],
@@ -298,13 +325,14 @@ def check_mise_scopes(
         if items
         else "current"
     )
+    probed = 0 if block else len(checked)
     return {
         "state": state,
         "items": items,
         "scopes": details,
         "scopesTotal": len(scopes),
-        "scopesChecked": len(checked),
-        "scopesUncovered": max(0, len(scopes) - len(checked)),
+        "scopesChecked": probed,
+        "scopesUncovered": len(scopes) - probed,
     }
 
 
@@ -344,10 +372,11 @@ def collect(
 ) -> dict[str, Any]:
     source_before = source_snapshot(cwd)
     scopes = tracked_mise_scopes(cwd) if mise_scopes is None else mise_scopes
+    mise_block = _mise_lookup_block(cwd, probe)
     checks = {
         "arch": normalize_arch(probe(["checkupdates", "--nocolor"], cwd=cwd, timeout=70)),
-        "mise": check_mise_scopes(cwd, scopes, probe=probe),
-        "globalCargoHack": check_global_cargo_hack(cwd, probe),
+        "mise": check_mise_scopes(cwd, scopes, probe=probe, block=mise_block),
+        "globalCargoHack": check_global_cargo_hack(cwd, probe, block=mise_block),
         "uvBrowserUse": check_uv_browser_use(cwd, probe),
         "podman": normalize_podman(
             probe(["podman", "auto-update", "--dry-run", "--format", "json"], cwd=cwd, timeout=55)
