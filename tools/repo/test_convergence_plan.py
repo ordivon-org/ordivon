@@ -201,7 +201,132 @@ class NativeProjectQueueTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "canonical owner tasks"):
                 MODULE.validate_queue_task_selection([project], [project + ":verify"])
 
-    def test_queue_accepts_only_the_native_manifest_winner(self):
+    def test_file_task_is_a_runner_with_no_project_manifest(self):
+        script = self.project / "mise-tasks/verify"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\nexit 73\n")
+        script.chmod(0o755)
+        cut = self.snapshot("file-only verifier")
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": cut}):
+            MODULE.validate_queue_task_selection(
+                [self.name], [self.task], [script.relative_to(self.repo).as_posix()]
+            )
+            script.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "mode"):
+                MODULE.validate_queue_task_selection([self.name], [self.task])
+            script.chmod(0o755)
+            script.write_text("#!/bin/sh\nexit 74\n")
+            with self.assertRaisesRegex(ValueError, "differs from Git"):
+                MODULE.validate_queue_task_selection([self.name], [self.task])
+
+    def test_native_script_extension_does_not_authorize_another_directory_or_link(self):
+        script = self.project / "mise-tasks/verify.sh"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\nexit 73\n")
+        script.chmod(0o755)
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot("named script")}):
+            MODULE.validate_queue_task_selection([self.name], [self.task])
+            other = script.with_name("original")
+            script.rename(other)
+            script.symlink_to(other)
+            with self.assertRaisesRegex(ValueError, "nonregular"):
+                MODULE.validate_queue_task_selection([self.name], [self.task])
+            script.unlink()
+            other.rename(script)
+        script.write_text('#!/bin/sh\n#MISE dir=".."\nexit 73\n')
+        with (mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot("redirect")}),
+              self.assertRaisesRegex(ValueError, "native project")):
+            MODULE.validate_queue_task_selection([self.name], [self.task])
+
+    def test_queue_binds_role_specific_sources(self):
+        manifest = self.project / ".mise.toml"
+        manifest.write_text('[tasks.verify]\nrun = "false"\n')
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot("hidden manifest")}):
+            MODULE.validate_queue_task_selection([self.name], [self.task])
+        for role in ("queue", "ci"):
+            with self.subTest(role=role):
+                script = self.project / "mise-tasks" / role
+                script.parent.mkdir(exist_ok=True)
+                script.write_text("#!/bin/sh\nexit 73\n")
+                script.chmod(0o755)
+                task = f"{self.name}:{role}"
+                original = self.root.read_text()
+                with self.root.open("a") as out:
+                    for bound, target in (("verify", self.task), (role, task)):
+                        out.write(f'[tasks."probe:{bound}"]\ndepends = ["{target}"]\n')
+                with mock.patch.dict(os.environ, {"GITHUB_SHA": self.snapshot(role)}):
+                    MODULE.validate_queue_task_selection([self.name], [task])
+                self.root.write_text(original)
+                script.unlink()
+
+    def test_task_info_must_match_listing_and_committed_source(self):
+        manifest = self.repo / self.path
+        manifest.write_text('[tasks.verify]\nrun = "false"\n')
+        cut = self.snapshot("regular manifest")
+        native = MODULE._mise_tasks
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": cut}):
+            for key, forged in (
+                ("source", str(self.root)), ("dir", str(self.project) + "/."),
+                ("file", str(manifest)), ("config_sources", [str(manifest), str(self.root)]),
+                ("run", ["other"]),
+            ):
+                def read(directory, *args, key=key, forged=forged):
+                    row = native(directory, *args)
+                    if args == ("info", self.task):
+                        row[key] = forged
+                    return row
+
+                with (self.subTest(key=key), mock.patch.object(MODULE, "_mise_tasks", read),
+                      self.assertRaisesRegex(ValueError, "native project")):
+                    MODULE.validate_queue_task_selection([self.name], [self.task])
+
+    def test_file_drift_during_native_inspection_is_rejected(self):
+        script = self.project / "mise-tasks/verify"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\nexit 73\n")
+        script.chmod(0o755)
+        cut = self.snapshot("verified file")
+        native = MODULE._mise_tasks
+
+        def change_after_read(directory, *args):
+            row = native(directory, *args)
+            if args == ("info", self.task):
+                script.write_text("#!/bin/sh\nexit 74\n")
+            return row
+
+        with (mock.patch.dict(os.environ, {"GITHUB_SHA": cut}),
+              mock.patch.object(MODULE, "_mise_tasks", change_after_read),
+              self.assertRaisesRegex(ValueError, "differs from Git")):
+            MODULE.validate_queue_task_selection([self.name], [self.task])
+
+    def test_witness_checks_task_files_hidden_manifests_and_mode(self):
+        from ci_mise_source_witness import qualify
+
+        manifest = self.project / ".mise.toml"
+        manifest.write_text('[tasks.verify]\nrun = "false"\n')
+        other = self.project / "mise-tasks/verify"
+        other.parent.mkdir()
+        other.write_text("#!/bin/sh\nexit 1\n")
+        other.chmod(0o644)
+        cut = self.snapshot("dormant nonexecutable file")
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": cut}):
+            qualify(self.repo)
+            original = manifest.read_bytes()
+            manifest.write_bytes(original + b"# drift\n")
+            with self.assertRaisesRegex(ValueError, "differs from Git"):
+                qualify(self.repo)
+            manifest.write_bytes(original)
+            other.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, "mode"):
+                qualify(self.repo)
+            other.chmod(0o644)
+            shadow = other.with_suffix(".sh")
+            shadow.write_bytes(other.read_bytes())
+            shadow.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, "untracked"):
+                qualify(self.repo)
+
+    def test_queue_rejects_untracked_shadow_even_when_native_manifest_wins(self):
         manifest = self.repo / self.path
         manifest.write_text('[tasks.verify]\nrun = "false"\n', encoding="utf-8")
         revision = self.snapshot("verify")
@@ -216,12 +341,9 @@ class NativeProjectQueueTests(unittest.TestCase):
         ))
         source, = (row["source"] for row in rows if row["name"] == self.task)
         self.assertIn(source, (str(manifest), str(other)))
-        with mock.patch.dict(os.environ, {"GITHUB_SHA": revision}):
-            if source == str(manifest):
-                MODULE.validate_queue_task_selection([self.name], [self.task])
-            else:
-                with self.assertRaisesRegex(ValueError, "native project"):
-                    MODULE.validate_queue_task_selection([self.name], [self.task])
+        with (mock.patch.dict(os.environ, {"GITHUB_SHA": revision}),
+              self.assertRaisesRegex(ValueError, "untracked")):
+            MODULE.validate_queue_task_selection([self.name], [self.task])
 
     def test_queue_binds_native_project_name_source_directory_and_body(self):
         manifest = self.repo / self.path
@@ -269,6 +391,30 @@ class GatewayObservationSelectionTests(unittest.TestCase):
                 plan = MODULE.build_plan(changed_files=[path])
                 self.assertIs(plan["gatewayOwnerObservationFormal"], True)
                 self.assertEqual(plan["queueVerifyTasks"], ["gateway:verify"])
+
+    def test_gateway_observation_follows_the_project_even_when_its_old_name_is_reused(self):
+        projects = MODULE.affected_owners.verification_projects()
+        owner = MODULE.affected_owners.Owner
+        others = tuple(project for project in projects if project.root != "services/gateway/")
+        edge = owner("edge", "services/gateway/", "edge:verify", "edge:queue")
+        unrelated = owner("gateway", "services/unrelated/", "gateway:verify", "gateway:verify")
+        with tempfile.TemporaryDirectory() as temp:
+            contract = Path(temp) / "dependency_contracts.toml"
+            contract.write_text(MODULE.DEPENDENCY_PATH.read_text().replace(
+                '_owner = "gateway"', '_owner = "edge"'
+            ))
+            for extra in ((), (unrelated,)):
+                for path, required in (("services/runtime/scripts/tla-formal", True),
+                                       ("services/gateway/formal/GatewayRoutingR1.tla", True),
+                                       ("services/gateway/mcp-surface.json", False)):
+                    with self.subTest(extra=extra, path=path):
+                        plan = MODULE.build_plan(changed_files=[path], owners=(*others, edge, *extra),
+                                                 dependency_path=contract)
+                        self.assertIs(plan["gatewayOwnerObservationFormal"], required)
+                        self.assertIn("edge", plan["verificationOwners"])
+                        self.assertIn("edge:verify", plan["verifyTasks"])
+                        self.assertIn("edge:queue", plan["queueVerifyTasks"])
+                        self.assertNotIn("gateway:verify", plan["queueVerifyTasks"])
 
     def test_gateway_witness_runs_on_its_inputs_not_on_its_entire_owner(self):
         for path, want in (
@@ -2789,6 +2935,39 @@ class DataProducerToConsumerImpactTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertNotIn("//packages/data:verify", MODULE.build_plan(changed_files=[path])["queueVerifyTasks"])
+
+    def test_native_readbacks_include_dot_manifest_and_allow_file_only_projects(self):
+        from exhaustive_coverage import tree
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder).resolve()
+            (repo / "mise.toml").write_text(
+                'monorepo_root = true\n[monorepo]\nconfig_roots = ["packages/*"]\n'
+            )
+            dot = repo / "packages/test/.mise.toml"
+            dot.parent.mkdir(parents=True)
+            dot.write_text('[tasks.verify]\nrun = "exit 1"\n[tasks.readback]\nrun = "exit 1"\n')
+            script = repo / "packages/bare/mise-tasks/verify"
+            script.parent.mkdir(parents=True)
+            script.write_text("#!/bin/sh\nexit 1\n")
+            script.chmod(0o755)
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+            git("init", "-q")
+            git("add", ".")
+            git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
+            cut = git("rev-parse", "HEAD")
+            indexed = {row["path"]: row for row in tree(repo, cut)}
+            projects = MODULE.affected_owners.verification_projects(repo, cut, owners=())
+            selected = ["//packages/test", "//packages/bare"]
+            self.assertCountEqual(selected, [p.name for p in projects])
+            result = MODULE._native_readbacks(repo, indexed, selected, projects)
+            self.assertEqual(result[selected[0]][0]["standing"], "ARGUMENTS_REQUIRED")
+            self.assertEqual(result[selected[1]], [])
+            dot.write_text("")
+            with self.assertRaisesRegex(ValueError, "differs from Git source"):
+                MODULE._native_readbacks(repo, indexed, selected, projects)
 
     def test_readbacks_batch_exact_git_blobs_and_keep_declarations_distinct_from_live_tasks(self):
         from exhaustive_coverage import tree

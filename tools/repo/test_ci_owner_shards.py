@@ -78,7 +78,9 @@ class ShardQueueTests(unittest.TestCase):
     def test_qualified_mise_task_requires_its_native_manifest(self) -> None:
         task = "//packages/probe:verify"
         with self.assertRaisesRegex(ValueError, "required native tool manifest absent"):
-            ci_owner_toolroots.project([task], {task: "packages/probe"}, {}.get)
+            probe = affected_owners.Owner("//packages/probe", "packages/probe/", task, task,
+                                          queue_source="packages/probe/mise.toml")
+            ci_owner_toolroots.project([task], {task: probe}, {}.get)
         with self.assertRaisesRegex(ValueError, "unknown selected"):
             ci_owner_shards.shard_queue(["//services/host:verify"])
 
@@ -343,7 +345,7 @@ class ShardQueueTests(unittest.TestCase):
                 if entry:
                     meta, name = entry.split(b"\t", 1)
                     tracked[os.fsdecode(name)] = meta.split()[0]
-            by_task = {project.queue_task: project.root.rstrip("/") for project in projects}
+            by_task = {project.queue_task: project for project in projects}
             expected = ci_owner_toolroots.project(
                 tasks, by_task,
                 lambda name: ci_owner_toolroots.read_at_checkout(root, head, tracked, name),
@@ -360,7 +362,7 @@ class ShardQueueTests(unittest.TestCase):
             original = b'[tools]\npython = "current"\n'
             manifest.write_bytes(original)
             read = lambda: ci_owner_toolroots.read_at_checkout(
-                repo, "frozen", {"a/mise.toml": b"100644"}, "a",
+                repo, "frozen", {"a/mise.toml": b"100644"}, "a/mise.toml",
                 source_reader=lambda _: original,
             )
             self.assertEqual(read(), {"tools": {"python": "current"}})
@@ -383,37 +385,46 @@ class ShardQueueTests(unittest.TestCase):
                 load_git_blobs(lambda *args, **kwargs: invalid, [oid], {})
 
     def test_toolroot_projection_contract(self) -> None:
-        by_task = {"a:verify": "a", "b:verify": "b", "gateway:verify": "gateway"}
+        owner = affected_owners.Owner
+        by_task = {project.queue_task: project for project in (
+            owner("a", "a/", "a:verify", "a:verify"),
+            owner("b", "b/", "b:verify", "b:verify"),
+            owner("edge", "services/gateway/", "edge:verify", "edge:queue"),
+            owner("gateway", "services/unrelated/", "gateway:verify", "gateway:verify"),
+        )}
         manifests = {
-            "a": {"tasks": {"verify": {"run": ["echo hello", "cd ../../tools/formal"]}}},
-            "b": {"tasks": {"verify": {"run": "echo b"}}},
-            "tools/formal": {"tools": {"lean": "current"}},
-            "platform/security": {"tools": {"opa": "current"}},
+            "a/mise.toml": {"tasks": {"verify": {"run": ["echo hello", "cd ../../tools/formal"]}}},
+            "b/mise.toml": {"tasks": {"verify": {"run": "echo b"}}},
+            "tools/formal/mise.toml": {"tools": {"lean": "current"}},
+            "platform/security/mise.toml": {"tools": {"opa": "current"}},
         }
         read = manifests.get
         for tasks, expected in (
             ([], []),
             (["b:verify"], ["b"]),
             (["a:verify", "b:verify"], ["a", "tools/formal", "b"]),
-            (["gateway:verify"], ["platform/security"]),
-            (["gateway:verify", "a:verify"], ["a", "tools/formal", "platform/security"]),
+            (["gateway:verify"], []),
+            (["edge:queue"], ["platform/security"]),
+            (["edge:queue", "a:verify"], ["a", "tools/formal", "platform/security"]),
         ):
             with self.subTest(tasks=tasks):
                 self.assertEqual(ci_owner_toolroots.project(tasks, by_task, read), expected)
         for tasks in ({}, ["a:verify", "a:verify"], ["unknown"], [True]):
             with self.subTest(tasks=tasks), self.assertRaises(ValueError):
                 ci_owner_toolroots.project(tasks, by_task, read)
-        for root, task in (("tools/formal", "a:verify"), ("platform/security", "gateway:verify")):
+        for root, task in (("tools/formal", "a:verify"), ("platform/security", "edge:queue")):
             missing = dict(manifests)
-            del missing[root]
+            del missing[root + "/mise.toml"]
             with self.subTest(root=root), self.assertRaises(ValueError):
                 ci_owner_toolroots.project([task], by_task, missing.get)
         for opa in ("", None, []):
-            bad = dict(manifests, **{"platform/security": {"tools": {"opa": opa}}})
+            bad = dict(manifests, **{"platform/security/mise.toml": {"tools": {"opa": opa}}})
             security = "//platform/security:verify"
-            for selected in (["gateway:verify"], ["gateway:verify", security]):
+            for selected in (["edge:queue"], ["edge:queue", security]):
                 with self.subTest(opa=opa, selected=selected), self.assertRaisesRegex(ValueError, "OPA"):
-                    ci_owner_toolroots.project(selected, {**by_task, security: "platform/security"}, bad.get)
+                    sec = owner("//platform/security", "platform/security/", security, security,
+                                queue_source="platform/security/mise.toml")
+                    ci_owner_toolroots.project(selected, {**by_task, security: sec}, bad.get)
 
     def test_toolroot_actual_git_source_contract(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -430,11 +441,11 @@ class ShardQueueTests(unittest.TestCase):
             head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
             tracked = {"a/mise.toml": b"100644"}
             read = lambda root: ci_owner_toolroots.read_at_checkout(repo, head, tracked, root)
-            self.assertEqual(read("a"), {"tools": {"python": "current"}})
-            self.assertIsNone(read("missing"))
+            self.assertEqual(read("a/mise.toml"), {"tools": {"python": "current"}})
+            self.assertIsNone(read("missing/mise.toml"))
             with self.assertRaises(ValueError):
                 ci_owner_toolroots.read_at_checkout(
-                    repo, head, {"a/mise.toml": b"120000"}, "a"
+                    repo, head, {"a/mise.toml": b"120000"}, "a/mise.toml"
                 )
             for variant in ("dirty", "missing", "symlink", "untracked"):
                 with self.subTest(variant=variant):
@@ -450,9 +461,9 @@ class ShardQueueTests(unittest.TestCase):
                         manifest.write_bytes(original)
                     with self.assertRaises(ValueError):
                         if variant == "untracked":
-                            ci_owner_toolroots.read_at_checkout(repo, head, {}, "a")
+                            ci_owner_toolroots.read_at_checkout(repo, head, {}, "a/mise.toml")
                         else:
-                            read("a")
+                            read("a/mise.toml")
 
     def test_actual_preinstall_rejects_drift_before_native_install(self) -> None:
         root = Path(__file__).resolve().parents[2]
@@ -474,6 +485,15 @@ class ShardQueueTests(unittest.TestCase):
             runtime = repo / "services/runtime/mise.toml"
             runtime.parent.mkdir(parents=True)
             runtime.write_text('[tools]\npython = "current"\n[tasks.verify]\nrun = "true"\n')
+            dot = repo / "services/dot/.mise.toml"
+            dot.parent.mkdir()
+            dot.write_bytes(runtime.read_bytes())
+            script_only = repo / "services/script/mise-tasks/verify"
+            for script_file in (script_only, repo / "services/with-tools/mise-tasks/verify"):
+                script_file.parent.mkdir(parents=True)
+                script_file.write_text("#!/bin/sh\nexit 91\n")
+                script_file.chmod(0o755)
+            (repo / "services/with-tools/.mise.toml").write_text('[tools]\npython = "current"\n')
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
             subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test",
@@ -497,6 +517,24 @@ class ShardQueueTests(unittest.TestCase):
             result, calls = invoke()
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(calls, ["--cd services/runtime install"])
+            env["OWNER_TASKS_JSON"] = json.dumps([
+                "//services/dot:verify", "//services/script:verify", "//services/with-tools:verify",
+            ])
+            result, calls = invoke()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls, ["--cd services/dot install", "--cd services/with-tools install"])
+            for shadow in (dot, dot.with_name("mise.toml"), repo / "services/script/.mise.toml"):
+                with self.subTest(shadow=shadow):
+                    original = shadow.read_bytes() if shadow.exists() else None
+                    shadow.write_text("# unqualified configuration")
+                    result, calls = invoke()
+                    self.assertEqual(result.returncode, 43, result.stderr)
+                    self.assertEqual(calls, [])
+                    if original is None:
+                        shadow.unlink()
+                    else:
+                        shadow.write_bytes(original)
+            env["OWNER_TASKS_JSON"] = json.dumps(["//services/runtime:verify"])
             for path in (runtime, repo / "mise.toml", registry / "ci_owner_toolroots.py",
                          registry / "ci_mise_source_witness.py", registry / "affected_owners.py", registry / "owners.toml"):
                 with self.subTest(path=path.name):

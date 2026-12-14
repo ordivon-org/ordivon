@@ -9,7 +9,7 @@ import re
 import subprocess
 import tomllib
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import affected_owners
@@ -45,6 +45,14 @@ _GATEWAY_OBSERVATION_INPUTS = {
     *_TLA_TOOL_INPUTS,
     "mise.toml", ".github/workflows/ci.yml", "tools/repo/convergence_plan.py",
 }
+
+
+def gateway_observation_project(
+    projects: Iterable[affected_owners.Owner], paths: Iterable[str]
+) -> affected_owners.Owner | None:
+    if _GATEWAY_OBSERVATION_INPUTS.isdisjoint(map(affected_owners._normalize, paths)):
+        return None
+    return next((project for project in projects if project.root == "services/gateway/"), None)
 
 
 def _git(*args: str) -> str:
@@ -361,36 +369,56 @@ def _mise_tasks(directory: Path, *args: str) -> object:
         raise ValueError("selected queue tasks require structured native mise validation") from exc
 
 
-def _validate_task_bindings(tasks: list[str], projects: dict[str, Path]) -> None:
+def _validate_task_bindings(
+    tasks: list[str], projects: dict[str, affected_owners.Owner],
+) -> Callable[[], None] | None:
     repo = ROOT_TASKS_PATH.parent
+    recheck = None
     if projects:
-        from ci_mise_source_witness import qualify
+        from ci_mise_source_witness import check_project_source, project_script, qualify
 
-        qualify(repo)
+        recheck = qualify(repo)
     rows = _mise_tasks(repo, "ls", "--all", "--hidden")
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ValueError("invalid native mise task validation inventory")
+    selected = []
     for name in tasks:
-        directory = projects.get(name)
+        project = projects.get(name)
+        directory = repo / project.root if project else None
         # Mise reports a lexical dir even for missing or redirected trees.
         if directory is not None and (not directory.is_dir() or directory.resolve() != directory):
             raise ValueError(f"native project working directory mismatch: {name}")
-        # Root-declared projects bind the work directory, but their runner
-        # still comes from the root manifest, not a child configuration.
+        source = repo / (project.queue_source if project else "mise.toml")
         child = name.startswith("//")
-        source = projects[name] if child else repo
         keys = (name,) if child else (name, "//:" + name)
         matches = [row for row in rows if row.get("name") in keys]
+        file = None
+        if project and child:
+            check_project_source(source, directory, name.rpartition(":")[2])
+            if project_script(source):
+                file = str(source)
         if (len(matches) != 1 or matches[0].get("global") is not False
-                or matches[0].get("source") != str(source / "mise.toml")
+                or matches[0].get("source") != str(source)
+                or matches[0].get("config_sources") != [str(source)]
+                or matches[0].get("file") != file
                 or (directory and matches[0].get("dir") != str(directory))):
             if child:
                 raise ValueError(f"native project task binding mismatch: {name}")
             raise ValueError(f"selected queue task has no root mise runner: {name}")
-        # A Windows-only declaration may validate on Linux with no Linux runner.
-        # Leave actual script semantics (including whitespace) to native validate.
-        if not matches[0].get("run") and not matches[0].get("depends"):
+        row = matches[0]
+        if file is not None:
+            if row.get("run") != []:
+                raise ValueError(f"native project file task binding mismatch: {name}")
+        elif not row.get("run") and not row.get("depends"):
             raise ValueError(f"native mise task validation found no local execution: {name}")
+        if project:
+            selected.append(row)
+    for row in selected:
+        info = _mise_tasks(repo, "info", row["name"])
+        fields = ("name", "source", "config_sources", "dir", "file", "run", "depends")
+        if not isinstance(info, dict) or any(k not in info or info[k] != row.get(k) for k in fields):
+            raise ValueError(f"native project task info mismatch: {row['name']}")
+    return recheck
 
 
 def validate_queue_task_selection(
@@ -444,11 +472,9 @@ def validate_queue_task_selection(
     if not requested_tasks:
         return
     repo = ROOT_TASKS_PATH.parent
-    directories = {
-        p.queue_task: repo / p.root for p in projects if p.name in selected_owners
-    }
-    _validate_task_bindings(requested_tasks, directories)
-    direct = {name: path for name, path in directories.items() if name.startswith("//")}
+    selected = {p.queue_task: p for p in projects if p.name in selected_owners}
+    recheck = _validate_task_bindings(requested_tasks, selected)
+    direct = [repo / p.root for name, p in selected.items() if name.startswith("//")]
 
     # Native validation in the root alone never enters monorepo children.
     def validate(directory: Path) -> None:
@@ -470,15 +496,16 @@ def validate_queue_task_selection(
 
     validate(repo)
     if len(direct) <= 1:
-        for directory in direct.values():
+        for directory in direct:
             validate(directory)
-        return
-    # Keep errors in selection order while independent Mise processes run.
-    # Each process can start its own workers, so bound the outer fan-out.
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        for _ in pool.map(validate, direct.values()):
-            pass
+    else:
+        # Keep errors in selection order while independent Mise processes run.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for _ in pool.map(validate, direct):
+                pass
+    if recheck is not None:
+        recheck()
 
 
 def build_plan(
@@ -565,11 +592,11 @@ def build_plan(
         queue_class = "REPOSITORY_ONLY"
 
     by_name = {owner.name: owner for owner in owners}
-    gateway_witness = "gateway" in by_name and not _GATEWAY_OBSERVATION_INPUTS.isdisjoint(normalized_paths)
-    if gateway_witness and "gateway" not in verification_names:
+    gateway = gateway_observation_project(owners, paths)
+    if gateway is not None and gateway.name not in verification_names:
         # A change to the shared TLC runner/pin selects its real Gateway consumer,
         # not a new business dependency between the entire Runtime and Gateway.
-        verification_names = tuple(sorted((*verification_names, "gateway")))
+        verification_names = tuple(sorted((*verification_names, gateway.name)))
 
     # Formal proofs live in the existing repository Tool source region, not an
     # invented domain Owner. A changed proof/checker source must still route to
@@ -607,7 +634,7 @@ def build_plan(
         "directOwners": list(direct_names),
         "verificationOwners": list(verification_names),
         "taskLocalTestConsumers": list(supplemental),
-        "gatewayOwnerObservationFormal": gateway_witness,
+        "gatewayOwnerObservationFormal": gateway is not None,
         "verifyTasks": list(verify_tasks),
         "queueVerifyTasks": list(queue_verify_tasks),
         "scopeIds": list(scope_ids),
@@ -626,26 +653,28 @@ def _native_readbacks(
 ) -> dict[str, list[dict]]:
     """Selected Owner declarations only. No Mise execution or receipt qualification."""
     from functools import partial
-    from ci_mise_source_witness import load_git_blobs
+    from ci_mise_source_witness import PROJECT_MANIFESTS, load_git_blobs
     from selector_source_contract import _native
 
     routes: dict[str, list[dict]] = {name: [] for name in selected}
-    ids: dict[affected_owners.Owner, bytes] = {}
+    ids: dict[tuple[affected_owners.Owner, str], bytes] = {}
     for owner in projects:
-        path = owner.root + "mise.toml"
-        if owner.name not in routes or path not in indexed:
+        if owner.name not in routes:
             continue
-        identity = re.fullmatch(r"100(?:644|755):blob:([0-9a-f]{40}|[0-9a-f]{64})", indexed[path]["sourceIdentity"])
-        if not identity:
-            raise ValueError("nonregular native readback manifest: " + path)
-        ids[owner] = identity[1].encode("ascii")
+        for filename in PROJECT_MANIFESTS:
+            path = owner.root + filename
+            if path not in indexed:
+                continue
+            identity = re.fullmatch(r"100(?:644|755):blob:([0-9a-f]{40}|[0-9a-f]{64})", indexed[path]["sourceIdentity"])
+            if not identity:
+                raise ValueError("nonregular native readback manifest: " + path)
+            ids[owner, path] = identity[1].encode("ascii")
 
     # Read immutable objects once. Live task discovery can resolve local
     # overrides and template values absent from the requested Git source.
     blobs: dict[bytes, bytes] = {}
     load_git_blobs(partial(_native, repo), list(ids.values()), blobs)
-    for owner, oid in ids.items():
-        path = owner.root + "mise.toml"
+    for (owner, path), oid in ids.items():
         source = blobs[oid]
         manifest = repo / path
         if manifest.resolve() != manifest or manifest.read_bytes() != source:
@@ -700,7 +729,12 @@ def explain_source_impacts(
     if not isinstance(verify_owners, list) or not isinstance(queue_tasks, list):
         raise ValueError("missing verification-owner/task contract")
     projects = affected_owners.verification_projects(repo, cut)
-    manifests = tuple(o.root + "mise.toml" for o in projects if o.name in verify_owners)
+    from ci_mise_source_witness import PROJECT_MANIFESTS
+
+    manifests = tuple(sorted({
+        path for o in projects if o.name in verify_owners
+        for path in (o.task_source, o.queue_source, *(o.root + f for f in PROJECT_MANIFESTS))
+    }))
     qualify_selector_source(repo, cut, scope="projection", manifests=manifests)
     changed = plan.get("changedPaths")
     if not isinstance(changed, list) or len(changed) > 32:

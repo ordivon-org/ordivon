@@ -137,6 +137,72 @@ class AffectedOwnersTests(unittest.TestCase):
                     owners=MODULE.verification_projects(repo, owners=MODULE.load_owners(manifest)),
                 )
 
+    def test_native_task_sources_are_independent_per_role_and_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", "-C", tmp, "-c", "user.name=Test", "-c",
+                     "user.email=test@example.invalid", *args], text=True,
+                ).strip()
+
+            def commit() -> str:
+                git("add", "--force", ".")
+                git("commit", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+
+            def source(path: str, text: str = "#!/bin/sh\nexit 99\n") -> Path:
+                file = repo / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(text)
+                if "/mise-tasks/" in path:
+                    file.chmod(0o755)
+                return file
+
+            git("init", "-q")
+            git("config", "core.filemode", "true")
+            source("mise.toml", 'monorepo_root=true\n[monorepo]\nconfig_roots=["packages/*"]\n'
+                   '[tasks."a:verify"]\ndepends=["//packages/a:verify"]\n'
+                   '[tasks."a:queue"]\ndepends=["//packages/a:queue"]\n'
+                   '[tasks."b:ci"]\ndepends=["//packages/b:ci"]\n')
+            declaration = '[tasks.verify]\nrun = "exit 97"\n'
+            source("packages/a/.mise.toml", declaration)
+            source("packages/a/mise-tasks/queue")
+            source("packages/b/mise-tasks/ci")
+            source("packages/c/mise-tasks/verify")
+            source("packages/d/mise-tasks/verify").chmod(0o644)
+            source("packages/e/mise-tasks/queue")
+            (repo / "packages/f/mise-tasks").mkdir(parents=True)
+            (repo / "packages/f/mise-tasks/verify").symlink_to("../../c/mise-tasks/verify")
+            source("packages/g/mise.toml", declaration)
+            source("packages/g/mise-tasks/verify").chmod(0o644)
+            source("outside/x/mise-tasks/verify")
+            source("packages/h/mise-tasks/verify.sh")
+            source("packages/i/mise-tasks/verify.sh.py")
+            cut = commit()
+            rows = MODULE.verification_projects(repo, cut)
+            self.assertEqual([p.root for p in rows], [f"packages/{k}/" for k in "abcgh"])
+            self.assertEqual([(p.task_source, p.queue_source) for p in rows], [
+                ("packages/a/.mise.toml", "packages/a/mise-tasks/queue"),
+                ("packages/b/mise-tasks/ci",) * 2,
+                ("packages/c/mise-tasks/verify",) * 2,
+                ("packages/g/mise.toml",) * 2,
+                ("packages/h/mise-tasks/verify.sh",) * 2,
+            ])
+            self.assertEqual(rows[0].queue_task, "//packages/a:queue")
+            self.assertEqual(rows[1].task, "//packages/b:ci")
+            conflict = "ambiguous.*packages/a.*verify"
+            file = source("packages/a/mise-tasks/verify")
+            duplicate = commit()
+            file.unlink()
+            source("packages/a/mise.toml", declaration)
+            for rev in (duplicate, commit()):
+                with self.assertRaisesRegex(ValueError, conflict):
+                    MODULE.verification_projects(repo, rev)
+            self.assertEqual([p.task_source for p in MODULE.verification_projects(repo, cut)],
+                             [p.task_source for p in rows])
+
     def test_declared_owner_selection_and_composition_matrix(self) -> None:
         import itertools
 
