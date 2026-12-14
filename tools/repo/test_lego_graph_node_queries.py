@@ -144,3 +144,106 @@ class NodeQueryTests(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 self.query(self.commit(bad, link=name == "symlink"), "--node-index", reject=True)
+
+    def test_evidence_reads_are_observations_even_for_blocked_or_external_nodes(self):
+        doc = plan(None)
+        node = doc["nodes"][0]
+        node.update(state="BLOCKED", currentEvidence=["tools/repo/source.py"],
+                    consumerBindings=[{"path": "services/host/source.py",
+                                       "operation": {"argv": ["not-a-command"]}}],
+                    consumerEvidence=[{"operation": {"argv": ["not-a-command"]}}])
+        node.pop("evidence")
+        other = doc["nodes"][1]
+        other.update(state="DO_NOT_PROMOTE", evidence=[])
+        doc["project"]["sourceEvidence"] = []
+        cut = self.commit(doc)
+        (self.repo / "tools/repo/source.py").write_text("uncommitted")
+        ref = PLAN + "#C01"
+        row = self.query(cut, "--node-ref", ref)["node"]
+        self.assertEqual(row["declaredState"], "BLOCKED")
+        self.assertIsNone(row["nextAction"])
+        self.assertEqual(row["unresolvedEvidence"],
+                         [{"pointer": "/nodes/0/consumerEvidence/0", "reason": "NON_LITERAL"}])
+        paths = {"/nodes/0/currentEvidence/0": "tools/repo/source.py",
+                 "/nodes/0/consumerBindings/0/path": "services/host/source.py"}
+        self.assertEqual(len(row["evidenceReads"]), len(paths))
+        for item in row["evidenceReads"]:
+            read = item["read"]
+            path = paths.pop(item["pointer"])
+            self.assertEqual(read["path"], path)
+            self.assertEqual(read["effects"], ["read"])
+            self.assertEqual(read["argv"], [
+                "git", "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks",
+                "cat-file", "blob", git(self.repo, "rev-parse", f"{cut}:{path}"),
+            ])
+            self.assertEqual(subprocess.check_output(read["argv"], cwd=self.repo), b"committed\n")
+        outside = self.query(cut, "--node-ref", PLAN + "#C02")["node"]
+        self.assertEqual(outside["declaredState"], "DO_NOT_PROMOTE")
+        self.assertEqual(outside["evidenceReads"], [])
+        self.assertIsNone(outside["nextAction"])
+
+    def test_evidence_ambiguity_does_not_suppress_explicit_project_read(self):
+        (self.repo / "source.py").write_text("different root")
+        (self.repo / "other.py").mkdir()
+        (self.repo / "other.py/file").write_text("also a tree")
+        doc = plan(ACTION)
+        doc["nodes"][0]["evidence"].extend(["other.py", "tools/repo/planning", "missing",
+                                             "../file", "a//b", "a/./b", "x::y", "a\n",
+                                             "python -c x", "*.py", "-q", 42])
+        doc["nodes"][0]["consumers"] = "free text"
+        row = self.query(self.commit(doc), "--node-ref", PLAN + "#C01")["node"]
+        self.assertIsNone(row["declaredState"])
+        self.assertEqual(row["nextAction"]["path"], "tools/repo/source.py")
+        self.assertEqual(row["evidenceReads"], [])
+        reasons = ["AMBIGUOUS_ROOT"] * 2 + ["NONREGULAR", "NOT_IN_TREE"]
+        reasons += ["UNSAFE_COMPONENT"] * 3 + ["NON_LITERAL"] * 6
+        self.assertEqual(row["unresolvedEvidence"], [
+            {"pointer": f"/nodes/0/evidence/{i}", "reason": reason}
+            for i, reason in enumerate(reasons)
+        ] + [{"pointer": "/nodes/0/consumers", "reason": "NON_LIST"}])
+        linked = self.query(self.commit(plan(None), link=True), "--node-ref", PLAN + "#C02")["node"]
+        self.assertEqual(linked["evidenceReads"], [])
+        self.assertEqual(linked["unresolvedEvidence"][0]["reason"], "AMBIGUOUS_ROOT")
+        (self.repo / "source.py").unlink()
+        linked = self.query(self.commit(plan(None), link=True), "--node-ref", PLAN + "#C02")["node"]
+        self.assertEqual(linked["evidenceReads"], [])
+        self.assertEqual(linked["unresolvedEvidence"][0]["reason"], "NONREGULAR")
+
+    def test_root_and_project_candidates_include_git_trees_and_links(self):
+        modes = ("missing", "regular", "executable", "directory", "symlink", "gitlink")
+        parent = self.commit(plan(None))
+        oid = git(self.repo, "rev-parse", f"{parent}:tools/repo/source.py")
+        evidence, expected, gaps = [], {}, {}
+        for root_mode in modes:
+            for project_mode in modes:
+                name = f"case-{len(evidence)}"
+                pointer = f"/nodes/0/evidence/{len(evidence)}"
+                evidence.append(name)
+                found = []
+                for prefix, mode in (("", root_mode), ("tools/repo/", project_mode)):
+                    if mode == "missing":
+                        continue
+                    path = prefix + name
+                    found.append((path, mode))
+                    if mode == "directory":
+                        path += "/child"
+                    bits = {"symlink": "120000", "gitlink": "160000", "executable": "100755"}
+                    obj = parent if mode == "gitlink" else oid
+                    git(self.repo, "update-index", "--add", "--cacheinfo",
+                        f"{bits.get(mode, '100644')},{obj},{path}")
+                if len(found) == 1 and found[0][1] in ("regular", "executable"):
+                    expected[pointer] = found[0][0]
+                else:
+                    gaps[pointer] = ("NOT_IN_TREE", "NONREGULAR", "AMBIGUOUS_ROOT")[len(found)]
+        doc = plan(None)
+        doc["nodes"][0]["evidence"] = evidence
+        (self.repo / PLAN).write_text(json.dumps(doc))
+        git(self.repo, "add", PLAN)
+        tree = git(self.repo, "write-tree")
+        cut = git(self.repo, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                  "commit-tree", tree, "-m", "candidate matrix")
+        row = self.query(cut, "--node-ref", PLAN + "#C01")["node"]
+        self.assertEqual(len(row["evidenceReads"]) + len(row["unresolvedEvidence"]), len(evidence))
+        self.assertEqual({r["pointer"]: r["read"]["path"] for r in row["evidenceReads"]}, expected)
+        self.assertEqual({r["pointer"]: r["reason"] for r in row["unresolvedEvidence"]}, gaps)
+        self.assertIsNone(row["nextAction"])

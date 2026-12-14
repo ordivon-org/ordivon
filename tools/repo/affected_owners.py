@@ -428,6 +428,18 @@ def owners_for_paths(
     knowledge_catalog_consumer_changed = any(
         path.startswith("catalogs/knowledge/") for path in normalized
     )
+    # Match the literal unittest discovery pattern and its imports even
+    # when an input has been removed from the current tree.
+    plugin_input_changed = not {
+        "tools/repo/agent_plugin/test_materialize.py",
+        "tools/repo/agent_plugin/materialize.py",
+        "tools/repo/agent_plugin/source.py",
+    }.isdisjoint(normalized)
+    # The catalog runs uv --locked --only-group reasoning in Composition
+    # without building or importing the Composition package.
+    reasoning_input_changed = not {
+        "packages/composition/pyproject.toml", "packages/composition/uv.lock",
+    }.isdisjoint(normalized)
     episode_input_changed = not _EPISODE_PRODUCT_INPUTS.isdisjoint(normalized)
     data_input_changed = any(map(_data_external_input, normalized))
     selected: list[Owner] = []
@@ -445,6 +457,8 @@ def owners_for_paths(
             or (project_skill_consumer_changed and owner.root == "extensions/chatgpt-skills-mcp/")
             or (episode_input_changed and owner.root == "studies/experimental-episodes/episode-store/")
             or (data_input_changed and owner.root == "packages/data/")
+            or (plugin_input_changed and owner.root == "extensions/ordivon-control-plane/")
+            or (reasoning_input_changed and owner.root == "catalogs/capabilities/")
             # Tagged Runtime release builds and attests Runtime artifacts.
             or (
                 owner.root == "services/runtime/"

@@ -443,6 +443,28 @@ class AffectedOwnersTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unregistered owner path"):
             MODULE.require_registered_execution_paths(["apps/unregistered/unclaimed.py"])
 
+    def test_root_verifiers_read_exact_external_inputs_even_on_removal(self) -> None:
+        plugin = "tools/repo/agent_plugin/"
+        for file in ("test_materialize.py", "materialize.py", "source.py"):
+            with self.subTest(file=file):
+                self.assertEqual(self.queue_tasks(plugin + file), ["control-plugin:verify"])
+        for other in ("test_source.py", "test_materialize_other.py", "README.md",
+                      "source.py.bak", "notes/materialize.py"):
+            with self.subTest(other=other):
+                self.assertEqual(self.queue_tasks(plugin + other), [])
+
+        composition = "packages/composition/"
+        for file in ("pyproject.toml", "uv.lock"):
+            with self.subTest(file=file):
+                self.assertCountEqual(self.queue_tasks(composition + file),
+                                      ["//packages/composition:verify", "capability-catalog:verify"])
+        for other in (
+            "mise.toml", "uv.lock.bak", "docs/pyproject.toml", "tests/test_reasoning.py",
+            "README.md", "src/ordivon_composition/__init__.py",
+        ):
+            with self.subTest(other=other):
+                self.assertEqual(self.queue_tasks(composition + other), ["//packages/composition:verify"])
+
     def test_executed_shared_producer_selects_exact_known_owner_consumer(self) -> None:
         # The root repo:ci always checks the repository source tools.
         # Composition additionally *executes* the source-history producer.
@@ -601,6 +623,8 @@ class AffectedOwnersTests(unittest.TestCase):
             ("composition", "packages/composition/", "tools/repo/source_history_legos.py"),
             ("data", "packages/data/", "studies/data-lifecycle/tests/test_probe.py"),
             ("skills", "extensions/chatgpt-skills-mcp/", ".agents/skills/probe/SKILL.md"),
+            ("control-plugin", "extensions/ordivon-control-plane/", "tools/repo/agent_plugin/source.py"),
+            ("capability-catalog", "catalogs/capabilities/", "packages/composition/uv.lock"),
         ):
             with self.subTest(old=old):
                 other = MODULE.Owner(old, "apps/other/", old + ":verify", old + ":verify")

@@ -1637,6 +1637,30 @@ class ConvergencePlanTests(unittest.TestCase):
             changed_files=["catalogs/authorities/README.md"]
         )["verificationOwners"])
 
+    def test_root_verifier_inputs_add_only_the_executing_consumers(self) -> None:
+        plugin = "tools/repo/agent_plugin/source.py"
+        manifest = "packages/composition/pyproject.toml"
+        lock = "packages/composition/uv.lock"
+        selected = MODULE.build_plan(changed_files=[plugin])
+        self.assertEqual(selected["queueVerifyTasks"], ["control-plugin:verify"])
+        adjacent = MODULE.build_plan(changed_files=["packages/composition/tests/test_reasoning.py"])
+        self.assertNotIn("capability-catalog", adjacent["verificationOwners"])
+        for path in (manifest, lock):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertCountEqual(plan["queueVerifyTasks"],
+                                      [*adjacent["queueVerifyTasks"], "capability-catalog:verify"])
+                self.assertEqual(plan["taskLocalTestConsumers"], adjacent["taskLocalTestConsumers"])
+        paths = [plugin, "./" + lock, manifest, "tools/repo/agent_plugin/test_materialize.py"]
+        plan = MODULE.build_plan(changed_files=paths)
+        self.assertCountEqual(plan["queueVerifyTasks"], [
+            *adjacent["queueVerifyTasks"], "capability-catalog:verify", "control-plugin:verify",
+        ])
+        with self.assertRaisesRegex(ValueError, "queue source impact"):
+            MODULE.validate_queue_task_selection(
+                adjacent["verificationOwners"], adjacent["queueVerifyTasks"], paths
+            )
+
     def test_authority_checker_uses_declared_package_in_the_native_verify_task(self):
         import ast
 
