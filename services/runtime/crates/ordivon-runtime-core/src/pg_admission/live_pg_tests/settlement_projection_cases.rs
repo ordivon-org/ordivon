@@ -405,7 +405,7 @@ fn pg18_observe_rechecks_commit_between_projection_and_listen() {
             _ => unreachable!(),
         }
         if key == "rebound" {
-            let error = result.err().expect("reader must reauthorize after LISTEN");
+            let error = result.expect_err("reader must reauthorize after LISTEN");
             assert_eq!(error.code, crate::RuntimeErrorCode::JobNotFound);
             assert_eq!(error.operation_id.as_deref(), Some(input.job_id.as_str()));
             continue;
