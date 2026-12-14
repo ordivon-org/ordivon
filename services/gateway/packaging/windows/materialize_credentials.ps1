@@ -20,14 +20,6 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-function Invoke-IcaclsChecked {
-    param([Parameter(Mandatory = $true)][string[]]$Arguments)
-    $output = & "$env:SystemRoot\System32\icacls.exe" @Arguments 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "icacls failed with exit code $($LASTEXITCODE): $($Arguments -join ' ') | $($output | Out-String)"
-    }
-}
-
 function Get-Sha256Lower {
     param([Parameter(Mandatory = $true)][string]$Path)
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -63,41 +55,52 @@ function Read-SecretBytesBounded {
     }
 }
 
-function Protect-CredentialFile {
-    param(
-        [Parameter(Mandatory = $true)][string]$Path,
-        [Parameter(Mandatory = $true)][string]$ServiceSid
-    )
-    Invoke-IcaclsChecked -Arguments @(
-        $Path,
-        '/inheritance:r',
-        '/grant:r',
-        '*S-1-5-18:(F)',
-        '*S-1-5-32-544:(F)',
-        "*$($ServiceSid):(R)"
-    )
+function Set-NewCredentialAcl {
+    param([string]$Path, [hashtable]$Rights)
+
+    # A new file may already have explicit entries. Replacing grants by SID
+    # would leave those entries in place. Set the entire DACL before writing.
+    $acl = [System.Security.AccessControl.FileSecurity]::new()
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in $Rights.Keys) {
+        $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+            [System.Security.Principal.SecurityIdentifier]::new($sid),
+            $Rights[$sid],
+            [System.Security.AccessControl.AccessControlType]::Allow
+        ))
+    }
+    # Persist only the changed access section, without requesting audit privileges.
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($Path), $acl)
+    } else {
+        [IO.File]::SetAccessControl($Path, $acl)
+    }
+}
+
+function Assert-CredentialAcl {
+    param([string]$Path, [hashtable]$Rights)
 
     $acl = Get-Acl -LiteralPath $Path
     if (-not $acl.AreAccessRulesProtected) {
-        throw "credential DACL is not protected: $Path"
+        throw 'credential DACL is not protected'
     }
-    $actualSids = @(
-        $acl.Access | ForEach-Object {
-            if ($_.IsInherited) {
-                throw "credential contains inherited ACE: $Path"
-            }
-            $_.IdentityReference.Translate(
-                [System.Security.Principal.SecurityIdentifier]
-            ).Value
-        } | Sort-Object -Unique
-    )
-    $expectedSids = @(
-        'S-1-5-18',
-        'S-1-5-32-544',
-        $ServiceSid
-    ) | Sort-Object -Unique
-    if (Compare-Object -ReferenceObject $expectedSids -DifferenceObject $actualSids) {
-        throw "credential ACL principal set mismatch: $Path"
+    $seen = @{}
+    foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        $sid = $rule.IdentityReference.Value
+        if ($rule.IsInherited -or $rule.AccessControlType -ne 'Allow' -or
+            $rule.InheritanceFlags -ne 'None' -or $rule.PropagationFlags -ne 'None') {
+            throw 'credential must have only explicit file allow entries'
+        }
+        if (-not $Rights.ContainsKey($sid) -or $seen.ContainsKey($sid)) {
+            throw 'credential ACL principal set mismatch'
+        }
+        if ($rule.FileSystemRights -ne $Rights[$sid]) {
+            throw 'credential ACL rights mismatch'
+        }
+        $seen[$sid] = $true
+    }
+    if ($seen.Count -ne $Rights.Count) {
+        throw 'credential ACL principal set mismatch'
     }
 }
 
@@ -110,6 +113,12 @@ $serviceAccount = New-Object System.Security.Principal.NTAccount("NT SERVICE\$Se
 $serviceSid = $serviceAccount.Translate(
     [System.Security.Principal.SecurityIdentifier]
 ).Value
+
+$credentialRights = @{
+    'S-1-5-18' = [System.Security.AccessControl.FileSystemRights]::FullControl
+    'S-1-5-32-544' = [System.Security.AccessControl.FileSystemRights]::FullControl
+    $serviceSid = [System.Security.AccessControl.FileSystemRights]'Read, Synchronize'
+}
 
 $prefixPath = [System.IO.Path]::GetFullPath($Prefix)
 $credentials = Join-Path $prefixPath 'credentials'
@@ -165,7 +174,8 @@ foreach ($spec in $specs) {
     $generatedDigest = $null
     try {
         New-Item -ItemType File -Path $tmp | Out-Null
-        Protect-CredentialFile -Path $tmp -ServiceSid $serviceSid
+        Set-NewCredentialAcl -Path $tmp -Rights $credentialRights
+        Assert-CredentialAcl -Path $tmp -Rights $credentialRights
         try {
             if ($generate) {
                 $random = New-Object byte[] 32
@@ -196,7 +206,7 @@ foreach ($spec in $specs) {
             }
         }
 
-        Protect-CredentialFile -Path $tmp -ServiceSid $serviceSid
+        Assert-CredentialAcl -Path $tmp -Rights $credentialRights
         $sourceDigest = if ($generate) { $generatedDigest } else { Get-Sha256Lower -Path $source }
         $targetDigest = Get-Sha256Lower -Path $tmp
         if ($sourceDigest -ne $targetDigest) {
@@ -207,7 +217,7 @@ foreach ($spec in $specs) {
             Remove-Item -LiteralPath $destination -Force
         }
         Move-Item -LiteralPath $tmp -Destination $destination
-        Protect-CredentialFile -Path $destination -ServiceSid $serviceSid
+        Assert-CredentialAcl -Path $destination -Rights $credentialRights
 
         $finalItem = Get-Item -LiteralPath $destination
         $finalDigest = Get-Sha256Lower -Path $destination
