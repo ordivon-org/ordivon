@@ -299,9 +299,13 @@ class PgOnlyReleaseBuildContract(unittest.TestCase):
             root = Path(directory)
             repo = root / "repo"
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            (repo / "scripts").mkdir()
+            probe = repo / "scripts/mcp_probe.py"
+            probe.write_bytes(b"committed probe")
+            subprocess.run(["git", "-C", str(repo), "add", "scripts/mcp_probe.py"], check=True)
             subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test",
                             "-c", "user.email=test@example.invalid", "commit",
-                            "--allow-empty", "-qm", "initial"], check=True)
+                            "-qm", "initial"], check=True)
             commit = subprocess.check_output(
                 ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
             config = {"sourceRepo": str(repo),
@@ -378,12 +382,175 @@ class PgOnlyReleaseBuildContract(unittest.TestCase):
                 final_bytes = binding.candidate_manifest.read_bytes()
                 final = json.loads(final_bytes)
                 self.assertEqual({k: v for k, v in final.items() if k != "nativePackages"}, manifest)
+                self.assertEqual(bound["nativePackages"][0]["support"]["sourceSha256"],
+                                 _deploy["sha256"](probe))
                 self.assertEqual(bound["nativePackages"][0]["candidate"]["digest"],
                                  _deploy["sha256"](candidate))
                 with self.assertRaisesRegex(RuntimeError, "new immutable output"):
                     _deploy["bind_native_package_manifest"](binding)
                 self.assertEqual(binding.candidate_manifest.read_bytes(), final_bytes)
                 self.assertEqual(_deploy["candidate_artifacts"](args), artifacts)
+
+    def test_protected_release_rebinds_only_verified_bytes_to_operator_paths(self) -> None:
+        import json
+        import subprocess
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            src = root / "services/runtime"
+            (src / "scripts").mkdir(parents=True)
+            (src / "scripts/mcp_probe.py").write_text("# fixture\n")
+            (src / "Cargo.toml").write_text('[workspace.package]\nversion="1.2.3"\n')
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(root), "-c", "user.name=Test",
+                    "-c", "user.email=fixture@example.invalid", "-c", "maintenance.autoDetach=false",
+                    *args], text=True).strip()
+
+            git("init", "-q")
+            git("add", "services")
+            git("commit", "-qm", "owner")
+            owner = git("rev-parse", "HEAD")
+            git("commit", "--allow-empty", "-qm", "repository")
+            release = git("rev-parse", "HEAD")
+            ref = "refs/tags/runtime-v1.2.3"
+            main = "refs/remotes/origin/main"
+            git("update-ref", ref, release)
+            git("update-ref", main, release)
+            names = ["ordivon-runtime-pg", "ordivon-runtime-runner"]
+            old, new = root / "previous.pkg", root / "next.pkg"
+            old.write_bytes(b"previous")
+            new.write_bytes(b"next")
+            target = _deploy["pg_release_candidate_path"](src, owner)
+            target.mkdir(parents=True)
+            for name in names:
+                (target / name).write_bytes(name.encode())
+                (target / name).chmod(0o755)
+            original = target / "candidate-manifest.json"
+            args = argparse.Namespace(operator_config=root / "operator.json",
+                source_repo=None, candidate_dir=None, candidate_manifest=None, binaries=None,
+                prepared_manifest=original, commit=owner, attested_release_ref=ref,
+                native_package=[("ordivon-runtime-pg-payload", str(old), str(new))])
+            _deploy["prepare_from_operator_config"](args, {"sourceRepo": str(src), "binaries": names})
+            records = _deploy["candidate_artifacts"](args)
+            for item in records:
+                item["path"] = "/hosted/build/" + item["name"]
+            tool = {"version": "fixture", "resolvedPath": "/hosted/tool", "digest": "sha256:" + "b"*64}
+            signed = {"schemaVersion": _deploy["SCHEMA_VERSION"], "commit": owner,
+                "sourceRepo": "/hosted/services/runtime", "sourceOwnerPrefix": "services/runtime",
+                "sourceMaterialization": "detached_git_checkout", "candidateDir": "/hosted/build",
+                "cargo": "/hosted/cargo", "builtAtMs": 10,
+                "toolchain": {"cargo": tool, "rustc": tool, "host": "x86_64-unknown-linux-gnu"},
+                "artifacts": records, "binaries": records}
+            raw = json.dumps(signed).encode()
+            original.write_bytes(raw)
+            args.prepared_manifest_digest = _deploy["sha256"](original)
+            bind = _deploy["bind_native_package_manifest"]
+            launch = subprocess.run
+            checked = []
+            repo = "ordivon-org/ordivon"
+            issuer = "https://token.actions.githubusercontent.com"
+            workflow = f"https://github.com/{repo}/.github/workflows/runtime-release.yml@{ref}"
+
+            def verify(argv, **kwargs):
+                if str(argv[0]) != "/usr/bin/gh":
+                    return launch(argv, **kwargs)
+                self.assertEqual(argv[1:3], ["attestation", "verify"])
+                for option, value in {"--repo": repo, "--hostname": "github.com",
+                        "--cert-identity": workflow, "--cert-oidc-issuer": issuer,
+                        "--source-digest": release, "--signer-digest": release, "--source-ref": ref,
+                        "--predicate-type": "https://slsa.dev/provenance/v1"}.items():
+                    self.assertEqual(argv.count(option), 1)
+                    self.assertEqual(argv[argv.index(option)+1], value)
+                self.assertIn("--deny-self-hosted-runners", argv)
+                subject = Path(argv[3])
+                self.assertEqual(subject.read_bytes(), raw if subject.name == original.name else subject.name.encode())
+                checked.append(subject.name)
+                if reject == "swap-parent" and subject.name == names[-1]:
+                    target.rename(root / "outside")
+                    target.symlink_to(root / "outside")
+                return subprocess.CompletedProcess(argv, int(subject.name == reject), "", "")
+
+            with patch.object(subprocess, "run", verify):
+                reject = None
+                bound = bind(args)
+                self.assertCountEqual(checked, [original.name, *names])
+                self.assertEqual(bound["releaseProvenance"]["repositoryCommit"], release)
+                self.assertEqual(bound["releaseProvenance"]["manifestDigest"], args.prepared_manifest_digest)
+                self.assertEqual(bound["sourceRepo"], str(src))
+                self.assertEqual(bound["candidateDir"], str(target))
+                for field in ("artifacts", "binaries"):
+                    self.assertEqual(bound[field], _deploy["candidate_artifacts"](args))
+                self.assertEqual(original.read_bytes(), raw)
+                local = argparse.Namespace(**vars(args), git=Path("/usr/bin/git"),
+                    candidate_manifest_digest=_deploy["sha256"](args.candidate_manifest))
+
+                def validate():
+                    return _deploy["validate_candidate_manifest"](local, _deploy["candidate_artifacts"](local))[1]
+
+                self.assertFalse(validate())
+                for subject in (original, *(target / name for name in names)):
+                    before = subject.read_bytes()
+                    subject.write_bytes(before + b"!")
+                    with self.subTest(after_bind=subject.name):
+                        self.assertTrue(validate())
+                    subject.write_bytes(before)
+                git("update-ref", main, owner)
+                self.assertTrue(validate())
+                git("update-ref", main, release)
+                args.candidate_manifest.unlink()
+
+                write = bind.__globals__["write_json_atomic"]
+                for subject in (original, *(target / name for name in names)):
+                    before = subject.read_bytes()
+
+                    def drift(path, record):
+                        write(path, record)
+                        if "nativePackages" in record:
+                            subject.write_bytes(before + b"!")
+
+                    with (self.subTest(before_publish=subject.name),
+                          patch.dict(bind.__globals__, {"write_json_atomic": drift}),
+                          self.assertRaises(RuntimeError)):
+                        bind(args)
+                    self.assertFalse(args.candidate_manifest.exists())
+                    subject.write_bytes(before)
+                for reject in [original.name, *names]:
+                    with self.subTest(subject=reject), self.assertRaises(RuntimeError):
+                        bind(args)
+                    self.assertFalse(args.candidate_manifest.exists())
+                reject = None
+                git("update-ref", main, owner)
+                with self.assertRaises(RuntimeError):
+                    bind(args)
+                git("update-ref", main, release)
+                for path in (original, target / names[0], target):
+                    moved = root / path.name
+                    path.rename(moved)
+                    path.symlink_to(moved)
+                    with self.subTest(link=path.name), self.assertRaises(RuntimeError):
+                        bind(args)
+                    path.unlink()
+                    moved.rename(path)
+                reject = "swap-parent"
+                with self.assertRaises(RuntimeError):
+                    bind(args)
+                target.unlink()
+                (root / "outside").rename(target)
+                reject = None
+                args.attested_release_ref = None
+                with self.assertRaisesRegex(RuntimeError, "source repository"):
+                    bind(args)
+                self.assertFalse(args.candidate_manifest.exists())
+                self.assertEqual(original.read_bytes(), raw)
+                forged = {**signed, "sourceRepo": str(src), "candidateDir": str(target),
+                          "releaseProvenance": bound["releaseProvenance"]}
+                original.write_text(json.dumps(forged))
+                args.prepared_manifest_digest = _deploy["sha256"](original)
+                with self.assertRaisesRegex(RuntimeError, "provenance"):
+                    bind(args)
+                self.assertFalse(args.candidate_manifest.exists())
 
     def test_binary_subset_retains_old_mode_and_wrong_opt_in_pair_is_rejected(self) -> None:
         subset = argparse.Namespace(

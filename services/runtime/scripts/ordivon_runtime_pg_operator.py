@@ -637,7 +637,20 @@ def native_package_plan(args: argparse.Namespace, expected: dict[str, tuple[str,
     plan = []
     seen = set()
     for item in records:
-        if not isinstance(item, dict) or set(item) != {"name", "previous", "candidate"}:
+        if not isinstance(item, dict):
+            raise RuntimeError("invalid native package release record")
+        fields = {"name", "previous", "candidate"}
+        support = None
+        if item.get("name") == NATIVE_PAYLOAD and "support" in item:
+            fields.add("support")
+            if manifest.get("commit") != args.commit:
+                raise RuntimeError("native support source commit differs")
+            support = DEPLOY["committed_operator_source"](
+                args.git, args.source_repo, args.commit, "mcp_probe.py", 0o644,
+            )
+            if item["support"] != support:
+                raise RuntimeError("native support differs from committed Git source")
+        if set(item) != fields:
             raise RuntimeError("invalid native package release record")
         name = item["name"]
         if name not in owners.values() or name in seen:
@@ -657,6 +670,9 @@ def native_package_plan(args: argparse.Namespace, expected: dict[str, tuple[str,
                     _, mode, _, checksum = expected[path.name]
                     if new_files[path] != (mode, checksum):
                         raise RuntimeError("native package differs from committed candidate")
+                elif support is not None and path.name == support["name"]:
+                    if new_files[path] != (0o644, support["sourceSha256"]):
+                        raise RuntimeError("native package support differs from committed source")
                 elif new_files[path] != previous:
                     raise RuntimeError("native package changes an unselected consumer")
         plan.append({"name": name, "previous": item["previous"], "candidate": item["candidate"],

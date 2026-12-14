@@ -331,7 +331,9 @@ jobs:
       - name: Attest native Arch package source bundle
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/ordivon-runtime-tagged-release/arch-pg-payload-source.tar.gz
+          subject-path: |
+            ${{ runner.temp }}/ordivon-runtime-tagged-release/arch-pg-payload-source.tar.gz
+            ${{ runner.temp }}/ordivon-runtime-tagged-release/candidate-manifest.json
 
       - name: Verify native Arch source bundle provenance
         shell: bash
@@ -339,12 +341,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh attestation verify "$RUNNER_TEMP/ordivon-runtime-tagged-release/arch-pg-payload-source.tar.gz" \
-            --repo "$GITHUB_REPOSITORY" \
-            --predicate-type "https://slsa.dev/provenance/v1" \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/runtime-release.yml" \
-            --source-digest "${{ needs.release-source.outputs.repository_commit }}" \
-            --source-ref "$GITHUB_REF"
+          for subject in arch-pg-payload-source.tar.gz candidate-manifest.json; do
+            gh attestation verify "$RUNNER_TEMP/ordivon-runtime-tagged-release/$subject" \
+              --repo "$GITHUB_REPOSITORY" \
+              --predicate-type "https://slsa.dev/provenance/v1" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/runtime-release.yml" \
+              --cert-oidc-issuer "https://token.actions.githubusercontent.com" \
+              --signer-digest "${{ needs.release-source.outputs.repository_commit }}" \
+              --source-digest "${{ needs.release-source.outputs.repository_commit }}" \
+              --source-ref "$GITHUB_REF"
+          done
 
       - name: Retain canonical Runtime release evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

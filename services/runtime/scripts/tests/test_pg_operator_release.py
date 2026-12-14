@@ -39,6 +39,107 @@ def unprivileged():
 
 
 class OperatorBinaryProfileGuards(unittest.TestCase):
+    def test_owned_package_rechecks_each_installed_preimage_before_cutover(self) -> None:
+        # Substitute ALPM/archives, not the plan or the second check at dispatch.
+        package = op.NATIVE_PAYLOAD
+        binaries = {"ordivon-runtime-pg", "ordivon-runtime-runner"}
+        installed = {
+            path: (0o755 if path.name in binaries else 0o644, op.digest(path.name.encode()))
+            for path in op.native_package_files(package)
+        }
+        candidate = {path: (mode, op.digest(b"next:" + path.name.encode())) if path.name in binaries
+                     else (mode, digest) for path, (mode, digest) in installed.items()}
+        expected = {path.name: ("binary", mode, 1, digest) for path, (mode, digest) in candidate.items()
+                    if path.name in binaries}
+        self.assertEqual(set(expected), binaries)
+        archives = {"old": ("1-1", installed), "new": ("2-1", candidate)}
+        observations = dict(installed)
+
+        def archive(record, name):
+            self.assertEqual(name, package)
+            return (Path(record["path"]), *archives[record["path"]])
+
+        original_run = op.DEPLOY["run"]
+
+        def read_only(argv):
+            if Path(argv[0]).name == "git":
+                return original_run(argv)
+            # No write or other command is authorized, including in the positive control.
+            if argv[:2] == ["/usr/bin/pacman", "-U"]:
+                self.fail("package write reached after drift")
+            return Namespace(stdout={
+                ("/usr/bin/pacman", "-Q", package): f"{package} 1-1",
+                ("/usr/bin/vercmp", "2-1", "1-1"): "1",
+            }[tuple(argv)])
+
+        with tempfile.TemporaryDirectory() as root, \
+                patch.dict(op.DEPLOY, {"installed_package_owner": lambda _: package, "run": read_only,
+                                       "sha256": lambda path: op.digest(path.name.encode())}), \
+                patch.object(op, "native_archive", side_effect=archive), \
+                patch.object(op, "native_file_identity", side_effect=observations.__getitem__):
+            manifest = Path(root) / "candidate.json"
+            manifest.write_text(json.dumps({"nativePackages": [{
+                "name": package, "previous": {"path": "old", "digest": op.digest(b"old")},
+                "candidate": {"path": "new", "digest": op.digest(b"new")},
+            }]}), encoding="utf-8")
+            args = Namespace(install_dir=op.NATIVE_INSTALL, candidate_manifest=manifest,
+                             candidate_manifest_digest=op.digest(manifest.read_bytes()))
+            plan = op.native_package_plan(args, expected)
+            self.assertEqual([(x["oldVersion"], x["newVersion"]) for x in plan], [("1-1", "2-1")])
+            for path, (mode, digest) in installed.items():
+                for changed in ((mode, op.digest(b"diverged")), (mode ^ 0o100, digest)):
+                    with self.subTest(path=path.name, mode=changed[0]), patch.dict(observations, {path: changed}):
+                        with self.assertRaisesRegex(RuntimeError, "preimage differs"):
+                            op.native_package_plan(args, expected)
+                        with self.assertRaisesRegex(RuntimeError, "unqualified native package cutover file"):
+                            op.apply_native_packages(plan)
+
+            # The package includes a shared probe, absent from the ELF inventory.
+            # A changed probe must be declared and match the committed source,
+            # never the mutable checkout or arbitrary new archive bytes.
+            probe = op.NATIVE_INSTALL / "mcp_probe.py"
+            candidate[probe] = (0o644, op.digest(b"new probe\n"))
+            with self.assertRaisesRegex(RuntimeError, "unselected consumer"):
+                op.native_package_plan(args, expected)
+            repo = Path(root) / "source"
+            source = repo / "services/runtime/scripts/mcp_probe.py"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"new probe\n")
+            git = [binary("git"), "-C", str(repo)]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "-c", "user.name=Test", "-c", "user.email=test@local.invalid",
+                            "commit", "-qm", "bind probe"], check=True)
+            args.git = Path(git[0])
+            args.commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+            args.source_repo = source.parents[1]
+            source.write_bytes(b"not the committed probe\n")
+            support = {"name": probe.name, "sourcePath": "services/runtime/scripts/mcp_probe.py",
+                       "sourceBlobOid": subprocess.check_output(
+                           [*git, "rev-parse", "HEAD:services/runtime/scripts/mcp_probe.py"], text=True,
+                       ).strip(), "sourceSha256": candidate[probe][1]}
+            record = {**json.loads(manifest.read_bytes()), "commit": args.commit}
+
+            def select(selection):
+                record["nativePackages"][0]["support"] = selection
+                manifest.write_text(json.dumps(record), encoding="utf-8")
+                args.candidate_manifest_digest = op.digest(manifest.read_bytes())
+                return op.native_package_plan(args, expected)
+
+            self.assertEqual(len(select(support)), 1)
+            with patch.dict(record, {"commit": "d" * 40}), self.assertRaises(RuntimeError):
+                select(support)
+            with patch.dict(candidate, {probe: installed[probe]}), self.assertRaises(RuntimeError):
+                select({**support, "sourceSha256": installed[probe][1]})
+            for field in support:
+                with self.subTest(field=field), self.assertRaises(RuntimeError):
+                    select({**support, field: "wrong"})
+            for identity in ((0o755, support["sourceSha256"]), (0o644, op.digest(source.read_bytes())),
+                             installed[probe]):
+                with self.subTest(identity=identity), patch.dict(candidate, {probe: identity}):
+                    with self.assertRaises(RuntimeError):
+                        select(support)
+
     def test_direct_entrypoints_reject_incomplete_native_profile_before_pg(self) -> None:
         invalid = (
             ["ordivon-runtime-pg"],
@@ -1045,13 +1146,23 @@ class NativePgReleaseOperator(unittest.TestCase):
                 self.db.execute("DELETE FROM jobs WHERE job_id=%s", (job,))
 
     def test_native_package_binding_preserves_prepared_manifest_and_new_output(self) -> None:
+        source = self.repo / "scripts/mcp_probe.py"
+        source.parent.mkdir()
+        source.write_bytes(b"probe from Git\n")
+        git = [binary("git"), "-C", str(self.repo)]
+        subprocess.run([*git, "add", "scripts/mcp_probe.py"], check=True)
+        subprocess.run([*git, "-c", "user.name=Test", "-c", "user.email=test@local.invalid",
+                        "commit", "-qm", "probe source"], check=True)
+        commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+        self.manifest.write_text(json.dumps({**json.loads(self.manifest.read_bytes()), "commit": commit}))
+        source.write_bytes(b"uncommitted")
         previous = self.work / "previous.pkg.tar.zst"
         candidate = self.work / "next.pkg.tar.zst"
         previous.write_bytes(b"archive commitment fixture: previous")
         candidate.write_bytes(b"archive commitment fixture: next")
         before = self.manifest.read_bytes()
         output = self.work / "native-candidate.json"
-        args = Namespace(**{**vars(self.args), "prepared_manifest": self.manifest,
+        args = Namespace(**{**vars(self.args), "commit": commit, "prepared_manifest": self.manifest,
                            "prepared_manifest_digest": op.digest(before),
                            "candidate_manifest": output,
                            "native_package": [(op.NATIVE_PAYLOAD, str(previous), str(candidate))]})
@@ -1061,6 +1172,9 @@ class NativePgReleaseOperator(unittest.TestCase):
         self.assertEqual({k: v for k, v in bound.items() if k != "nativePackages"}, json.loads(before))
         self.assertEqual(result["nativePackages"][0]["previous"]["digest"], op.DEPLOY["sha256"](previous))
         self.assertEqual(result["nativePackages"][0]["candidate"]["digest"], op.DEPLOY["sha256"](candidate))
+        support = result["nativePackages"][0]["support"]
+        self.assertEqual(support["sourceSha256"], op.digest(b"probe from Git\n"))
+        self.assertEqual(support["sourcePath"], "scripts/mcp_probe.py")
         output_bytes = output.read_bytes()
         with self.assertRaisesRegex(RuntimeError, "new immutable output"):
             op.DEPLOY["bind_native_package_manifest"](args)
