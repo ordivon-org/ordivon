@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -79,6 +80,24 @@ def _status_to_fix(venue: str, status: str | None) -> tuple[str | None, str | No
     raise ReconciliationError(f'unsupported venue: {venue}')
 
 
+def _instruments(intent: dict[str, Any]) -> tuple[str, ...]:
+    # Native private snapshots use BTCUSDT; Nautilus uses BTCUSDT.BINANCE.
+    symbol = intent.get("symbol")
+    venue = str(intent.get("exDestination") or "").upper()
+    return (symbol, f"{symbol}.{venue}") if type(symbol) is str and symbol else ()
+
+
+def venue_order_fills(
+    trades: list[dict[str, Any]], intent: dict[str, Any], order_id: str,
+) -> list[dict[str, Any]]:
+    """Select the same exact instrument and venue order for proof and turnover."""
+    instruments = _instruments(intent)
+    return [
+        row for row in trades if isinstance(row, dict)
+        and str(row.get("venueOrderId")) == order_id and row.get("instrumentId") in instruments
+    ]
+
+
 def reconcile_fix_intent(
     *,
     intent: dict[str, Any],
@@ -112,10 +131,10 @@ def reconcile_fix_intent(
     trades = [row for row in reality.get("fills") or [] if isinstance(row, dict)]
     orders = [row for row in rows if row.get("clientOrderId") == clid]
     order_ids = {str(r.get("venueOrderId") or "") for r in orders}
-    fills = [r for r in trades if r.get("venueOrderId") and str(r["venueOrderId"]) in order_ids]
+    candidates = [r for r in trades if r.get("venueOrderId") and str(r["venueOrderId"]) in order_ids]
 
     if len(order_ids) > 1:
-        return _result(intent, venue, 'AMBIGUOUS', None, fills,
+        return _result(intent, venue, 'AMBIGUOUS', None, candidates,
                        'client order identity maps to multiple venue orders')
     if orders:
         # Positive partial execution is evidence of a fill, not proof that an
@@ -123,21 +142,24 @@ def reconcile_fix_intent(
         order = orders[-1]
         exec_type, ord_status = _status_to_fix(venue, order.get('status'))
         lifecycle = _lifecycle(order, exec_type, ord_status)
-        # Trade IDs and quantities alone cannot authorize a transfer for a
-        # different instrument. Check every matching venue snapshot row,
-        # not only the final order-status projection.
-        instrument = intent.get('symbol')
-        # The existing non-live Nautilus projection uses venue-qualified
-        # instrument IDs (BTCUSDT.BINANCE); venue-native private snapshots
-        # use BTCUSDT. Match only these two exact, venue-specific spellings.
-        allowed_instruments = (
-            {instrument, f"{instrument}.{venue}"}
-            if type(instrument) is str and instrument else set()
-        )
+        oid = str(order.get("venueOrderId") or "")
+        allowed_instruments = _instruments(intent)
+        fills = venue_order_fills(candidates, intent, oid)
+        # USD-M order IDs can repeat across symbols. Ignore only identifiable
+        # other symbols, never missing instruments or an explicit client conflict.
+        def other_symbol(row: dict[str, Any]) -> bool:
+            symbol = row.get("instrumentId")
+            return (
+                venue == "BINANCE" and type(symbol) is str and symbol not in allowed_instruments
+                and re.fullmatch(r"[A-Z0-9_]+(?:[.]BINANCE)?", symbol) is not None
+            )
+
+        foreign = [r for r in candidates if r.get("instrumentId") not in allowed_instruments]
         if (
             not allowed_instruments
-            or any(row.get('instrumentId') not in allowed_instruments for row in orders)
-            or any(row.get('instrumentId') not in allowed_instruments for row in fills)
+            or any(row.get("instrumentId") not in allowed_instruments for row in orders)
+            or (foreign and not fills and _dec(order.get("executedQty")) > 0)
+            or any(r.get("clientOrderId") == clid or not other_symbol(r) for r in foreign)
         ):
             return _result(
                 intent, venue, 'CONTRADICTORY', lifecycle, fills,
@@ -161,7 +183,6 @@ def reconcile_fix_intent(
             return _result(intent,venue,"AMBIGUOUS",lifecycle,fills,"missing venue identity or quantity")
         # Native account trades may omit clientOrderId. The matching order must
         # bind it uniquely; a contradictory ID must not be silently filtered out.
-        oid = str(order["venueOrderId"])
         if any(
             str(r.get("venueOrderId")) == oid and r.get("instrumentId") in allowed_instruments
             and r.get("clientOrderId") != clid for r in rows
@@ -171,8 +192,7 @@ def reconcile_fix_intent(
         if any(r.get("clientOrderId") == clid and str(r.get("venueOrderId")) != oid for r in trades):
             return _result(intent, venue, "CONTRADICTORY", lifecycle, fills,
                            "client trade does not bind the venue order")
-        if any(not r.get("venueOrderId") and r.get("instrumentId") in allowed_instruments
-               for r in trades):
+        if any(not r.get("venueOrderId") and not other_symbol(r) for r in trades):
             return _result(intent, venue, "AMBIGUOUS", lifecycle, fills,
                            "trade without a venue order cannot establish complete coverage")
         requested = _dec(intent.get('orderQty'))

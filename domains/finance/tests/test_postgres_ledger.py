@@ -530,8 +530,11 @@ def test_pg_terminal_owner_is_unique_per_account_symbol_and_venue_order(disposab
         assert before["used_minor"] == (unit if status == "FILLED" else 0)
         assert store.inspect(loser) == "EFFECT_UNKNOWN" and not store.claim_once(loser)
         assert store.resolve(winner, receipt(winner, "42")) == terminal
-        with pytest.raises(ValueError, match="venue order"):
-            store.resolve(loser, receipt(loser, "42"))
+        with pytest.raises(ValueError, match="invalid Paper venue order"):
+            store.resolve(loser, receipt(loser, "042"))
+        with pytest.raises(ValueError, match="already bound"):
+            store.resolve(loser, receipt(loser, 42))
+        assert store.inspect(loser) == "EFFECT_UNKNOWN"
         late = receipt(winner, "42", "CANCELED" if status == "FILLED" else "FILLED")
         with pytest.raises(ValueError, match="terminal evidence conflict"):
             store.resolve(winner, late)
@@ -541,28 +544,52 @@ def test_pg_terminal_owner_is_unique_per_account_symbol_and_venue_order(disposab
         assert store.stage(other_account) == "STAGED" and store.claim_once(other_account)
         assert store.resolve(other_account, receipt(other_account, "42")) == terminal
         assert ledger._atomic(budget_view) == before
+        # Same order and trade numbers on two symbols in one account snapshot.
+        mixed = receipt(other_symbol, "42")
+        foreign = receipt(winner, "42", "FILLED")
+        mixed["orderHistory"].extend(foreign["orderHistory"])
+        mixed["fills"].extend(foreign["fills"])
+        assert store.resolve(other_symbol, mixed) == terminal
         assert store.resolve(other_symbol, receipt(other_symbol, "42")) == terminal
+        assert ledger._atomic(budget_view)["used_minor"] == (2 * unit if status == "FILLED" else 0)
         assert store.resolve(loser, receipt(loser, "43")) == terminal
         assert ledger._atomic(budget_view)["pending_minor"] == 0
 
 
+@pytest.mark.parametrize("account,terms,lifecycle,diagnostic", [
+    ("paper", {"symbol": "QQQUSDT"}, {"venueOrderId": "42"}, "duplicate"),
+    ("paper", {}, {"venueOrderId": "42"}, "invalid"),
+    ("paper", {"symbol": None}, {"venueOrderId": "42"}, "invalid"),
+    ("paper", {"symbol": " QQQUSDT"}, {"venueOrderId": "42"}, "invalid"),
+    (" ", {"symbol": "QQQUSDT"}, {"venueOrderId": "42"}, "invalid"),
+    ("paper", {"symbol": "QQQUSDT"}, None, "invalid"),
+    ("paper", {"symbol": "QQQUSDT"}, {}, "invalid"),
+    ("paper", {"symbol": "QQQUSDT"}, {"venueOrderId": None}, "invalid"),
+    ("paper", {"symbol": "QQQUSDT"}, {"venueOrderId": ""}, "invalid"),
+    ("paper", {"symbol": "QQQUSDT"}, {"venueOrderId": "042"}, "invalid"),
+])
+def test_pg_legacy_receipt_conflicts_block_migration_without_rewriting_history(
+    disposable_pg_dsn, account, terms, lifecycle, diagnostic,
+):
+    from psycopg.types.json import Jsonb
 
-def test_pg_refuse_to_choose_a_winner_for_preexisting_duplicate_receipts(disposable_pg_dsn):
     from ordivon_capital.applications.paper_order_reservation import PaperReservations
 
     with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         PaperReservations(ledger)
+        ids = ["a", "b"] if diagnostic == "duplicate" else ["a"]
 
         def legacy_rows(db):
-            # Only this test's new, disposable DB: reproduce the pre-index table.
+            # Only this test's disposable DB: reproduce the pre-index table.
             db.execute("DROP INDEX IF EXISTS ordivon_capital.paper_symbol_order")
-            db.execute("""
-                INSERT INTO ordivon_capital.paper_order_reservations
-                    (account_ref, client_id, terms, state, resolution)
-                SELECT 'paper', id, '{"symbol":"QQQUSDT"}', 'VOIDED',
-                       '{"lifecycle":{"venueOrderId":"42"}}'
-                FROM (VALUES ('a'), ('b')) AS clients(id)
-            """)
+            db.execute("""ALTER TABLE ordivon_capital.paper_order_reservations
+                DROP CONSTRAINT IF EXISTS paper_venue_identity""")
+            for client in ids:
+                db.execute("""
+                    INSERT INTO ordivon_capital.paper_order_reservations
+                        (account_ref, client_id, terms, state, resolution)
+                    VALUES (%s, %s, %s, 'VOIDED', %s)
+                """, (account, client, Jsonb(terms), Jsonb({"lifecycle": lifecycle})))
 
         def snapshot(db):
             return [db.execute(f"SELECT * FROM ordivon_capital.{table} ORDER BY 1, 2").fetchall()
@@ -570,7 +597,7 @@ def test_pg_refuse_to_choose_a_winner_for_preexisting_duplicate_receipts(disposa
 
         ledger._atomic(legacy_rows)
         before = ledger._atomic(snapshot)
-        assert len(before[0]) == 2
-        with pytest.raises(ValueError, match="venue order"):
+        assert len(before[0]) == len(ids)
+        with pytest.raises(ValueError, match=f"{diagnostic} Paper venue order; reconcile"):
             PaperReservations(ledger)
         assert ledger._atomic(snapshot) == before

@@ -9,7 +9,7 @@ from decimal import Decimal
 from functools import partial
 from typing import Literal
 
-from psycopg.errors import UniqueViolation
+from psycopg.errors import CheckViolation, UniqueViolation
 from psycopg.types.json import Jsonb
 
 from ordivon_capital.accounting.durable import (
@@ -34,7 +34,10 @@ from ordivon_capital.applications.equity_perp_paper_product import (
     number,
     require,
 )
-from ordivon_capital.trading.execution_reconciliation import reconcile_fix_intent
+from ordivon_capital.trading.execution_reconciliation import (
+    reconcile_fix_intent,
+    venue_order_fills,
+)
 
 
 class BudgetExceeded(ValueError):
@@ -82,7 +85,7 @@ class PaperOrder:
 
     def __post_init__(self):
         require(
-            bool(self.account.strip())
+            bool(self.account) and self.account == self.account.strip()
             and bool(re.fullmatch(r"[A-Za-z0-9_:-]{1,36}", self.client_id)),
             "invalid order identity",
         )
@@ -140,11 +143,35 @@ class PaperReservations:
                     PRIMARY KEY(account_ref,client_id),
                     CHECK ((state IN ('POSTED','VOIDED'))=(resolution IS NOT NULL))
                 );
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_constraint
+                        WHERE conrelid='ordivon_capital.paper_order_reservations'::regclass
+                          AND conname='paper_venue_identity'
+                    ) THEN
+                        ALTER TABLE ordivon_capital.paper_order_reservations
+                        ADD CONSTRAINT paper_venue_identity CHECK ((
+                            resolution IS NULL
+                            OR (jsonb_typeof(resolution->'paper_fill')='object'
+                                AND NOT resolution ? 'lifecycle')
+                            OR (jsonb_typeof(resolution->'lifecycle')='object'
+                                AND NOT resolution ? 'paper_fill'
+                                AND account_ref <> '' AND account_ref !~ '^[[:space:]]|[[:space:]]$'
+                                AND jsonb_typeof(terms->'symbol')='string'
+                                AND terms->>'symbol' ~ '^[A-Z0-9]+USDT$'
+                                AND jsonb_typeof(resolution#>'{lifecycle,venueOrderId}') IN ('string','number')
+                                AND resolution#>>'{lifecycle,venueOrderId}' ~ '^[1-9][0-9]*$')
+                        ) IS TRUE);
+                    END IF;
+                END $$;
                 CREATE UNIQUE INDEX IF NOT EXISTS paper_symbol_order
                     ON ordivon_capital.paper_order_reservations
                     (account_ref, (terms->>'symbol'), (resolution#>>'{lifecycle,venueOrderId}'))
                     WHERE resolution ? 'lifecycle'
             """)
+        except CheckViolation as exc:
+            raise ValueError("invalid Paper venue order; reconcile existing receipts first") from exc
         except UniqueViolation as exc:
             raise ValueError("duplicate Paper venue order; reconcile existing receipts first") from exc
 
@@ -216,9 +243,7 @@ class PaperReservations:
             oid = str(life["venueOrderId"])
             trades = []
             gross = Decimal(0)
-            for item in reality.get("fills") or []:
-                if str(item.get("venueOrderId")) != oid:
-                    continue
+            for item in venue_order_fills(reality.get("fills") or [], order.fix, oid):
                 price = number(item["price"])
                 require(price > 0, "missing execution price")
                 gross += price * number(item["qty"])
@@ -258,6 +283,10 @@ class PaperReservations:
                 WHERE account_ref=%s AND client_id=%s""",
                 (state, Jsonb(resolution), order.account, order.client_id),
             )
+        except CheckViolation as exc:
+            if exc.diag.constraint_name != "paper_venue_identity":
+                raise
+            raise ValueError("invalid Paper venue order identity") from exc
         except UniqueViolation as exc:
             if exc.diag.constraint_name != "paper_symbol_order":
                 raise
