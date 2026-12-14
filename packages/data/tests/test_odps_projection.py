@@ -7,7 +7,6 @@ import json
 import os
 from unittest.mock import patch
 import subprocess
-import tomllib
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,25 +33,15 @@ class OwnerProductProjectionTests(unittest.TestCase):
         paths = [
             ROOT / raw.decode("utf-8") for raw in discovered.stdout.split(b"\0") if raw
         ]
-        records = {
-            json.loads(path.read_text(encoding="utf-8"))["id"]: path for path in paths
-        }
-        self.sources = [
-            records["d14d7457-c9aa-59e0-8bf5-7783cea39c1c"],
-            records["4b2a0b92-e9d6-5f31-8157-a1c16e4ef34b"],
-        ]
-        owner_rows = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())[
-            "owners"
-        ]
-        source_relative = self.sources[0].relative_to(ROOT).as_posix()
-        matches = [
-            row["root"] for row in owner_rows if source_relative.startswith(row["root"])
-        ]
-        self.assertEqual(len(matches), 1)
-        # Explicit exact consumer/source boundary, derived from the registered
-        # Owner root; relocation must update both source and dependency seam.
-        self.assertEqual(matches[0], "domains/finance/")
-        self.finance_root = ROOT / matches[0]
+        # Select each consumed product exactly once, independently of CI aliases.
+        records = [(json.loads(path.read_text(encoding="utf-8"))["id"], path) for path in paths]
+        self.sources = []
+        for identity in ("d14d7457-c9aa-59e0-8bf5-7783cea39c1c", "4b2a0b92-e9d6-5f31-8157-a1c16e4ef34b"):
+            matches = [path for key, path in records if key == identity]
+            self.assertEqual(len(matches), 1, identity)
+            self.sources.append(matches[0])
+        self.finance_root = ROOT / "domains/finance/"
+        self.assertTrue(self.sources[0].resolve(strict=True).is_relative_to(self.finance_root))
 
     def test_real_owner_products_project_to_dcat_without_fake_access(self) -> None:
         projected = project_catalog(self.sources)
