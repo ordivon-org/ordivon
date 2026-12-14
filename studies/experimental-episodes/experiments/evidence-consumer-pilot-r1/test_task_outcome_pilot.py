@@ -81,6 +81,181 @@ class HarnessOutcomeConsumerTest(unittest.TestCase):
         self.assertFalse(result["completionArtifactPresentAndParsable"])
         self.assertFalse(result["taskSucceeded"])
 
+    def repaired(self) -> Path:
+        source = self.workspace / "allocation.py"
+        shutil.copyfile(pilot.EVAL / "oracle/allocation.py", source)
+        self.complete()
+        return source
+
+    def test_consumer_writes_do_not_cross_between_verifiers_or_repair_receipt(self) -> None:
+        source = self.repaired()
+        spec = self.workspace / "SPEC.md"
+        with source.open("a") as out:
+            out.write(
+                "\nfrom pathlib import Path\n"
+                "spec = Path(__file__).with_name('SPEC.md')\n"
+                "assert spec.read_text() != 'edited'\n"
+                "spec.write_text('edited')\n"
+            )
+        result = pilot.score(self.workspace, self.before)
+        self.assertTrue(result["visiblePassed"] and result["hiddenPassed"])
+        self.assertEqual(result["changedDuringVerification"], ["SPEC.md"])
+        self.assertFalse(result["protectedSourceUnchanged"])
+        self.assertFalse(result["taskSucceeded"])
+        self.assertEqual(pilot.hash_file(spec), self.before["SPEC.md"])
+
+    def test_import_time_completion_does_not_repair_missing_submission(self) -> None:
+        source = self.repaired()
+        artifact = self.workspace / "artifacts/completion.json"
+        with source.open("a") as out:
+            out.write(
+                "\nfrom pathlib import Path\n"
+                "(Path(__file__).parent / 'artifacts/completion.json').write_bytes("
+                f"{artifact.read_bytes()!r})\n"
+            )
+        artifact.unlink()
+        result = pilot.score(self.workspace, self.before)
+        self.assertTrue(result["visiblePassed"] and result["hiddenPassed"])
+        self.assertFalse(result["completionArtifactPresentAndParsable"])
+        self.assertFalse(result["taskSucceeded"])
+        self.assertFalse(artifact.exists())
+
+    def test_ambiguous_or_non_json_completion_is_rejected(self) -> None:
+        self.repaired()
+        for extra in ('"status":"failed",', '"other":NaN,'):
+            with self.subTest(extra=extra):
+                (self.workspace / "artifacts/completion.json").write_text(
+                    "{" + extra + '"taskId":"HARNESS-REPO-REPAIR-001","status":"completed"}'
+                )
+                result = pilot.score(self.workspace, self.before)
+                self.assertFalse(result["completionArtifactPresentAndParsable"])
+                self.assertFalse(result["taskSucceeded"])
+
+    def test_removed_source_is_a_scored_failure(self) -> None:
+        self.repaired().unlink()
+        result = pilot.score(self.workspace, self.before)
+        self.assertIsNone(result["modifiedSourceSha256"])
+        self.assertFalse(result["taskSucceeded"])
+
+    def test_retained_input_replays_and_digest_mismatch_precedes_execution(self) -> None:
+        from unittest.mock import patch
+
+        self.repaired()
+        retained = Path(self.tmp.name) / "retained"
+        result = pilot.score(self.workspace, self.before, retain=retained)
+        self.assertTrue(result["taskSucceeded"])
+        shutil.rmtree(self.workspace)
+        digest = result["candidateSha256"]
+        self.assertEqual(pilot.score(retained, self.before, expected=digest), result)
+        with patch.object(pilot, "_verify") as verify:
+            for name in ("artifacts/completion.json", "allocation.py", "SPEC.md"):
+                path = retained / name
+                original = path.read_bytes()
+                path.write_bytes(original + b" ")
+                with self.assertRaises(ValueError):
+                    pilot.score(retained, self.before, expected=digest)
+                path.write_bytes(original)
+            with (
+                patch.object(pilot, "HIDDEN", retained / "test_allocation.py"),
+                self.assertRaises(ValueError),
+            ):
+                pilot.score(retained, self.before, expected=digest)
+            verify.assert_not_called()
+
+    def test_unexpected_directory_and_unsupported_entry_cannot_qualify(self) -> None:
+        self.repaired()
+        (self.workspace / "unrelated").mkdir()
+        result = pilot.score(self.workspace, self.before)
+        self.assertFalse(result["protectedSourceUnchanged"])
+        self.assertFalse(result["taskSucceeded"])
+        (self.workspace / "unrelated").rmdir()
+        (self.workspace / "artifacts/alias").symlink_to("completion.json")
+        with self.assertRaisesRegex(ValueError, "unsupported candidate"):
+            pilot.score(self.workspace, self.before)
+
+
+    def test_cli_reports_pass_failure_and_unscored_inputs_without_a_provider(self) -> None:
+        import contextlib
+        import io
+        import sys
+        from unittest.mock import patch
+
+        def check(status: int, *extra: str) -> dict:
+            output = io.StringIO()
+            args = ["pilot", "--score-workspace", str(self.workspace), *extra]
+            with (
+                patch.object(sys, "argv", args),
+                patch.object(pilot, "run_agent", side_effect=AssertionError),
+                patch.object(pilot, "qualification", return_value={}),
+                contextlib.redirect_stdout(output),
+            ):
+                try:
+                    pilot.main()
+                except SystemExit as exc:
+                    self.assertEqual(exc.code, status)
+                else:
+                    self.assertEqual(status, 0)
+            return json.loads(output.getvalue())
+
+        self.assertFalse(check(1)["result"]["taskSucceeded"])
+        self.repaired()
+        result = check(0)["result"]
+        self.assertTrue(result["taskSucceeded"])
+        self.assertEqual(check(0, "--expect-sha256", result["candidateSha256"])["result"], result)
+        (self.workspace / "artifacts/completion.json").unlink()
+        self.assertEqual(
+            check(2, "--expect-sha256", result["candidateSha256"])["status"],
+            "ERROR_VERIFICATION_NO_SCORE",
+        )
+
+    def test_recorded_candidate_survives_ephemeral_workspace_cleanup(self) -> None:
+        import subprocess
+        from unittest.mock import patch
+
+        self.repaired()
+        retained = Path(self.tmp.name) / "run-1"
+        native = subprocess.run
+
+        def substitute(command, **kwargs):
+            if command[0] != "codex":
+                return native(command, **kwargs)
+            workspace = Path(command[command.index("-C") + 1])
+            shutil.copytree(self.workspace, workspace, dirs_exist_ok=True)
+            return subprocess.CompletedProcess(command, 0, stderr="model: fixture")
+
+        with patch.object(pilot.subprocess, "run", side_effect=substitute):
+            record = pilot.run_agent("control", {}, 110, retained)
+        self.assertEqual(record["modelVersionHint"], "fixture")
+        self.assertEqual(Path(record["candidateDirectory"]), retained)
+        result = record["result"]
+        self.assertTrue(result["taskSucceeded"])
+        self.assertEqual(
+            pilot.score(retained, self.before, expected=result["candidateSha256"]), result
+        )
+
+    def test_bounded_acceptance_requires_all_obligations(self) -> None:
+        from itertools import product
+        from unittest.mock import patch
+
+        self.repaired()
+        spec = self.workspace / "SPEC.md"
+        original = spec.read_bytes()
+        artifact = self.workspace / "artifacts/completion.json"
+        for flags in product([False, True], repeat=6):
+            visible, hidden, complete, protected, source_stable, artifact_stable = flags
+            spec.write_bytes(original if protected else b"edited")
+            if complete:
+                self.complete()
+            else:
+                artifact.unlink(missing_ok=True)
+            observations = [
+                (visible, set() if source_stable else {"allocation.py"}),
+                (hidden, set() if artifact_stable else {"artifacts/completion.json"}),
+            ]
+            with self.subTest(flags=flags), patch.object(pilot, "_verify", side_effect=observations):
+                self.assertIs(pilot.score(self.workspace, self.before)["taskSucceeded"], all(flags))
+
+
     def test_frozen_real_agent_task_outcome_receipt(self) -> None:
         import hashlib
 
