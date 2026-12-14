@@ -867,7 +867,19 @@ class SkillCatalogR2IntegrationTests(unittest.TestCase):
         self.assertGreaterEqual(counts["project-ordivon-next"], 3)
         self.assertGreaterEqual(counts["codex-user"], 20)
         self.assertGreaterEqual(counts["user-agents"], 2)
-        self.assertGreaterEqual(counts["hermes-user"], 100)
+        # The optional compatibility root can be intentionally empty. Its
+        # historical package count is not a portable integration contract.
+        hermes = next(status for status in catalog.source_statuses if status.source_id == "hermes-user")
+        self.assertEqual(hermes.health, SourceHealth.READY)
+        self.assertEqual(
+            counts["hermes-user"],
+            sum(record.source_id == "hermes-user" for record in catalog.inventory),
+        )
+        for mode in ("implicit", "explicit"):
+            self.assertFalse(any(
+                record.source_id == "hermes-user"
+                for record in catalog.view(invocation_mode=mode).records
+            ))
         self.assertEqual(counts["obra-superpowers"], 14)
         self.assertIn("obra-superpowers/test-driven-development", [r.skill_id for r in catalog.inventory])
         self.assertEqual(

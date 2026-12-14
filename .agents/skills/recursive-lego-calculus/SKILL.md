@@ -81,6 +81,13 @@ This protects the *meaning of the modeled permission*, not live consumer
 observation, actual filesystem deletion authority, or proof-source issuer.
 Do not duplicate the checker as a new Skill or service.
 
+For disputed live retirement, use the existing Repo SourceCut prefilter,
+natural Owner tests and native Runtime/Host/Git tools. Source equality does
+not authorize removal; distinguish production, installed, dynamic, test-only
+and historical consumers. PR close, remote ref delete, source retirement and
+Workspace close are distinct effects. Keep uncovered consumers UNKNOWN; do
+not create a new collector or registry or apply this procedure to routine edits.
+
 ## Practical rule
 
 LEGO is a way to discuss problem-relative composition and decomposition when useful, not a prescribed mathematical object or required runtime record.
@@ -183,17 +190,6 @@ instructions separated. Keep `references/formal-model.md` for task-specific
 mathematics and `references/owner-provider-human-agent.md` for ordinary provider
 adoption. Its method selection patterns are not independently admitted
 LEGOs; use only the smallest method set the real consumer needs.
-
-## Consumer-rooted retirement (optional)
-
-When removing a PR, Git ref, source responsibility or Runtime Workspace with
-disputed live consumers, read references/consumer-rooted-retirement.md.
-Use the existing Repo SourceCut prefilter, natural Owner tests and native
-Runtime/Host/Git tools. Source equality alone does not authorize retirement;
-separate production, installed, dynamic, test-only and historical consumers.
-PR close, remote ref delete, source retirement and Workspace close are distinct
-effects. Keep uncovered consumers UNKNOWN. Do not create a new collector,
-registry or independent Skill. Do not invoke this reference for routine edits.
 
 ## Default proof discipline — CEGAR, not MSR
 
