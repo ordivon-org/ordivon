@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import hashlib
 import json
 import os
@@ -271,12 +270,11 @@ def load_dependency_graph(
                     (repo / path).is_file() and not (repo / path).is_symlink()
                     for path in (source, contract)
                 )
-                or not any(
-                    isinstance(node, ast.ImportFrom) and node.module == module
-                    for node in ast.parse((repo / source).read_text(encoding="utf-8")).body
-                )
             ):
                 raise ValueError("unapproved build-only typed contract projection")
+            # Actual imports and obsolete seams are checked by the existing
+            # owner-boundary gate; the selector binds the literal source paths
+            # without repeating its AST scan on every impact query.
             if test_only_consumers is not None:
                 # The independent consumer invokes the whole Host MCP build,
                 # not just the two imported DTO files. Keep provider-side
