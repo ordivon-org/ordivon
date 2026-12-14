@@ -7,6 +7,7 @@ from psycopg.pq import TransactionStatus
 
 from ordivon_capital.markets import usdm_tape as tape
 from ordivon_capital.markets.equity_perp_product import require
+from ordivon_capital.markets.usdm_cache import Cache
 from ordivon_capital.research.registration_protocol import (
     Action,
     Knowledge,
@@ -59,9 +60,7 @@ def reconcile(db, root, oid):
         head = rows[0] if rows else None
         now = ledger._clock(db)
         with (
-            closing(
-                sqlite3.connect((root / "tape.sqlite").as_uri() + "?mode=rw", uri=True, timeout=4)
-            ) as local,
+            closing(Cache.TAPE_UPDATE.connect(root)) as local,
             local,
         ):
             local.execute("BEGIN IMMEDIATE")

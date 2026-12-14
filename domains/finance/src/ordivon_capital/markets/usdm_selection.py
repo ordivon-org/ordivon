@@ -2,12 +2,12 @@
 
 import hashlib
 import json
-import sqlite3
 import zlib
 from contextlib import closing
 
 from ordivon_capital.markets import usdm_tape as tape
 from ordivon_capital.markets.equity_perp_product import require
+from ordivon_capital.markets.usdm_cache import Cache
 from ordivon_capital.markets.usdm_public import valid_symbol
 from ordivon_capital.markets.usdm_universe import select
 
@@ -118,9 +118,7 @@ def active(db, s, now):
 def focus(root, symbol, minutes, now):
     require(valid_symbol(symbol) and type(minutes) is int and 0 <= minutes <= 360, "INVALID_FOCUS")
     with (
-        closing(
-            sqlite3.connect((root / "tape.sqlite").as_uri() + "?mode=rw", uri=True, timeout=4)
-        ) as db,
+        closing(Cache.TAPE_UPDATE.connect(root)) as db,
         db,
     ):
         db.execute("BEGIN IMMEDIATE")

@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 from ordivon_capital.applications import opportunity_ledger as ledger
 from ordivon_capital.markets import usdm_selection as selection
 from ordivon_capital.markets import usdm_tape as tape
+from ordivon_capital.markets.usdm_cache import Cache
 from ordivon_capital.research import flow_exit as model
 from ordivon_capital.research.flow_exit import MS, Report
 from ordivon_capital.research.signal_admission import permits
@@ -80,9 +81,7 @@ def _preflight(root, head, r, now):
 
 def _focus(root, symbol, now, until):
     with (
-        closing(
-            sqlite3.connect((root / "tape.sqlite").as_uri() + "?mode=rw", uri=True, timeout=4)
-        ) as db,
+        closing(Cache.TAPE_UPDATE.connect(root)) as db,
         db,
     ):
         db.execute("BEGIN IMMEDIATE")

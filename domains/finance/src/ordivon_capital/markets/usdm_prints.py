@@ -21,6 +21,7 @@ from urllib.parse import urlencode
 from ordivon_capital.markets.equity_perp_paper_feed import AUTHORITY
 from ordivon_capital.markets.equity_perp_product import number, require
 from ordivon_capital.markets.paper_network_binding import load_public_binding
+from ordivon_capital.markets.usdm_cache import Cache
 from ordivon_capital.markets.usdm_public import BINDING, DISK_RESERVE, SYMBOLS, valid_symbol
 
 N = 10**9
@@ -61,7 +62,7 @@ def _space(root: Path) -> bool:
 
 
 def _open(root: Path, symbols: Iterable[str] = SYMBOLS) -> sqlite3.Connection:
-    db = sqlite3.connect(root / DB, timeout=2)
+    db = Cache.PRINTS_CREATE.connect(root)
     db.row_factory = sqlite3.Row
     try:
         db.executescript("""
@@ -128,8 +129,7 @@ def _subscribe(db: sqlite3.Connection, symbols: Iterable[str]) -> None:
 
 
 def _ro(root: Path) -> sqlite3.Connection:
-    uri = (root / DB).resolve().as_uri() + "?mode=ro"
-    db = sqlite3.connect(uri, uri=True, timeout=2)
+    db = Cache.PRINTS_READ.connect(root)
     db.row_factory = sqlite3.Row
     return db
 
@@ -544,7 +544,7 @@ def _reserve(db: sqlite3.Connection, names: frozenset[str]) -> tuple[str | None,
 
 
 def _work(root, symbol, seen):
-    with closing(sqlite3.connect(root / DB, timeout=3)) as worker:
+    with closing(Cache.PRINTS_WORKER.connect(root)) as worker:
         worker.row_factory = sqlite3.Row
         worker.execute("PRAGMA synchronous=FULL")
         _poll(worker, symbol, root, seen)

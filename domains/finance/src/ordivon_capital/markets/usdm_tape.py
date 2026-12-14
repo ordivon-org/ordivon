@@ -11,6 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 from ordivon_capital.markets.equity_perp_product import number, require
+from ordivon_capital.markets.usdm_cache import Cache
 from ordivon_capital.markets.usdm_public import DISK_RESERVE, parse_product, valid_symbol
 
 CHANNELS = {"public": ["depth20@100ms", "depth@100ms", "bookTicker"], "market": ["aggTrade"]}
@@ -41,7 +42,7 @@ CREATE TABLE IF NOT EXISTS health(source TEXT PRIMARY KEY, state TEXT, at_ns INT
 
 
 def writer(root: Path) -> sqlite3.Connection:
-    db = sqlite3.connect(root / "tape.sqlite", timeout=5)
+    db = Cache.TAPE_CREATE.connect(root)
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA synchronous=FULL")
     db.executescript(DDL)
@@ -187,7 +188,7 @@ def index(db, seq, source, epoch, rows):
 
 
 def reader(root: Path):
-    db = sqlite3.connect((root / "tape.sqlite").as_uri() + "?mode=ro", uri=True, timeout=3)
+    db = Cache.TAPE_READ.connect(root)
     db.execute("PRAGMA query_only=ON")
     return db
 

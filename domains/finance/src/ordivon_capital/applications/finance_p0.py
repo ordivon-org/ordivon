@@ -19,6 +19,7 @@ from ordivon_capital.markets import usdm_prints as prints
 from ordivon_capital.markets import usdm_selection as selection
 from ordivon_capital.markets import usdm_tape as tape
 from ordivon_capital.markets.equity_perp_product import require
+from ordivon_capital.markets.usdm_cache import Cache
 from ordivon_capital.markets.usdm_public import DISK_RESERVE, valid_symbol
 from ordivon_capital.markets.usdm_universe import capture_budget
 from ordivon_capital.research.execution_realism import replay_ioc
@@ -223,9 +224,7 @@ def reserve(root, spec, screen=None):
     symbol = spec["symbol"]
     require(owner_running(root), "COLLECTOR_OFFLINE")
     with (
-        closing(
-            sqlite3.connect((root / "tape.sqlite").as_uri() + "?mode=rw", uri=True, timeout=4)
-        ) as db,
+        closing(Cache.TAPE_UPDATE.connect(root)) as db,
         db,
     ):
         db.execute("BEGIN IMMEDIATE")
