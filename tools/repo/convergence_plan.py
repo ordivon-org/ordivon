@@ -457,9 +457,8 @@ def validate_queue_task_selection(
     The only source-only verification task is the existing formal:verify. It
     is never a fake Owner or a substitute for another Owner's queue gate.
     """
-    projects = affected_owners.verification_projects(
-        ROOT_TASKS_PATH.parent, changed_paths=tuple(changed_paths),
-    )
+    repo = ROOT_TASKS_PATH.parent
+    projects = affected_owners.verification_projects(repo)
     canonical = {owner.name: owner.queue_task for owner in projects}
     # The queue consumes the already projected source impact, not merely the
     # producer's asserted Owner list. Otherwise a consistently empty/partial
@@ -470,7 +469,10 @@ def validate_queue_task_selection(
     # dependency/consumer closure. It DOES NOT prove changedPaths matches Git
     # bytes, installed effects, complete dynamic consumers or formal proof.
     if changed_paths:
-        impact = build_plan(changed_files=changed_paths, owners=projects)
+        impact = build_plan(
+            changed_files=changed_paths, owners=projects,
+            source=(repo, "HEAD") if (repo / ".git").exists() else None,
+        )
         if selected_owners != impact["verificationOwners"]:
             raise ValueError(
                 "queue source impact must include the exact canonical "
@@ -543,6 +545,7 @@ def build_plan(
     changed_files: Iterable[str] = (),
     owners: tuple[affected_owners.Owner, ...] | None = None,
     dependency_path: Path = DEPENDENCY_PATH,
+    source: tuple[Path, str] | None = None,
 ) -> dict[str, object]:
     explicit_paths = tuple(path for path in changed_files if path)
     if explicit_paths:
@@ -550,12 +553,17 @@ def build_plan(
         base_revision = None
         head_revision = None
         head_tree = None
-        repo = affected_owners.SOURCE_REPO_ROOT
+        # A consumer may know the exact tree for a caller-supplied subset.
+        # It is still not a complete base/head Git range.
+        repo, revision = source or (affected_owners.SOURCE_REPO_ROOT, None)
     else:
+        if source is not None:
+            raise ValueError("source is only valid with explicit changed files")
         if not base or not head:
             raise ValueError("base and head are required when changed_files is empty")
         base_revision = _git("rev-parse", f"{base}^{{commit}}")
         head_revision = _git("rev-parse", f"{head}^{{commit}}")
+        revision = head_revision
         head_tree = _git("rev-parse", f"{head_revision}^{{tree}}")
         # Bind this consumer's actual Git-selected repository to the same
         # immutable object namespace as its own _git SourceCut reads.
@@ -564,7 +572,7 @@ def build_plan(
             base_revision, head_revision, source_repo_root=repo
         )
     owners, direct = affected_owners.select_changes(
-        paths, repo=repo, revision=head_revision, owners=owners,
+        paths, repo=repo, revision=revision, owners=owners,
     )
     # Preserve original changedPaths for provenance, but use the same
     # canonical representation for every selection rule.
@@ -775,7 +783,7 @@ def explain_source_impacts(
     # to omit producer/policy readset qualification. Reuse the same canonical
     # plan at the identical immutable cut instead of rejecting empty input.
     canonical = (
-        build_plan(changed_files=paths, owners=projects) if paths
+        build_plan(changed_files=paths, owners=projects, source=(repo, cut)) if paths
         else build_plan(base=source_cut, head=source_cut, owners=projects)
     )
     for name in (

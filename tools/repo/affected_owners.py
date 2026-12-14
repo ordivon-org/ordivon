@@ -154,8 +154,10 @@ _MOVES = "docs/architecture/structure-r2-transition-r1.json"
 _Relocations = tuple[tuple[str, Owner], ...]
 
 
-def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> _Relocations:
-    root = MANIFEST_PATH.resolve().parents[2]
+def _deployed_relocation_origins(
+    owners: tuple[Owner, ...], root: Path | None = None,
+) -> _Relocations:
+    root = MANIFEST_PATH.resolve().parents[2] if root is None else root.resolve()
 
     def moved(old: str, new: str) -> bool:
         origin, target = root / old, root / new
@@ -165,7 +167,8 @@ def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> _Relocations:
             and (target.is_dir() if new.endswith("/") else target.is_file())
         )
 
-    return _relocations(owners, json.loads((root / _MOVES).read_bytes()), moved)
+    path = root / _MOVES
+    return _relocations(owners, json.loads(path.read_bytes()), moved) if path.is_file() else ()
 
 
 def _relocations(
@@ -372,8 +375,8 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
             scripts.add(path)
         if path.endswith("mise.toml") or path in (policy, _MOVES):
             files[path] = oid
-    if "mise.toml" not in files:
-        return _GitProjects()
+    if policy in tracked and policy not in files:
+        raise ValueError(f"{policy} must be a regular Git file")
     if __package__:
         from .ci_mise_source_witness import PROJECT_MANIFESTS, PROJECT_ROLES, load_git_blobs
     else:
@@ -381,16 +384,16 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
 
     blobs: dict[bytes, bytes] = {}
     load_git_blobs(git, [files[key] for key in ("mise.toml", policy, _MOVES) if key in files], blobs)
-    config = tomllib.loads(blobs[files["mise.toml"]].decode())
-    if config.get("monorepo_root") is not True:
-        return _GitProjects()
-    monorepo = config.get("monorepo")
-    if not isinstance(monorepo, dict) or not isinstance(monorepo.get("config_roots"), list):
-        return _GitProjects()
-    configured = monorepo["config_roots"]
     manifest = tomllib.loads(blobs[files[policy]].decode()) if policy in files else None
     legacy = manifest is not None and _manifest_version(manifest) == 1
     regions = manifest.get("source_regions", []) if manifest else []
+    partition = tuple(regions) if manifest is not None and not legacy else None
+    config = tomllib.loads(blobs[files["mise.toml"]].decode()) if "mise.toml" in files else {}
+    monorepo = config.get("monorepo")
+    if (config.get("monorepo_root") is not True or not isinstance(monorepo, dict)
+            or not isinstance(monorepo.get("config_roots"), list)):
+        return _GitProjects(tracked=frozenset(tracked), regions=partition)
+    configured = monorepo["config_roots"]
     excluded = {FORMAL_ROOT, *roots, *(path for region in regions for path in region["paths"])}
 
     def eligible_directory(directory: str) -> bool:
@@ -482,10 +485,7 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
         _relocations(verified, json.loads(blobs[files[_MOVES]]), moved)
         if _MOVES in files else ()
     )
-    return _GitProjects(
-        verified, frozenset(tracked),
-        tuple(regions) if manifest is not None and not legacy else None, relocated,
-    )
+    return _GitProjects(verified, frozenset(tracked), partition, relocated)
 
 
 def verification_manifest(repo: Path, revision: str, manifest: dict) -> dict:
@@ -500,30 +500,27 @@ def verification_manifest(repo: Path, revision: str, manifest: dict) -> dict:
 
 def verification_projects(
     repo: Path = SOURCE_REPO_ROOT, revision: str = "HEAD", *, owners: tuple[Owner, ...] = (),
-    changed_paths: tuple[str, ...] = (),
 ) -> tuple[Owner, ...]:
-    """Use one immutable Git observation for discovery and changed-file coverage."""
-    source = _native_verifiers(repo, revision, tuple(o.root for o in owners))
-    projects = _unique_projects((*owners, *source.projects)) if source.projects else owners
-    source.check_coverage(changed_paths)
-    return projects
+    """Use Mise for execution. Historical inventories can supply their own rows."""
+    extra = _native_verifiers(repo, revision, tuple(o.root for o in owners)).projects
+    return _unique_projects((*owners, *extra)) if extra else owners
 
 
 def select_changes(
     paths: tuple[str, ...], *, repo: Path = SOURCE_REPO_ROOT, revision: str | None = None,
     owners: tuple[Owner, ...] | None = None,
 ) -> tuple[tuple[Owner, ...], tuple[Owner, ...]]:
-    """Resolve the project set and its direct consumers from the same observation."""
+    """Resolve direct consumers without confusing caller paths with a Git delta."""
+    source = _native_verifiers(repo, revision or "HEAD", ())
     if revision is not None:
-        source = _native_verifiers(repo, revision, ())
-        projects = source.projects if owners is None else owners
-        relocated = source.relocated
-        _require_execution_paths(paths, projects, relocated)
-        source.check_coverage(paths)
+        if owners is not None and owners != source.projects:
+            raise ValueError("inconsistent Git project selection")
+        projects, relocated = source.projects, source.relocated
     else:
-        projects = owners if owners is not None else verification_projects(repo, changed_paths=paths)
-        relocated = _deployed_relocation_origins(projects)
-        _require_execution_paths(paths, projects, relocated)
+        projects = source.projects if owners is None else owners
+        relocated = _deployed_relocation_origins(projects, repo)
+    _require_execution_paths(paths, projects, relocated)
+    source.check_coverage(paths)
     return projects, _owners_for_paths(paths, projects, relocated)
 
 

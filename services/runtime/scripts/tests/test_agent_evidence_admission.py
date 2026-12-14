@@ -393,6 +393,7 @@ class NativeProjectAdmissionTests(unittest.TestCase):
             f'[[owners]]\nname="unmapped"\nroot="{other.relative_to(repo).as_posix()}/"\nverify_task="other:verify"\n'
         )
         registry.write_text(declared)
+        self.snapshot = snapshot
         self.base = snapshot("base")
         manifest = project / "mise.toml"
         manifest.write_text("""[tasks.verify]\nrun = "touch executed"\n""")
@@ -410,6 +411,62 @@ class NativeProjectAdmissionTests(unittest.TestCase):
             "head": {"sha": self.present, "repo": {"full_name": module.REPOSITORY}},
             "base": {"sha": self.base, "repo": {"full_name": module.REPOSITORY}},
         }
+
+    def test_unassigned_or_ambiguous_target_never_reuses_an_earlier_pass(self):
+        policy = module.ROOT / "tools/repo/owners.toml"
+        policy.write_text(module.affected_owners.MANIFEST_PATH.read_text() + "".join(
+            f'\n[[source_regions]]\nname = "{name}"\npaths = ["tools/overlap/"]\n'
+            for name in ("first", "second")
+        ))
+        self.pull["base"]["sha"] = self.removed
+        self.pull["head"]["sha"] = self.snapshot("source policy")
+        for directory, standing in (("unassigned", "UNASSIGNED"), ("overlap", "AMBIGUOUS")):
+            path = module.ROOT / "tools" / directory / "input.txt"
+            path.parent.mkdir()
+            path.touch()
+            target = self.snapshot(standing)
+            path.unlink()
+            argv = ["admission", "--pr", "1", "--project", "//services/runtime", "--target", target]
+            with (self.subTest(standing=standing), patch.object(sys, "argv", argv),
+                  patch.object(module, "_github", return_value=self.pull),
+                  patch.object(module, "_qualified_original_source_ci",
+                               return_value=("EXACT_CUT_SOURCE_CI_PASS", [], None)),
+                  redirect_stdout(io.StringIO()) as output):
+                status = module.main()
+                result = json.loads(output.getvalue())
+                self.assertEqual(result["decision"], "UNKNOWN_EVIDENCE_UNAVAILABLE")
+                self.assertEqual(status, 2)
+                self.assertIs(result["proofReuseAdmissible"], False)
+                gap, = json.loads(result["error"])["gaps"]
+                self.assertEqual(gap["path"], path.relative_to(module.ROOT).as_posix())
+                self.assertEqual(gap["standing"], standing)
+
+    def test_deleted_project_uses_target_migration_despite_checkout_residue(self):
+        policy = module.ROOT / "tools/repo/owners.toml"
+        policy.write_bytes(module.affected_owners.MANIFEST_PATH.read_bytes())
+        mapping = module.ROOT / "docs/architecture/structure-r2-transition-r1.json"
+        mapping.parent.mkdir(parents=True)
+        mapping.write_text(json.dumps({"mappings": [{
+            "mode": "move", "standing": "DEPLOYED", "owner": "//services/runtime",
+            "sourcePaths": ["services/retired/"], "targetPaths": ["services/runtime/"],
+        }]}))
+        old = module.ROOT / "services/retired/mise.toml"
+        old.parent.mkdir()
+        old.write_text('[tasks.verify]\nrun = "touch executed"\n')
+        self.pull["base"]["sha"] = self.removed
+        self.pull["head"]["sha"] = self.snapshot("former source")
+        old.unlink()
+        target = self.snapshot("retire source")
+        old.touch()
+        mapping.write_text('{"mappings":[]}')
+        with (patch.object(module, "_github", return_value=self.pull),
+              patch.object(module, "_qualified_original_source_ci",
+                           return_value=("EXACT_CUT_SOURCE_CI_PASS", [], None))):
+            result = module.assess(pr=1, owner="//services/runtime", target=target)
+        self.assertEqual(result["changedTrackedGitPaths"], ["services/retired/mise.toml"])
+        self.assertIs(result["newOwnerAffected"], True)
+        self.assertEqual(result["decision"], "CHANGED_CONSUMER_INPUT")
+        self.assertFalse(list(module.ROOT.rglob("executed")))
 
     def test_target_cut_selects_one_identity_before_receipt_lookup(self):
         with patch.object(module, "_github") as github:

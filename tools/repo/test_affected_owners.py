@@ -42,6 +42,31 @@ def _seed_runtime_project(repo: Path) -> None:
 
 
 class ProjectRoleTests(unittest.TestCase):
+    def test_partition_cannot_disappear_with_the_mise_root_or_policy_file_type(self):
+        self.policy.write_bytes(MODULE_PATH.with_name("owners.toml").read_bytes())
+        gap = "tools/probe/mise.toml"
+        target = self.repo / gap
+        target.parent.mkdir(parents=True)
+        target.write_text('[tasks.other]\nrun = "false"\n')
+        valid_root = self.config.read_text()
+        self.config.write_text("monorepo_root = false\n")
+        disabled = self.snapshot()
+        with self.assertRaisesRegex(ValueError, "UNASSIGNED"):
+            MODULE.select_changes((gap,), repo=self.repo, revision=disabled)
+        self.config.write_text(valid_root)
+        enabled = self.snapshot()
+        projects = MODULE.verification_projects(self.repo, enabled)
+        with self.assertRaisesRegex(ValueError, "UNASSIGNED"):
+            MODULE.select_changes((gap,), repo=self.repo, owners=projects)
+        with self.assertRaisesRegex(ValueError, "Git project"):
+            MODULE.select_changes(("services/runtime/mise.toml",), repo=self.repo,
+                                  revision=enabled, owners=())
+        self.policy.rename(self.policy.with_suffix(".copy"))
+        self.policy.symlink_to("owners.copy")
+        indirect = self.snapshot()
+        with self.assertRaisesRegex(ValueError, "regular Git file"):
+            MODULE.select_changes((gap,), repo=self.repo, revision=indirect)
+
     def test_partition_cli_uses_git_presence_and_never_runs_a_project(self):
         import shutil
 
