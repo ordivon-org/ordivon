@@ -146,10 +146,11 @@ def choose(
         index = mean + bonus
         means.append(mean)
         # First maximum preserves the upstream signal order on exact ties.
-        ranks.append((arm["qualified"], score if arm["qualified"] else index))
+        qualified = arm["qualified"] and n > missing
+        ranks.append((qualified, score if qualified else index, mean if qualified else 0))
         estimates.append(
             Estimate(
-                **arm,
+                **(arm | dict(qualified=qualified)),
                 count=n,
                 missing=missing,
                 posteriorBps=edge._display(mean),
@@ -161,7 +162,7 @@ def choose(
     greedy = max(range(len(arms)), key=means.__getitem__)
     mode = (
         "QUALIFIED"
-        if arms[winner]["qualified"]
+        if estimates[winner]["qualified"]
         else ("EXPLORE" if winner != greedy or not estimates[winner]["count"] else "EXPLOIT")
     )
     result = Report(
@@ -174,5 +175,5 @@ def choose(
         historyDigest=digest(past),
         submissionAllowed=False,
     )
-    result["digest"] = digest(["sequential.allocation.v1", result])
+    result["digest"] = digest(["sequential.allocation.v2", result])
     return result

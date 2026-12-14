@@ -2,7 +2,7 @@ from collections import Counter, defaultdict
 from decimal import Decimal as D
 from decimal import localcontext
 from fractions import Fraction as Q
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from ordivon_capital.markets import stopping_funding as funding
 from ordivon_capital.research import (
@@ -23,14 +23,29 @@ from ordivon_capital.research import (
 from ordivon_capital.research import (
     stopping_cost as cash,
 )
+from ordivon_capital.research.execution_realism import State as ExecutionState
 from ordivon_capital.research.perp_experiment import digest
 from ordivon_capital.trading.usdm_protocol import require
 
 
+class PooledContext(TypedDict):
+    state: Literal["QUALIFIED", "ABSTAIN", "INSUFFICIENT"]
+    tested: int
+    censored: int
+    trials: int
+    digest: str
+
+
 class Review(TypedDict):
+    symbol: NotRequired[str]
+    armOrdinal: NotRequired[int | None]
+    pooled: NotRequired[PooledContext]
     state: Literal["QUALIFIED", "ABSTAIN", "INSUFFICIENT"]
     reasons: list[
         Literal[
+            "NO_ARM_SUPPORT",
+            "POOLED_OOS",
+            "UNSETTLED_ENTRY",
             "TRAINING_SPARSE",
             "CENSORED_OOS",
             "OOS_GATE",
@@ -71,6 +86,7 @@ class Decision(TypedDict):
 
 
 class Label(TypedDict):
+    executionStates: NotRequired[list[ExecutionState]]
     path: stop.Path
     receipt: stop.Receipt
     funding: funding.Proof
@@ -84,16 +100,30 @@ def _mean(xs):
     return edge._display(edge._mean(xs))
 
 
-def review(rows, model, cfg, effects, trials) -> Review:
+def _pair(i: int, j: int) -> int:
+    return (i + j) * (i + j + 1) // 2 + j
+
+
+def trial_budget(family: int, ordinal: int, batch: int) -> int:
+    require(
+        all(type(x) is int and x >= 0 for x in (family, ordinal, batch)) and family > 0,
+        "INVALID_FLOW_TRIALS",
+    )
+    # Ten split-window regime/side tests per (experiment, symbol, block).
+    # Ordinal zero belongs to the pooled group.
+    level = family - 1 + ordinal + batch
+    return 10 * (level * (level + 1) * (level + 2) // 6 + _pair(ordinal, batch) + 1)
+
+
+def review(rows, model, cfg, effects, trials, *, ordinal=0) -> Review:
     params = model["policy"]
     tests = [r for r in rows if r["trained"]]
     capacity = cfg["credibility"]["minGroups"] * params["validationBlocks"]
     batch = max(0, len(tests) - 1) // capacity
     live = tests[batch * capacity :]
     # Disjoint, predetermined blocks. Assign a new family budget even after a censored block.
-    family = trials // 10
-    diagonal = family + batch - 1
-    trials = 10 * (diagonal * (diagonal + 1) // 2 + batch + 1)
+    require(type(trials) is int and trials % 10 == 0, "INVALID_FLOW_TRIALS")
+    trials = trial_budget(trials // 10, ordinal, batch)
     samples = []
     values = []
     fixed = []
@@ -184,12 +214,30 @@ def decide(
 ) -> Decision:
     start = min(item["window"]["startMs"] for item in ranked)
     cutoff = start - max(cfg["credibility"]["embargoMs"], cfg["adaptive"]["edge"]["embargoMs"])
-    past = [r for r in history if r["path"]["atMs"] <= cutoff]
+    past = sorted(
+        (r for r in history if r["path"]["atMs"] <= cutoff),
+        key=lambda r: r["path"]["atMs"],
+    )
     limit = cfg["adaptive"]["lookbackRounds"]
     groups = defaultdict(list)
+    local = defaultdict(list)
+    ordinals = {}
+    unsettled = set()
+    recent = set()
     for row in past:
-        groups[row["path"]["key"]].append(row)
+        path = row["path"]
+        key, symbol = path["key"], path["symbol"]
+        groups[key].append(row)
+        local[key, symbol].append(row)
+        ordinals.setdefault(symbol, len(ordinals) + 1)
+        if row.get("action") == "ENTER" and row["receipt"]["point"] is None:
+            unsettled.add(symbol)
+    for row in past[-limit:]:
+        path = row["path"]
+        if path["points"][row["baseline"]] is not None:
+            recent.add((path["key"], path["symbol"]))
     arms = []
+    reviews = []
     cache = {}
     states = []
     for item in ranked:
@@ -203,7 +251,31 @@ def decide(
                 [r["path"] for r in rows[-limit:]], key, grid(cfg), cutoff, cfg["stopping"]
             )
             cache[key] = (model, review(rows, model, cfg, effects, 10 * families))
-        _, test = cache[key]
+        model, pooled = cache[key]
+        symbol = c["symbol"]
+        ordinal = ordinals.get(symbol)
+        test = review(local[key, symbol], model, cfg, effects, 10 * families, ordinal=ordinal or 0)
+        test.update(
+            symbol=symbol,
+            armOrdinal=ordinal,
+            pooled=PooledContext(
+                state=pooled["state"],
+                tested=pooled["tested"],
+                censored=pooled["censored"],
+                trials=pooled["credibility"]["trials"],
+                digest=pooled["credibility"]["digest"],
+            ),
+        )
+        if (key, symbol) not in recent:
+            test["reasons"].append("NO_ARM_SUPPORT")
+            test["state"] = "INSUFFICIENT"
+        if pooled["state"] != "QUALIFIED":
+            test["reasons"].append("POOLED_OOS")
+        if symbol in unsettled:
+            test["reasons"].append("UNSETTLED_ENTRY")
+        if test["reasons"] and test["state"] == "QUALIFIED":
+            test["state"] = "ABSTAIN"
+        reviews.append(test)
         arms.append(
             allocation.Arm(
                 symbol=c["symbol"],
@@ -227,12 +299,12 @@ def decide(
 
     a = allocation.choose(arms, [observation(r) for r in past[-limit:]], cutoff, cfg["allocation"])
     i = a["index"]
-    m, v = cache[arms[i]["regime"]]
+    m, _ = cache[arms[i]["regime"]]
     d = Decision(
         regime=states[i],
         allocation=a,
         model=m,
-        validation=v,
+        validation=reviews[i],
         windowStartMs=start,
         action="ENTER" if arms[i]["qualified"] else "OBSERVE",
         digest="",
@@ -245,6 +317,30 @@ def validate(d: Decision, plans, cfg, at, allowed):
     a = d["allocation"]
     arm = a["arms"][a["index"]]
     m = d["model"]
+    r = d["validation"]
+    if "estimator" in m or "symbol" in r:
+        require(
+            m.get("estimator") == "PREQUENTIAL_V1"
+            and r.get("symbol") == arm["symbol"]
+            and r.get("pooled") is not None
+            and "armOrdinal" in r
+            and (
+                d["action"] != "ENTER"
+                or (
+                    type(r["armOrdinal"]) is int
+                    and r["armOrdinal"] > 0
+                    and r["pooled"]["state"] == "QUALIFIED"
+                    and not r["pooled"]["censored"]
+                    and not r["censored"]
+                    and r["tested"]
+                    == r["credibility"]["sampleCount"]
+                    >= cfg["credibility"]["minGroups"]
+                    and arm["count"] > arm["missing"]
+                    and a["mode"] == "QUALIFIED"
+                )
+            ),
+            "STOP_ARM_BINDING",
+        )
     require(
         d["digest"] == digest(d | dict(digest=""))
         and m["digest"] == digest(m | dict(digest=""))
@@ -282,7 +378,7 @@ def validate(d: Decision, plans, cfg, at, allowed):
 def label(d: Decision, plans, evidence, proof, at, cfg, *, root) -> Label:
     first = plans[0]
     known = {digest([e["entry"], e["takerFee"]]) for e in evidence if e["entry"]}
-    require(len(known) <= 1 and proof["asOfMs"] <= at, "STOP_PREFIX_MISMATCH")
+    require(len(known) <= 1, "STOP_PREFIX_MISMATCH")
     points = [
         cash.point(p, e, proof, cfg["joint"]["missPenaltyBps"])
         for p, e in zip(plans, evidence, strict=True)
@@ -298,8 +394,11 @@ def label(d: Decision, plans, evidence, proof, at, cfg, *, root) -> Label:
         riskUSDT=first["planned_risk_usdt"],
         marks=marks,
         points=points,
+        throughMs=d["model"]["throughMs"],
+        entryState=cash.entry_state(plans[0], evidence[0], marks[0]),
     )
-    return Label(
+    result = Label(
+        executionStates=[e["state"] for e in evidence],
         path=path,
         receipt=stop.settle(d["model"], path),
         funding=proof,
@@ -308,9 +407,63 @@ def label(d: Decision, plans, evidence, proof, at, cfg, *, root) -> Label:
         action=d["action"],
         baseline=grid(cfg).index(cfg["holdMs"]),
     )
+    require(reconcile(result, d, evidence), "STOP_FUNDING_WINDOW")
+    return result
+
+
+class Coverage(TypedDict):
+    selected: int
+    settled: int
+    pending: int
+    open: int
+    incomplete: int
+    unpriced: int
+    rejected: int
+    unknown: int
+    plannedRiskUSDT: str
+    settledNetUSDT: str
+    completeNetUSDT: str | None
+    lossScenarioUSDT: str | None
+    scenario: Literal["CENSORED_MINUS_PLANNED_RISK_NOT_A_BOUND"]
+
+
+def coverage(rows, selected: int) -> Coverage:
+    counts = Counter()
+    net = D(0)
+    risk = D(0)
+    settled = 0
+    with localcontext(prec=96):
+        for row in rows:
+            v = row["receipt"]["point"]
+            if v:
+                settled += 1
+                net += D(v["netUSDT"])
+                continue
+            risk += D(row["path"]["riskUSDT"])
+            index = len(row["receipt"]["trace"]) - 1
+            states = row.get("executionStates", [])
+            counts[states[index] if 0 <= index < len(states) else "UNKNOWN"] += 1
+        pending = selected - len(rows)
+        require(pending >= 0, "STOP_COVERAGE")
+        return Coverage(
+            selected=selected,
+            settled=settled,
+            pending=pending,
+            open=counts["OPEN"],
+            incomplete=counts["INCOMPLETE"],
+            rejected=counts["REJECTED"],
+            unpriced=counts["CLOSED"] + counts["NO_ENTRY"],
+            unknown=counts["UNKNOWN"],
+            plannedRiskUSDT=format(risk, "f"),
+            settledNetUSDT=format(net, "f"),
+            completeNetUSDT=format(net, "f") if selected == settled else None,
+            lossScenarioUSDT=format(net - risk, "f") if not pending else None,
+            scenario="CENSORED_MINUS_PLANNED_RISK_NOT_A_BOUND",
+        )
 
 
 class Ledger(TypedDict):
+    coverage: dict[Literal["OBSERVE", "ENTER"], Coverage]
     source: Literal["PRECOMMITTED_OPTIMAL_STOPPING_IOC"]
     modes: dict[str, int]
     states: dict[str, int]
@@ -339,7 +492,8 @@ def actual(labels, families, cfg):
             continue
         v = row["receipt"]["point"]
         if v is None:
-            break
+            # An unresolved entry invalidates any positive prefix.
+            return cred.assess([], 10 * max(1, families), cfg["credibility"])
         p = row["path"]
         samples.append(
             cred.Sample(
@@ -353,11 +507,35 @@ def actual(labels, families, cfg):
     return cred.assess(samples, 10 * max(1, families), cfg["credibility"])
 
 
-def reconcile(label: Label, decision: Decision) -> bool:
+def reconcile(label: Label, decision: Decision, outcomes=None) -> bool:
     proof = label["funding"]
     path = label["path"]
+    if "estimator" in decision["model"]:
+        states = label.get("executionStates")
+        if not (
+            path.get("throughMs") == decision["model"]["throughMs"]
+            and path.get("entryState") in ("UNKNOWN", "NO_ENTRY", "ENTERED")
+            and isinstance(states, list)
+            and len(states) == len(path["points"])
+            and all(
+                state in ("CLOSED", "OPEN", "INCOMPLETE", "REJECTED", "NO_ENTRY")
+                for state in states
+            )
+            and all(
+                not v or v["state"] == state
+                for v, state in zip(path["points"], states, strict=True)
+            )
+            and (outcomes is None or states == [e["state"] for e in outcomes])
+        ):
+            return False
     if not (
-        proof["digest"] == digest({k: v for k, v in proof.items() if k != "digest"})
+        type(proof) is dict
+        and proof.keys() == funding.Proof.__required_keys__
+        and proof["state"] in ("OBSERVED", "PREFIX", "UNKNOWN")
+        and proof["source"] == "BINANCE_USDM_PUBLIC_FUNDING_HISTORY"
+        and proof["venueCompleteness"] == "UNKNOWN"
+        and type(proof["startMs"]) is type(proof["endMs"]) is type(proof["asOfMs"]) is int
+        and proof["digest"] == digest({k: v for k, v in proof.items() if k != "digest"})
         and proof["symbol"] == path["symbol"]
         and proof["startMs"] == path["startMs"]
         and proof["endMs"] == path["endMs"]
@@ -369,9 +547,23 @@ def reconcile(label: Label, decision: Decision) -> bool:
         for h, v, m in zip(decision["model"]["grid"], path["points"], path["marks"], strict=True):
             if not v:
                 continue
+            if v["state"] == "NO_ENTRY":
+                if any(
+                    D(v[key]) != 0
+                    for key in (
+                        "grossUSDT",
+                        "feesUSDT",
+                        "netUSDT",
+                        "fundingUSDT",
+                        "markBps",
+                        "netBps",
+                    )
+                ):
+                    return False
+            elif not funding.covers(proof, v.get("exitReceivedMs", proof["endMs"])):
+                return False
             if not (
-                funding.covers(proof, v.get("exitReceivedMs", proof["endMs"]))
-                and v.get("exitReceivedMs", proof["endMs"]) >= path["startMs"] + h
+                v.get("exitReceivedMs", proof["endMs"]) >= path["startMs"] + h
                 and v["markBps"] == m
                 and v["holdMs"] == h
                 and D(v["feesUSDT"]) >= 0
@@ -390,6 +582,14 @@ def ledger(panels, labels):
     selected = [r for r in rows if r["action"] == "ENTER" and r["receipt"]["point"]]
     modes = Counter(d["action"] for d in decisions)
     states = Counter(r["receipt"]["state"] for r in rows)
+    by_action = defaultdict(list)
+    for bundle in labels.values():
+        if "study" not in bundle:
+            continue
+        row = bundle["study"]
+        if "executionStates" not in row:
+            row = row | dict(executionStates=[x["state"] for x in bundle.get("outcomes", [])])
+        by_action[row["action"]].append(row)
 
     def total(key):
         return sum((D(r["receipt"]["point"][key]) for r in selected), D(0))
@@ -402,6 +602,9 @@ def ledger(panels, labels):
         return Ledger(
             source="PRECOMMITTED_OPTIMAL_STOPPING_IOC",
             modes=dict(modes),
+            coverage={
+                mode: coverage(by_action[mode], modes[mode]) for mode in ("OBSERVE", "ENTER")
+            },
             states=dict(states),
             pending=len(decisions) - len(rows),
             censored=states["CENSORED"],

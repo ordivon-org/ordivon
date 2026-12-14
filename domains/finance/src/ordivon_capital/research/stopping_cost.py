@@ -21,6 +21,9 @@ MS = 1_000_000
 INVALID = (ValueError, TypeError, LookupError, AttributeError, DecimalException, OverflowError)
 
 
+EntryState = Literal["NO_ENTRY", "ENTERED", "UNKNOWN"]
+
+
 class Point(TypedDict):
     exitReceivedMs: NotRequired[int]
     state: Literal["CLOSED", "NO_ENTRY"]
@@ -39,7 +42,7 @@ def _bps(value, basis):
     return amount(value * 10_000 / basis)
 
 
-def _mark(spec, e):
+def _entry_qty(spec: Plan, e: dict) -> D:
     entry = e["entry"]
     rate = decimal(e["takerFee"])
     requested = decimal(spec["quantity"])
@@ -57,7 +60,7 @@ def _mark(spec, e):
         and entry["receivedNs"] < stop,
         "STOP_ENTRY_BINDING",
     )
-    qty = validate_leg(
+    return validate_leg(
         entry,
         requested,
         "BUY" if sign == 1 else "SELL",
@@ -67,8 +70,28 @@ def _mark(spec, e):
         spec["latency_ms"] * MS,
         gap,
     )
+
+
+def entry_state(spec: Plan, e: dict, mark: str | None) -> EntryState:
+    if mark is None:
+        return "UNKNOWN"
+    try:
+        with localcontext(Context(prec=72)):
+            return "ENTERED" if _entry_qty(spec, e) else "NO_ENTRY"
+    except INVALID:
+        return "UNKNOWN"
+
+
+def _mark(spec, e):
+    qty = _entry_qty(spec, e)
     if not qty:
         return "0"
+    entry = e["entry"]
+    rate = decimal(e["takerFee"])
+    requested = decimal(spec["quantity"])
+    gap = spec["max_gap_ms"] * MS
+    stop = spec["exit_ms"] * MS
+    sign = 1 if spec["side"] == "LONG" else -1
     quote = e["exit"]
     stamp = quote["decisionReceivedNs"]
     touch = decimal(quote["decisionTouch"])
@@ -149,7 +172,9 @@ def point(spec: Plan, e: dict, funding: Proof, miss_penalty_bps: int) -> Point |
                 type(miss_penalty_bps) is int and 0 <= miss_penalty_bps <= 1_000_000,
                 "INVALID_MISS_PENALTY",
             )
-            carry, debit = _carry(spec, e, funding)
+            # evidence_trip bound the zero quantity to an unfilled IOC.
+            held = e["state"] == "CLOSED"
+            carry, debit = _carry(spec, e, funding) if held else (D(0), D(0))
             entry = e["entry"]
             requested = decimal(spec["quantity"])
             mid = decimal(entry["decisionMid"])
@@ -174,7 +199,7 @@ def point(spec: Plan, e: dict, funding: Proof, miss_penalty_bps: int) -> Point |
                 fundingUSDT=_cash(carry),
                 stressUSDT=_cash(stress),
             )
-            if funding["state"] == "PREFIX":
+            if held and funding["state"] == "PREFIX":
                 result["exitReceivedMs"] = (
                     e["exit"]["receivedNs"] // MS if e["exit"] else spec["exit_ms"]
                 )
@@ -203,12 +228,10 @@ def _decision(root: Path, spec: Plan, e: dict):
     start, stop = spec["entry_ms"] * MS, spec["exit_ms"] * MS
     gap, lag = spec["max_gap_ms"] * MS, spec["latency_ms"] * MS
     initial = tape.contract_at(root, symbol, start)
-    final = tape.contract_at(root, symbol, stop)
     require(
         initial["digest"] == e["contractDigest"]
         and initial["feeObservedMs"] == e["feeObservedMs"]
-        and initial["takerFee"] == e["takerFee"]
-        and all(initial[k] == final[k] for k in ("instrument", "takerFee")),
+        and initial["takerFee"] == e["takerFee"],
         "STOP_CONTRACT_MISMATCH",
     )
     product = ioc._product(initial["instrument"])
@@ -225,6 +248,11 @@ def _decision(root: Path, spec: Plan, e: dict):
         require(entry == e["entry"], "STOP_ENTRY_MISMATCH")
         if entry["status"] == "UNFILLED":
             return _mark(spec, e)
+        final = tape.contract_at(root, symbol, stop)
+        require(
+            all(initial[k] == final[k] for k in ("instrument", "takerFee")),
+            "STOP_CONTRACT_MISMATCH",
+        )
         anchor = opened.arrival
         for frame in frames:
             anchor = prefix.select((frame,), frame.received_ns, anchor).decision

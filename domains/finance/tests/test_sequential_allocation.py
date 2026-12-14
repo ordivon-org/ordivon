@@ -30,7 +30,7 @@ def test_only_one_slot_and_optimism_is_not_eligibility():
         [A | dict(scoreBps="1000"), B | dict(qualified=True)],
         [A | dict(qualified=True), B | dict(qualified=True, scoreBps="1e-16")],
     ):
-        r = seq.choose(arms, win, 1)
+        r = seq.choose(arms, [*win, seen(2, "1", B)], 2)
         assert r["index"] == 1 and r["mode"] == "QUALIFIED"
         assert not r["submissionAllowed"]
 
@@ -127,3 +127,18 @@ def test_shadow_ranking_before_display_rounding_and_three_arm_priority():
     assert r["index"] == 1
     selected = seq.choose([A, B, c | dict(qualified=True)], rows, 3)
     assert selected["index"] == 2 and selected["mode"] == "QUALIFIED"
+
+
+@pytest.mark.parametrize("reward", [None, "1"])
+def test_claimed_eligibility_cannot_override_empty_or_missing_arm(reward):
+    arms = [A | dict(qualified=True), B | dict(qualified=True, scoreBps="999")]
+    x = seq.choose(arms, [seen(1, "1"), seen(2, reward, B)], 1 if reward else 2)
+    assert x["index"] == 0 and x["mode"] == "QUALIFIED"
+    assert not x["arms"][1]["qualified"]
+
+
+def test_equal_qualified_scores_use_own_cost_adjusted_history_before_order():
+    arms = [a | dict(qualified=True) for a in (A, B)]
+    rows = [seen(1, "1"), seen(2, "1.0000000000000001", B)]
+    x = seq.choose(arms, rows, 2)
+    assert x["index"] == 1

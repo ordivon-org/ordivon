@@ -28,8 +28,8 @@ class Policy(TypedDict):
     pressureBinBps: Annotated[int, _Range(1, BP)]
     spreadBinBps: Annotated[int, _Range(1, BP)]
     embargoMs: Annotated[int, _Range(0, 86400000)]
-    tailMassBps: Annotated[int, _Range(1, BP)]
-    maxTailLossBps: Annotated[int, _Range(0, 1000000)]
+    tailMassBps: Annotated[int, _Range(1, BP - 1)]
+    maxTailLossBps: Annotated[int, _Range(1, 1000000)]
     minPayoffBps: Annotated[int, _Range(1, 1000000)]
     minEdgeBps: Annotated[int, _Range(0, 1000000)]
     dropBest: Annotated[int, _Range(1, 999999)]
@@ -146,7 +146,7 @@ def _bucket(row, policy) -> Bucket:
     )
 
 
-def _history(rows, bucket, through, policy):
+def _history(rows, symbol, bucket, through, policy):
     selected = []
     for r in rows:
         require(
@@ -156,7 +156,7 @@ def _history(rows, bucket, through, policy):
             and 0 <= r["startMs"] < r["endMs"] < 2**63,
             "INVALID_EDGE_SAMPLE",
         )
-        if r["endMs"] > through or _bucket(r, policy) != bucket:
+        if r["endMs"] > through or _bucket(r, policy) != bucket or r["symbol"] != symbol:
             continue
         net, stress = _number(r["netBps"]), _number(r["stressedBps"])
         require(stress <= net, "INVALID_EDGE_STRESS")
@@ -200,7 +200,7 @@ def assess(
         "EDGE_NOT_CLOSED",
     )
     through = start - cfg["embargoMs"]
-    selected = _history(rows, bucket, through, cfg)
+    selected = _history(rows, candidate["symbol"], bucket, through, cfg)
     n = len(selected)
     values = [r[2] for r in selected]
     ordered = sorted(values)
@@ -243,5 +243,5 @@ def assess(
         sampleDigest=digest([r[0] for r in selected]),
         submissionAllowed=False,
     )
-    result["digest"] = digest(["conditional.edge.v1", candidate, window, cutoff_ms, result])
+    result["digest"] = digest(["conditional.edge.v2", candidate, window, cutoff_ms, result])
     return result

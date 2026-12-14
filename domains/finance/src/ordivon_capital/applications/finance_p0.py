@@ -43,14 +43,18 @@ def replay(spec, root=tape.ROOT):
     problem = None
     try:
         contract = tape.contract_at(root, symbol, start)
-        final = tape.contract_at(root, symbol, end)
-        if any(final[k] != contract[k] for k in ("instrument", "takerFee")):
-            problem = "CONTRACT_CHANGED_DURING_REPLAY"
     except ValueError as exc:
         problem = str(exc)
         contract = {"digest": None, "feeObservedMs": None, "takerFee": "0", "instrument": {}}
     proof = hashlib.sha256(digest([spec, contract["digest"]]).encode())
     count = 0
+
+    def confirm_exit() -> None:
+        final = tape.contract_at(root, symbol, end)
+        require(
+            all(final[k] == contract[k] for k in ("instrument", "takerFee")),
+            "CONTRACT_CHANGED_DURING_REPLAY",
+        )
 
     def frames():
         nonlocal count
@@ -89,6 +93,7 @@ def replay(spec, root=tape.ROOT):
             latency_ms=spec["latency_ms"],
             depth_fraction=spec["depth_fraction"],
             max_gap_ms=spec["max_gap_ms"],
+            confirm_exit=confirm_exit,
         )
     if problem:
         result.update(state="INCOMPLETE", reasons=[problem])
@@ -358,7 +363,7 @@ def sweep(db):
             AND n.seq>e.seq AND n.body->>'action'='OBSERVE_PAPER')
           AND NOT EXISTS (SELECT 1 FROM public.research_opportunities o
             WHERE e.experiment=o.experiment AND e.receipt=o.source_receipt)""").fetchall()
-    for oid in ledger.pending(db, ledger._clock(db)):
+    for oid in ledger.due_work(db, ledger._clock(db)):
         try:
             row = ledger.settle(db, oid, replay)
             results.append(dict(opportunity=oid, state=row["state"], receipt=row["receipt"]))
@@ -379,7 +384,7 @@ def sweep(db):
 
 
 def execute(operation, p):
-    if operation in {"next_market", "next_recovery"}:
+    if operation in {"next_market", "next_recovery", "flow_holdout"}:
         from ordivon_capital.applications.finance_next import market, recovery
 
         if operation == "next_market":
@@ -394,6 +399,10 @@ def execute(operation, p):
                 db.info.dbname == "ordivon_research" and db.info.user == "ordivon_research",
                 "WRONG_STORE",
             )
+            if operation == "flow_holdout":
+                from ordivon_capital.applications.flow_holdout import logged
+
+                return logged(db, **p)
             return recovery(db, p)
     if operation == "status":
         return tape_status(tape.ROOT)

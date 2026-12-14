@@ -1,12 +1,13 @@
-from collections import defaultdict
+from dataclasses import dataclass
 from decimal import Decimal as D
 from enum import IntEnum
 from fractions import Fraction as Q
+from heapq import heappop, heappush
 from typing import Annotated, Literal, NotRequired, TypedDict, get_args, get_type_hints
 
 from ordivon_capital.research import conditional_edge as edge
 from ordivon_capital.research.perp_experiment import digest
-from ordivon_capital.research.stopping_cost import Point
+from ordivon_capital.research.stopping_cost import EntryState, Point
 from ordivon_capital.research.strategy_program import _Range
 from ordivon_capital.trading.usdm_protocol import require
 
@@ -75,6 +76,8 @@ class Path(TypedDict):
     riskUSDT: str
     points: list[Point | None]
     marks: NotRequired[list[str | None]]
+    entryState: NotRequired[EntryState]
+    throughMs: NotRequired[int]
 
 
 class Cell(TypedDict):
@@ -85,6 +88,7 @@ class Cell(TypedDict):
 
 
 class Fit(TypedDict):
+    estimator: NotRequired[Literal["PREQUENTIAL_V1"]]
     key: str
     grid: list[int]
     throughMs: int
@@ -125,6 +129,111 @@ def _utility(p, cfg):
     return x if x >= 0 else x * cfg["downsideWeightBps"] / 10000
 
 
+@dataclass(slots=True)
+class _Cell:
+    count: int = 0
+    exercise_sum: Q = Q(0)
+    future_sum: Q = Q(0)
+
+    def holds(self, trained: bool, cfg: Policy) -> bool:
+        return (
+            step(
+                True,
+                False,
+                False,
+                trained and self.count >= cfg["minCell"],
+                self.exercise_sum,
+                self.future_sum,
+                self.count * cfg["marginBps"],
+            )
+            == Action.HOLD
+        )
+
+    def report(self, trained: bool, cfg: Policy) -> Cell:
+        return Cell(
+            count=self.count,
+            immediate=edge._display(self.exercise_sum / self.count),
+            continuation=edge._display(self.future_sum / self.count),
+            hold=self.holds(trained, cfg),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _Target:
+    cell: str
+    exercise: Q
+    continuation: Q
+
+
+def _prefix(path: Path, cfg: Policy) -> tuple[list[Point], bool]:
+    used = []
+    for point in path["points"]:
+        if not point:
+            return used, False
+        if point["state"] == "NO_ENTRY":
+            require(not used, "STOP_ENTRY_MISMATCH")
+            return [], True
+        used.append(point)
+        if Q(point["markBps"]) <= -cfg["stopLossBps"]:
+            break
+    return used, True
+
+
+def _backup(
+    row: list[Point], cells: dict[str, _Cell], trained: bool, cfg: Policy, last: int
+) -> list[_Target]:
+    # Compare exercise with a downstream policy frozen before this path began.
+    # An unobserved suffix has no continuation value until an observable exit.
+    targets = []
+    value = None
+    for point in reversed(row):
+        immediate = _utility(point, cfg)
+        if point["holdMs"] == last or Q(point["markBps"]) <= -cfg["stopLossBps"]:
+            value = immediate
+            continue
+        cell = _bucket(point["holdMs"], point["markBps"], cfg)
+        if value is not None:
+            targets.append(_Target(cell, immediate, value))
+        prior = cells.get(cell)
+        if not prior or not prior.holds(trained, cfg):
+            value = immediate
+    return targets
+
+
+def _cutoff(path: Path) -> int:
+    # Legacy paths have no decision cutoff. They only witness strict pre-entry order.
+    return path.get("throughMs", path["startMs"] - 1)
+
+
+def _prequential(past: list[Path], cfg: Policy, last: int) -> tuple[dict[str, Cell], int, int]:
+    cells: dict[str, _Cell] = {}
+    pending: list[tuple[int, int, bool, list[_Target]]] = []
+    complete = censored = 0
+
+    def disclose(through: int | None) -> None:
+        nonlocal complete
+        while pending and (through is None or pending[0][0] <= through):
+            _, _, eligible, targets = heappop(pending)
+            complete += eligible
+            for t in targets:
+                stats = cells.setdefault(t.cell, _Cell())
+                stats.count += 1
+                stats.exercise_sum += t.exercise
+                stats.future_sum += t.continuation
+
+    for path in sorted(past, key=_cutoff):
+        start = path["startMs"]
+        disclose(_cutoff(path))
+        row, observed = _prefix(path, cfg)
+        censored += not observed
+        if row:
+            targets = _backup(row, cells, complete >= cfg["minTrain"], cfg, last)
+            heappush(pending, (path["atMs"], start, observed, targets))
+    disclose(None)
+    trained = complete >= cfg["minTrain"]
+    return {k: v.report(trained, cfg) for k, v in sorted(cells.items())}, complete, censored
+
+
 def fit(paths: list[Path], key: str, grid: list[int], through: int, policy: Policy) -> Fit:
     cfg = validate(policy)
     require(
@@ -137,7 +246,8 @@ def fit(paths: list[Path], key: str, grid: list[int], through: int, policy: Poli
     require(
         all(a["endMs"] < b["startMs"] for a, b in zip(past, past[1:]))
         and all(
-            p["startMs"] < p["endMs"] <= p["atMs"]
+            type(_cutoff(p)) is int
+            and _cutoff(p) < p["startMs"] < p["endMs"] <= p["atMs"]
             and len(p["points"]) == len(grid)
             and all(not v or v["holdMs"] == h for h, v in zip(grid, p["points"], strict=True))
             for p in past
@@ -145,61 +255,15 @@ def fit(paths: list[Path], key: str, grid: list[int], through: int, policy: Poli
         "INVALID_STOP_HISTORY",
     )
 
-    def prefix(path):
-        used = []
-        for point in path["points"]:
-            if not point:
-                return None
-            used.append(point)
-            if point["state"] == "NO_ENTRY" or Q(point["markBps"]) <= -cfg["stopLossBps"]:
-                break
-        return used
-
-    complete = [v for p in past if (v := prefix(p))]
-    rows = [row for row in complete if row[0]["state"] == "CLOSED"]
-    trained = len(rows) >= cfg["minTrain"]
-    values = [_utility(row[-1], cfg) for row in rows]
-    cells = {}
-    for j in reversed(range(len(grid) - 1)):
-        groups = defaultdict(list)
-        now = {}
-        for i, row in enumerate(rows):
-            if j >= len(row) - 1:
-                continue
-            groups[_bucket(grid[j], row[j]["markBps"], cfg)].append(i)
-            now[i] = _utility(row[j], cfg)
-        for name, ids in sorted(groups.items()):
-            n = len(ids)
-            exercise = sum(now[i] for i in ids) / n
-            future = sum(values[i] for i in ids) / n
-            stay = (
-                step(
-                    True,
-                    False,
-                    False,
-                    trained and n >= cfg["minCell"],
-                    exercise,
-                    future,
-                    cfg["marginBps"],
-                )
-                == Action.HOLD
-            )
-            cells[name] = Cell(
-                count=n,
-                immediate=edge._display(exercise),
-                continuation=edge._display(future),
-                hold=stay,
-            )
-            for i in ids:
-                if not stay:
-                    values[i] = now[i]
+    cells, count, censored = _prequential(past, cfg, grid[-1])
     model = Fit(
+        estimator="PREQUENTIAL_V1",
         key=key,
         grid=grid,
         throughMs=through,
-        trained=trained,
-        count=len(rows),
-        censored=len(past) - len(complete),
+        trained=count >= cfg["minTrain"],
+        count=count,
+        censored=censored,
         cells=cells,
         policy=cfg,
         historyDigest=digest(past),
@@ -214,7 +278,10 @@ def settle(model: Fit, path: Path) -> Receipt:
     require(
         model["key"] == path["key"]
         and model["throughMs"] < path["startMs"]
+        and ("estimator" not in model or model["estimator"] == "PREQUENTIAL_V1")
+        and ("throughMs" not in path or path["throughMs"] == model["throughMs"])
         and len(grid) == len(path["points"])
+        and ("marks" not in path or len(path["marks"]) == len(grid))
         and model["digest"] == digest(model | dict(digest="")),
         "INVALID_STOP_BINDING",
     )
@@ -231,7 +298,19 @@ def settle(model: Fit, path: Path) -> Receipt:
         last = j == len(grid) - 1
         loss = mark is not None and D(mark) <= -cfg["stopLossBps"]
         known = model["trained"] and stats and stats["count"] >= cfg["minCell"]
-        miss = point and point["state"] == "NO_ENTRY"
+        if "entryState" in path:
+            entry = path["entryState"]
+            miss = entry == "NO_ENTRY"
+            require(
+                entry in ("ENTERED", "UNKNOWN", "NO_ENTRY")
+                and (j > 0 or (entry == "UNKNOWN") == (mark is None))
+                and (not point or (point["state"] == "NO_ENTRY") == miss)
+                and (not miss or (point and mark == "0")),
+                "STOP_ENTRY_MISMATCH",
+            )
+        else:
+            # Stored original paths encode the entry only in their settlement points.
+            miss = point and point["state"] == "NO_ENTRY"
         action = step(
             mark is not None, last or miss, loss, known, 0, int(bool(stats and stats["hold"])), 0
         )
