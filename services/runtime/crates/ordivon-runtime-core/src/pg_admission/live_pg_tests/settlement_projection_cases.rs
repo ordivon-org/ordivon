@@ -305,3 +305,131 @@ fn pg18_settlement_keeps_attempt_result_and_held_capacity_distinct() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires disposable ORDIVON_PG_TEST_DSN with CREATE ROLE/SCHEMA"]
+fn pg18_observe_rechecks_commit_between_projection_and_listen() {
+    let dsn = physical_pg_test_dsn();
+    let mut scratch = Scratch::new(&dsn);
+    scratch.qualify();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let store = tmp.path().join("store");
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+    #[cfg(windows)]
+    let runner = std::path::PathBuf::from(std::env::var_os("ORDIVON_WINPG_TEST_LAUNCHER").unwrap());
+    #[cfg(not(windows))]
+    let runner = std::path::PathBuf::from("/usr/bin/true");
+    let rt = projection_runtime(&mut scratch, &store, &workspace, &runner);
+    let mut owner = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+
+    // Two independent PG connections. Force the writer's commit on
+    // either side of LISTEN without sleeps or elapsed-time assertions.
+    use crate::runtime::pg_runtime::ScheduleCut::*;
+    for (key, commit_at) in [
+        ("before-listen", 0),
+        ("before-wait", 1),
+        ("after-timeout", 2),
+        ("rebound", 0),
+    ] {
+        let mut input = payload(key, &format!("job-{key}"), "workspace-test", 8);
+        input.bundle_path = store
+            .join("pg-attempts")
+            .join(&input.attempt_id)
+            .display()
+            .to_string();
+        input.execution_plan_json = serde_json::json!({
+            "schemaVersion":1,"workspaceId":input.workspace_id,"workspacePath":workspace,
+            "cwd":workspace,"sourceRevision":"test","principal":input.principal,"executable":runner,
+            "executableDigest":"test","timeoutMs":5000,"stdoutLimitBytes":256,"stderrLimitBytes":256
+        })
+        .to_string();
+        owner.admit(&input).unwrap();
+        let request = JobObserveRequest {
+            schema_version: 1,
+            job_id: input.job_id.clone(),
+            wait_ms: 5000,
+            wait_until: JobObserveWaitUntil::ChangeOrTerminal,
+            stdout_tail_bytes: 0,
+            stderr_tail_bytes: 0,
+            stdout_offset: None,
+            stderr_offset: None,
+        };
+        let mut cuts = Vec::new();
+        let mut waits = 0;
+        let result = rt.observe_at_schedule_cuts(&input.principal, &request, |cut| {
+            cuts.push(cut);
+            if key == "rebound" && cut == Subscribed {
+                scratch
+                    .admin
+                    .execute(
+                        "UPDATE jobs SET principal='other' WHERE job_id=$1",
+                        &[&input.job_id],
+                    )
+                    .unwrap();
+            }
+            if cut == BeforeWait {
+                waits += 1;
+            }
+            if matches!(cut, BeforeListen | BeforeWait) && waits == commit_at {
+                owner
+                    .commit_terminal_no_artifacts(&PgTerminalNoArtifacts {
+                        attempt_id: input.attempt_id.clone(),
+                        expected_row_version: 0,
+                        terminal_state: "failed".into(),
+                        result_digest: format!("sha256:{}", "a".repeat(64)),
+                        reason_code: "TEST_TERMINAL".into(),
+                        exit_code: None,
+                        finished_at_ms: 1234569,
+                        expected_source_sha256: input.expected_source_sha256.clone(),
+                    })
+                    .unwrap();
+            }
+        });
+        assert_eq!(&cuts[..3], &[Reconcile, BeforeListen, Subscribed]);
+        match commit_at {
+            0 => assert!(cuts[3..].is_empty(), "{cuts:?}"),
+            1 => assert_eq!(&cuts[3..], &[BeforeWait, Woke(true), Reconcile]),
+            2 => assert_eq!(
+                &cuts[3..],
+                &[
+                    BeforeWait,
+                    Woke(false),
+                    Reconcile,
+                    BeforeWait,
+                    Woke(true),
+                    Reconcile
+                ]
+            ),
+            _ => unreachable!(),
+        }
+        if key == "rebound" {
+            let error = result.err().expect("reader must reauthorize after LISTEN");
+            assert_eq!(error.code, crate::RuntimeErrorCode::JobNotFound);
+            assert_eq!(error.operation_id.as_deref(), Some(input.job_id.as_str()));
+            continue;
+        }
+        let observed = result.unwrap();
+        assert!(observed.execution_terminal);
+        assert_eq!(
+            observed.attempt_id.as_deref(),
+            Some(input.attempt_id.as_str())
+        );
+        assert_eq!(
+            waits, commit_at,
+            "never wait on a stale Accepted projection"
+        );
+        let checked = rt.get(&input.principal, &input.job_id, 1).unwrap();
+        assert_eq!(checked.episodes.dispatches, 0);
+        let terminals: i64 = scratch
+            .admin
+            .query_one(
+                "SELECT count(*) FROM job_events WHERE job_id=$1 AND event_type='JOB_TERMINAL'",
+                &[&input.job_id],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(terminals, 1);
+    }
+}

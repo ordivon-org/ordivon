@@ -18,6 +18,17 @@ use std::{
 };
 use uuid::Uuid;
 
+// Test-only cut points: no alternate transport, effect, clock or persistent state.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScheduleCut {
+    Reconcile,
+    BeforeListen,
+    Subscribed,
+    BeforeWait,
+    Woke(bool),
+}
+
 #[derive(Clone)]
 pub struct PgRuntimeConfig {
     #[cfg(windows)]
