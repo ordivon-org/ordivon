@@ -20,11 +20,25 @@ def sha(data: bytes) -> str:
 
 
 def require_owner_match(network: Path) -> None:
-    task_bin = shutil.which("task")
-    env = os.environ.copy()
+    receipt = network / "task.sha256"
+    if (ROOT / "REVISION").is_file() or receipt.exists():
+        # Installed CLI: a missing or changed host dependency must not select an ambient task.
+        try:
+            digest, task_bin = receipt.read_text().rstrip("\n").split("  ", 1)
+            tool = Path(task_bin)
+            if tool.resolve(strict=True) != tool or not tool.is_file() or not os.access(tool, os.X_OK):
+                raise RuntimeError("Network owner Task executable unavailable")
+            with tool.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                    raise RuntimeError("Network owner Task executable changed")
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("Network owner Task executable unavailable") from exc
+    else:
+        task_bin = shutil.which("task")
+    env = dict(os.environ, MISE_OFFLINE="1", MISE_AUTO_INSTALL="0", MISE_NO_UPDATE_NOTIFIER="1")
     if task_bin is None:
         resolved = subprocess.run(
-            ["mise", "which", "task"], cwd=network,
+            ["mise", "which", "task"], cwd=network, env=env,
             capture_output=True, text=True, timeout=30, check=False,
         )
         candidate = Path(resolved.stdout.strip())
@@ -37,7 +51,9 @@ def require_owner_match(network: Path) -> None:
         env["PATH"] = str(candidate.parent) + os.pathsep + env.get("PATH", "")
     for task in ("consumer:finance:classify", "consumer:finance:process-fresh"):
         p = subprocess.run(
-            [task_bin, "--silent", task], cwd=network, env=env,
+            [task_bin, "--silent", "--dir", str(network),
+             "--taskfile", "consumers/finance/Taskfile.yml", task],
+            cwd=network, env=env,
             capture_output=True, text=True, timeout=30, check=False,
         )
         if p.returncode != 0 or p.stdout.strip() != "MATCH":
