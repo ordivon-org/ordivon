@@ -251,7 +251,7 @@ class PressureControlTests(unittest.TestCase):
             "backend": "postgresql", "writerEpoch": ScratchPg.epoch,
             "jobsTotal": 0, "activeReservations": 0, "heldReservations": 0,
             "unfinishedTransitionAttempts": 0, "unresolvedJobs": 0,
-            "heldWorkspaceClaims": 0,
+            "heldWorkspaceClaims": 0, "protectedJobs": 0,
         })
         for n, attempt_state, reservation_state, finished in (
             (1, "starting", "active", None),
@@ -294,13 +294,15 @@ class PressureControlTests(unittest.TestCase):
         self.assertEqual(observe(), {
             **initial, "jobsTotal": 3, "activeReservations": 1, "heldReservations": 1,
             "unfinishedTransitionAttempts": 1, "unresolvedJobs": 3,
-            "heldWorkspaceClaims": 1,
+            "heldWorkspaceClaims": 1, "protectedJobs": 3,
         })
         ScratchPg.db.execute("UPDATE workspace_consumer_claims SET state='released' WHERE claim_id='held'")
         ScratchPg.db.execute("UPDATE jobs SET resolution='cancelled' WHERE job_id='queued'")
         settled = observe()
         self.assertEqual(settled["unresolvedJobs"], 2)
         self.assertEqual(settled["heldWorkspaceClaims"], 0)
+        # A terminal label without a matching Attempt is still a protected root.
+        self.assertEqual(settled["protectedJobs"], 3)
         # Persistent sampling uses only the installed PG carrier and never
         # imports another backend/carrier's previous pressure history.
         sample_state = scratch / "pg-sample.json"

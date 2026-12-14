@@ -131,14 +131,12 @@ def pg_registry_signal(
     """Read current PG activity; never grant the pressure controller effect authority.
 
     Use the existing operator's source/schema and physical writer-epoch binding.
-    The observation is a single read-only snapshot, not a SQLite migration
-    projection or a Workspace release/candidate census.
+    The native PG consumer roots and activity counts share one read-only
+    snapshot. They are not a full physical settlement census.
     """
     try:
         from mcp_probe import load_environment_file
-        from ordivon_runtime_pg_operator import (
-            EFFECT, pg_connection, qualified_physical_pg_epoch, qualify,
-        )
+        from ordivon_runtime_pg_operator import EFFECT, qualify
         from psycopg.conninfo import make_conninfo
 
         environment = load_environment_file(env_file)
@@ -155,42 +153,22 @@ def pg_registry_signal(
                        "device": metadata.st_dev, "inode": metadata.st_ino}
         source = qualify(environment["ORDIVON_PG_SOURCE_SHA256"], EFFECT, "PG source")
         dsn = make_conninfo(environment["ORDIVON_PG_DSN"], connect_timeout=8)
-        with pg_connection(dsn, environment["ORDIVON_PG_SCHEMA"]) as conn:
-            with conn.transaction():
-                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                conn.execute("SET LOCAL statement_timeout = '5000ms'")
-                writer = conn.execute(
-                    "SELECT state,source_sha256,promotion_allowed FROM _stage_control "
-                    "WHERE id='source'"
-                ).fetchone()
-                if (writer is None or writer["state"] != "QUALIFIED_WRITER"
-                        or writer["source_sha256"] != source or not writer["promotion_allowed"]):
-                    raise RuntimeError("PG writer not qualified")
-                qualified_physical_pg_epoch(conn, source)
-                epoch = conn.execute(
-                    "SELECT source_sha256 FROM _stage_control WHERE id='epoch'"
-                ).fetchone()["source_sha256"]
-                counts = conn.execute("""
-                    SELECT
-                      (SELECT COUNT(*) FROM jobs) AS "jobsTotal",
-                      (SELECT COUNT(*) FROM jobs
-                        WHERE resolution IS NULL OR current_attempt_id IS NOT NULL)
-                        AS "unresolvedJobs",
-                      (SELECT COUNT(*) FROM workspace_consumer_claims
-                        WHERE state='held') AS "heldWorkspaceClaims",
-                      (SELECT COUNT(*) FROM concurrency_reservations
-                        WHERE state='active') AS "activeReservations",
-                      (SELECT COUNT(*) FROM concurrency_reservations
-                        WHERE state='held_orphaned') AS "heldReservations",
-                      (SELECT COUNT(*) FROM attempts
-                        WHERE finished_at_ms IS NULL
-                          AND state IN ('starting','stopping','recovering'))
-                        AS "unfinishedTransitionAttempts"
-                """).fetchone()
-                result = {"backend": "postgresql", "writerEpoch": epoch, **counts}
-                if carrier is not None:
-                    result["storageCarrier"] = carrier
-                return result
+        completed = subprocess.run(
+            [str(native_pressure_binary()), "--storage-pressure-registry"],
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+                 "ORDIVON_PG_DSN": dsn,
+                 "ORDIVON_PG_SCHEMA": environment["ORDIVON_PG_SCHEMA"],
+                 "ORDIVON_PG_SOURCE_SHA256": source},
+            capture_output=True, text=True, timeout=25, check=False,
+        )
+        if completed.returncode != 0:
+            raise RuntimeError("native PG pressure observation unavailable")
+        result = json.loads(completed.stdout)
+        if not isinstance(result, dict) or type(result.get("protectedJobs")) is not int:
+            raise RuntimeError("native PG registry observation malformed")
+        if carrier is not None:
+            result["storageCarrier"] = carrier
+        return result
     except Exception:
         # PG drivers and configuration parsers can include connection details.
         # Do not send arbitrary inner exception strings to pressure receipts.
@@ -290,8 +268,7 @@ def receipt_path(root: Path, now_ms: int) -> Path:
     return candidate
 
 
-def native_pressure_plan(*, now_ms, policy, registry, state):
-    """Consume the existing PG Rust binary; never fall back to a second decision path."""
+def native_pressure_binary() -> Path:
     configured = os.environ.get("ORDIVON_RUNTIME_PG")
     if configured:
         binary = Path(configured)
@@ -300,8 +277,13 @@ def native_pressure_plan(*, now_ms, policy, registry, state):
             raise RuntimeError("ORDIVON_RUNTIME_PG must name an absolute executable")
     else:
         binary = operator_program("ordivon-runtime-pg")
+    return binary
+
+
+def native_pressure_plan(*, now_ms, policy, registry, state):
+    """Consume the existing PG Rust binary; never fall back to a second decision path."""
     result = subprocess.run(
-        [str(binary), "--storage-pressure-plan"],
+        [str(native_pressure_binary()), "--storage-pressure-plan"],
         input=json.dumps({"nowMs": now_ms, "policy": policy,
                           "registry": registry, "state": state}),
         capture_output=True, text=True, timeout=25, check=False,

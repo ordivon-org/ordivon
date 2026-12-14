@@ -202,3 +202,26 @@ def test_partial_or_invalid_global_roots_are_not_zero(inspect_pg, counts):
     assert report["invalidEvidence"]
     assert not report["pressure"]
     assert report["compactAuthorized"] is False
+
+def test_native_global_protected_job_blocks_even_when_unresolved_count_is_zero(inspect_pg):
+    result = inspect_pg(observations(jobsTotal=1, unresolvedJobs=0,
+                                     heldWorkspaceClaims=0, protectedJobs=1))
+    assert result["standing"] == "BLOCKED"
+    assert result["blockers"] == {"protectedJobs": 1}
+    assert result["compactAuthorized"] is False
+    assert "globalWorkspaceProtectionRoots" not in result["gaps"]
+    assert "globalSettlementCensus" in result["gaps"]
+    assert "admissionClosure" in result["gaps"]
+
+
+@pytest.mark.parametrize("counts", [
+    {"protectedJobs": 0},
+    {"jobsTotal": 1, "unresolvedJobs": 1, "heldWorkspaceClaims": 0, "protectedJobs": 0},
+    {"jobsTotal": 1, "unresolvedJobs": 0, "heldWorkspaceClaims": 0, "protectedJobs": 2},
+    {"jobsTotal": 1, "unresolvedJobs": 0, "heldWorkspaceClaims": 0, "protectedJobs": True},
+])
+def test_invalid_global_protected_job_count_never_grants_maintenance(inspect_pg, counts):
+    result = inspect_pg(observations(**counts))
+    assert "pressure.protectedJobs" in result["invalidEvidence"]
+    assert not result["pressure"]
+    assert result["compactAuthorized"] is False
