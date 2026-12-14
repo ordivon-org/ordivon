@@ -5,7 +5,30 @@ import pathlib
 import subprocess
 import tomllib
 
+import pytest
 
+_REPO = pathlib.Path(__file__).resolve().parents[3]
+_PNPM_PROJECTS = (_REPO / "domains" / "game", _REPO / "capabilities" / "media")
+
+
+def _project_pnpm_version(root: pathlib.Path) -> str:
+    manager = json.loads((root / "package.json").read_text())["packageManager"]
+    assert isinstance(manager, str) and manager.startswith("pnpm@"), (root, manager)
+    declared = manager.removeprefix("pnpm@")
+    mise_path = root / "mise.toml"
+    if not mise_path.is_file():
+        mise_path = root / ".mise.toml"
+    pinned = tomllib.loads(mise_path.read_text())["tools"]["pnpm"]
+    assert pinned == declared, (root, pinned, declared)
+    return declared
+
+
+@pytest.mark.parametrize("project", _PNPM_PROJECTS, ids=lambda root: root.name)
+def test_project_package_manager_matches_mise(project: pathlib.Path) -> None:
+    _project_pnpm_version(project)
+
+
+@pytest.mark.workstation_host
 def test_pnpm_first_path_uses_mise_and_project_package_manager() -> None:
     pnpm = pathlib.Path("/root/tools/bin/pnpm")
     assert pnpm.is_symlink(), "pnpm compatibility path is not externally managed"
@@ -19,38 +42,17 @@ def test_pnpm_first_path_uses_mise_and_project_package_manager() -> None:
         "/root/projects/ordivon/capabilities/media",
     ]
 
-    monorepo_root = pathlib.Path(__file__).resolve().parents[3]
-    for root in (
-        monorepo_root / "domains" / "game",
-        monorepo_root / "capabilities" / "media",
-    ):
-        root_text = str(root)
-        package = json.loads((root / "package.json").read_text())
-        package_manager = package.get("packageManager")
-        assert isinstance(package_manager, str) and package_manager.startswith("pnpm@"), (
-            root_text,
-            package_manager,
-        )
-        declared_version = package_manager.removeprefix("pnpm@")
-
-        mise_path = root / "mise.toml"
-        if not mise_path.is_file():
-            mise_path = root / ".mise.toml"
-        mise = tomllib.loads(mise_path.read_text())
-        assert mise["tools"]["pnpm"] == declared_version, (
-            root_text,
-            mise["tools"]["pnpm"],
-            declared_version,
-        )
-
+    for root in _PNPM_PROJECTS:
+        declared_version = _project_pnpm_version(root)
         cp = subprocess.run(
             [str(pnpm), "--version"], cwd=root, check=False, text=True,
             capture_output=True, timeout=15,
         )
         assert cp.returncode == 0, cp.stderr or cp.stdout
-        assert cp.stdout.strip() == declared_version, (root_text, cp.stdout, cp.stderr)
+        assert cp.stdout.strip() == declared_version, (str(root), cp.stdout, cp.stderr)
 
 
+@pytest.mark.workstation_host
 def test_bash_login_and_nonlogin_match_home_manager_policy() -> None:
     # The candidate Home Manager source defines one value; both Bash modes
     # and both Nix consumers must share it.
@@ -90,6 +92,7 @@ def test_bash_login_and_nonlogin_match_home_manager_policy() -> None:
         assert values["CDF"] == values["FF"] == values["FP"] == "function"
 
 
+@pytest.mark.workstation_host
 def test_home_manager_relocation_preserves_native_policy() -> None:
     flake = pathlib.Path(__file__).resolve().parents[1] / "workstation/nix"
     expression = f"""
@@ -134,6 +137,7 @@ def test_home_manager_relocation_preserves_native_policy() -> None:
     ]
 
 
+@pytest.mark.workstation_host
 def test_default_workstation_owned_observability_services_remain_cold() -> None:
     for service in (
         "netdata.service",
@@ -167,6 +171,7 @@ def _osquery(query: str) -> list[dict[str, str]]:
     return rows
 
 
+@pytest.mark.workstation_host
 def test_osquery_is_generic_host_inventory_authority() -> None:
     root = pathlib.Path(__file__).resolve().parents[1] / "inventory" / "queries"
     system = _osquery((root / "system_identity.sql").read_text().strip())[0]

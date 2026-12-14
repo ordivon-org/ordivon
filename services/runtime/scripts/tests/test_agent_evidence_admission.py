@@ -37,6 +37,15 @@ def check(name="root-verification", status="completed", conclusion="success", sh
 
 
 class EvidenceAdmissionTests(unittest.TestCase):
+    def setUp(self):
+        # These receipt-only cases use synthetic object IDs, not Git history.
+        projects = (module.affected_owners.Owner("runtime", "services/runtime/", "verify", "verify"),)
+        self.enterContext(patch.object(module, "source_owners", return_value=projects))
+        self.enterContext(patch.object(module.affected_owners, "verification_projects", return_value=projects))
+        self.enterContext(patch.object(
+            module.affected_owners, "changed_paths", return_value=("services/runtime/src/lib.rs",)
+        ))
+
     def test_valid_exact_commit_check_run_is_observable(self):
         state, jobs = module._official_ci_at_cut({"check_runs": [check()], "total_count": 1}, SHA)
         self.assertEqual(state, "EXACT_CUT_SOURCE_CI_PASS")
@@ -358,20 +367,69 @@ class NativeProjectAdmissionTests(unittest.TestCase):
             return git("rev-parse", "HEAD")
 
         git("init", "-q")
+        # Seed the native endpoints required by the real selector's dependency graph.
+        roots = ["packages/*"]
+        for project in module.affected_owners.verification_projects():
+            if project.task.startswith("//"):
+                roots.append(project.root.rstrip("/"))
+                source = repo / project.root / "mise.toml"
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text('[tasks.verify]\nrun = "false"\n')
         (repo / "mise.toml").write_text(
-            'monorepo_root = true\n[monorepo]\nconfig_roots = ["packages/*"]\n'
+            f'monorepo_root = true\n[monorepo]\nconfig_roots = {json.dumps(roots)}\n'
         )
+        registry = repo / "tools/repo/owners.toml"
+        registry.parent.mkdir(parents=True)
+        declared = (
+            'schema_version = 1\ntruth_role = "repository-mechanics-only-not-domain-authority"\n'
+            '[[owners]]\nname="unmapped"\nroot="packages/other/"\nverify_task="other:verify"\n'
+        )
+        registry.write_text(declared)
         self.base = snapshot("base")
         manifest = repo / "packages/probe/mise.toml"
         manifest.parent.mkdir(parents=True)
         manifest.write_text("""[tasks.verify]\nrun = "touch executed"\n""")
-        self.present = snapshot("add local verify")
+        registry.write_text(
+            declared + '[[owners]]\nname="legacy"\nroot="packages/probe/"\nverify_task="legacy:verify"\n'
+        )
+        self.legacy = snapshot("declare project with root alias")
+        manifest.with_name("input.txt").write_text("updated")
+        self.changed = snapshot("modify only the historical project's input")
+        registry.write_text(declared)
+        self.present = snapshot("switch to native verification identity")
         manifest.unlink()
         self.removed = snapshot("remove local verify")
         self.pull = {
             "head": {"sha": self.present, "repo": {"full_name": module.REPOSITORY}},
             "base": {"sha": self.base, "repo": {"full_name": module.REPOSITORY}},
         }
+
+    def test_target_cut_selects_one_identity_before_receipt_lookup(self):
+        with patch.object(module, "_github") as github:
+            for target, wrong in ((self.legacy, self.project), (self.present, "legacy"),
+                                  (self.present, "runtime")):
+                with self.subTest(target=target, wrong=wrong), self.assertRaisesRegex(
+                    ValueError, "unknown natural"
+                ):
+                    module.assess_commit(commit=self.present, owner=wrong, target=target)
+            github.assert_not_called()
+
+    def test_legacy_identity_follows_the_same_physical_root_in_current_selector(self):
+        self.pull["head"]["sha"] = self.legacy
+        with (patch.object(module, "_github", return_value=self.pull),
+              patch.object(module, "_qualified_original_source_ci",
+                           return_value=("EXACT_CUT_SOURCE_CI_PASS", [], None))):
+            report = module.assess(pr=1, owner="legacy", target=self.changed)
+            self.assertEqual(report["changedTrackedGitPaths"], ["packages/probe/input.txt"])
+            self.assertIs(report["newOwnerAffected"], True)
+            self.assertEqual(report["decision"], "CHANGED_CONSUMER_INPUT")
+            self.assertIs(report["originalOwnerInCurrentSelectorProjection"], True)
+            self.assertEqual(report["consumerOwner"], "legacy")
+            missing = module.assess(pr=1, owner="unmapped", target=self.present)
+            self.assertIsNone(missing["originalOwnerInCurrentSelectorProjection"])
+            self.assertIsNone(missing["newOwnerAffected"])
+            self.assertEqual(missing["decision"], "UNKNOWN_SOURCE_RELATION")
+            self.assertIs(missing["proofReuseAdmissible"], False)
 
     def test_exact_target_projection_is_not_execution_or_proof(self):
         def github(path):

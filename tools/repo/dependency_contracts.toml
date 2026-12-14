@@ -86,7 +86,7 @@ contract_ref = "capabilities/media/docs/creative-capability-core.md"
 
 [[seams]]
 from_owner = "workstation"
-to_owner = "distribution"
+to_owner = "//capabilities/distribution"
 source_glob = "platform/workstation/scripts/accept-n8n-distribution-adapter-smoke.sh"
 allowed_fragment = "capabilities/distribution/evidence/"
 kind = "ACCEPTANCE_EVIDENCE_BINDING"
@@ -94,7 +94,7 @@ contract_ref = "platform/workstation/docs/N8N_DISTRIBUTION_ADAPTER_SMOKE.md"
 
 [[seams]]
 from_owner = "workstation"
-to_owner = "distribution"
+to_owner = "//capabilities/distribution"
 source_glob = "platform/workstation/tests/test_distribution_adapter_source_binding.py"
 allowed_fragment = "capabilities/distribution/evidence/"
 kind = "TEST_ONLY_EVIDENCE_BINDING"
@@ -102,7 +102,7 @@ contract_ref = "platform/workstation/docs/N8N_DISTRIBUTION_ADAPTER_SMOKE.md"
 
 [[seams]]
 from_owner = "workstation"
-to_owner = "game"
+to_owner = "//domains/game"
 source_glob = "platform/workstation/tests/test_workstation_consequences.py"
 allowed_fragment = "domains/game"
 kind = "TEST_ONLY_SOURCE_CONTRACT"

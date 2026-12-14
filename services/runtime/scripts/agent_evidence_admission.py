@@ -20,6 +20,7 @@ REPOSITORY = "ordivon-org/ordivon"
 sys.path.insert(0, str(ROOT / "tools/repo"))
 import affected_owners  # noqa: E402
 import convergence_plan  # noqa: E402
+from source_history_legos import source_owners  # noqa: E402
 
 _GIT_SHA = re.compile(r"^[a-f0-9]{40}$")
 
@@ -28,6 +29,7 @@ def _git(*args: str) -> str:
     result = subprocess.run(
         ["git", "--no-replace-objects", *args],
         cwd=ROOT,
+        env=affected_owners._source_git_env(),
         capture_output=True,
         text=True,
         check=True,
@@ -219,18 +221,26 @@ def _qualified_original_source_ci(
     return "EXACT_CUT_REQUIRED_WORKFLOW_PASS", selected, selected_root
 
 
-def _project_target(owner: str, target: str) -> str:
+def _project_target(owner: str, target: str) -> tuple[str, str]:
     if target != "HEAD" and _GIT_SHA.fullmatch(target) is None:
         raise ValueError("target revision must be HEAD or an exact Git commit")
     target_cut = _source_cut(_git("rev-parse", f"{target}^{{commit}}"))
-    # A project name identifies the consumer only. CI evidence is checked separately.
-    projects = (
-        affected_owners.verification_projects(ROOT, target_cut)
-        if owner.startswith("//") else affected_owners.OWNERS
-    )
-    if not any(project.name == owner for project in projects):
-        raise ValueError("unknown natural verification Owner")
-    return target_cut
+    for project in source_owners(ROOT, target_cut):
+        if project.name == owner:
+            return target_cut, project.root
+    raise ValueError("unknown natural verification Owner")
+
+
+def _selected(root: str, cut: str, paths: tuple[str, ...]) -> bool | None:
+    # A historical alias identifies the physical project, never the selector policy.
+    projects = affected_owners.verification_projects(ROOT, cut)
+    match = next((project for project in projects if project.root == root), None)
+    if match is None:
+        return None
+    if not paths:
+        return False
+    plan = convergence_plan.build_plan(changed_files=paths, owners=projects)
+    return match.name in plan["verificationOwners"]
 
 
 def assess_commit(*, commit: str, owner: str, target: str = "HEAD") -> dict[str, Any]:
@@ -240,7 +250,7 @@ def assess_commit(*, commit: str, owner: str, target: str = "HEAD") -> dict[str,
     No source patch equivalence, consumer coverage or installed fact is assumed.
     """
     proof_cut = _source_cut(commit)
-    target_cut = _project_target(owner, target)
+    target_cut, _ = _project_target(owner, target)
     if _git("cat-file", "-t", proof_cut) != "commit":
         raise ValueError("original commit unavailable in local Git source")
     receipt, jobs, root = _qualified_original_source_ci(proof_cut)
@@ -283,7 +293,7 @@ def assess_commit(*, commit: str, owner: str, target: str = "HEAD") -> dict[str,
 
 
 def assess(*, pr: int, owner: str, target: str = "HEAD") -> dict[str, Any]:
-    target_cut = _project_target(owner, target)
+    target_cut, project_root = _project_target(owner, target)
     if pr < 1:
         raise ValueError("PR must be a positive integer")
     pull = _github(f"pulls/{pr}")
@@ -302,8 +312,8 @@ def assess(*, pr: int, owner: str, target: str = "HEAD") -> dict[str, Any]:
 
     # This is an existing canonical OWNER consumer selection projection,
     # not an authenticated record of every CI child Job's executed task list.
-    original = convergence_plan.build_plan(base=base_cut, head=proof_cut)
-    selection = owner in original["verificationOwners"]
+    original = affected_owners.changed_paths(base_cut, proof_cut, source_repo_root=ROOT)
+    selection = _selected(project_root, proof_cut, original)
     changed: list[str] = []
     new_owner_affected: bool | None = None
     source = "UNRELATED_OR_UNQUALIFIED_SOURCE_CUT"
@@ -314,18 +324,18 @@ def assess(*, pr: int, owner: str, target: str = "HEAD") -> dict[str, Any]:
         ancestor = subprocess.run(
             ["git", "--no-replace-objects", "merge-base", "--is-ancestor", proof_cut, target_cut],
             cwd=ROOT,
+            env=affected_owners._source_git_env(),
             capture_output=True,
             check=False,
         )
         if ancestor.returncode == 0:
-            changed = list(affected_owners.changed_paths(proof_cut, target_cut))
-            if changed:
-                impact = convergence_plan.build_plan(base=proof_cut, head=target_cut)
-                new_owner_affected = owner in impact["verificationOwners"]
-                source = "ANCESTOR_SOURCE_OWNER_IMPACT_PROJECTION"
-            else:
-                new_owner_affected = False
-                source = "UNCHANGED_GIT_CONTENT_AT_DESCENDANT"
+            delta = affected_owners.changed_paths(proof_cut, target_cut, source_repo_root=ROOT)
+            changed = list(delta)
+            new_owner_affected = _selected(project_root, target_cut, delta)
+            source = (
+                "ANCESTOR_SOURCE_OWNER_IMPACT_PROJECTION" if changed
+                else "UNCHANGED_GIT_CONTENT_AT_DESCENDANT"
+            )
     if receipt not in {"EXACT_CUT_SOURCE_CI_PASS", "EXACT_CUT_REQUIRED_WORKFLOW_PASS"}:
         decision = "RECEIPT_UNKNOWN_OR_NOT_PASSED"
         action = "INSPECT_ORIGINAL_CI_RECEIPT_BEFORE_RUNNING_TESTS"

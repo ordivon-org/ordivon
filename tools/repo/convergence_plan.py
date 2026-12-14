@@ -62,10 +62,14 @@ def _digest(path: Path) -> str:
 
 
 def load_dependency_graph(
-    owners: tuple[affected_owners.Owner, ...] = affected_owners.OWNERS,
+    owners: tuple[affected_owners.Owner, ...] | None = None,
     path: Path = DEPENDENCY_PATH,
     *, test_only_consumers: list[tuple[str, str, str, str]] | None = None,
 ) -> dict[str, set[str]]:
+    # A standalone graph uses the selector's own projects. A range or scoped
+    # call supplies the subject explicitly, including a possibly empty tuple.
+    if owners is None:
+        owners = affected_owners.verification_projects()
     names = {owner.name for owner in owners}
     graph = {name: set() for name in names}
     data = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -574,7 +578,7 @@ def build_plan(
 
 def _native_readbacks(
     repo: Path, indexed: dict, selected: list[str],
-    projects: tuple[affected_owners.Owner, ...] = affected_owners.OWNERS,
+    projects: tuple[affected_owners.Owner, ...],
 ) -> dict[str, list[dict]]:
     """Selected Owner declarations only. No Mise execution or receipt qualification."""
     from functools import partial

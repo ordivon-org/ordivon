@@ -1194,16 +1194,41 @@ def test_ci_telemetry_collects_all_jobs_of_one_run() -> None:
     assert any("page=2" in endpoint and "/jobs?" in endpoint for endpoint in calls)
 
 
-def _copy_formal_issue_sources(source: Path, census: dict) -> None:
-    """Bind current and historical owner paths to the candidate's own files."""
-    for relative in (
-        "tools/repo/owners.toml",
-        "docs/architecture/structure-r2-transition-r1.json",
-        *(ref["ownerPlan"] for ref in census["registrations"]),
-    ):
+def _record_plan_fixture(root: Path) -> None:
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(root), *args], check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    if not (root / ".git").exists():
+        git("init", "-q")
+        git("config", "user.name", "Plan inventory fixture")
+        git("config", "user.email", "fixture@local.invalid")
+    git("add", "-A")
+    git("commit", "-qm", "fixture source")
+
+
+def _copy_verification_fixture(source: Path, paths: tuple[str, ...]) -> None:
+    """Give the candidate its own Git-bound registry and direct Mise projects."""
+    from tools.repo.affected_owners import verification_projects
+
+    direct = (
+        project.root + "mise.toml"
+        for project in verification_projects(ROOT) if project.task.startswith("//")
+    )
+    for relative in ("tools/repo/owners.toml", "mise.toml", *direct, *paths):
         target = source / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((ROOT / relative).read_bytes())
+    _record_plan_fixture(source)
+
+
+def _copy_formal_issue_sources(source: Path, census: dict) -> None:
+    _copy_verification_fixture(source, (
+        "docs/architecture/structure-r2-transition-r1.json",
+        *(ref["ownerPlan"] for ref in census["registrations"]),
+    ))
 
 
 def test_formal_issue_skill_is_bound_to_candidate_source(tmp_path: Path) -> None:

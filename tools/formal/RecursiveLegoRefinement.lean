@@ -945,6 +945,31 @@ theorem impact_add_closed_roots {α : Type}
         (fun y z h e => ImpactReach.successor y z h e) x r
     | inr a => exact ImpactReach.origin x (.inr a)
 
+-- Moving from a legacy task label to a native project path must transport
+-- the selected roots, all dependency edges and the separately added tests.
+-- Only production edges participate in the closure.
+theorem impact_relabel {α β : Type} (f : α → β)
+    (covers : ∀ y, ∃ x, f x = y)
+    (edge : α → α → Prop) (edge' : β → β → Prop)
+    (roots tests : α → Prop) (roots' tests' : β → Prop)
+    (hr : ∀ x, roots x ↔ roots' (f x))
+    (he : ∀ x y, edge x y ↔ edge' (f x) (f y))
+    (ht : ∀ x, tests x ↔ tests' (f x)) (x : α) :
+    (ImpactReach edge roots x ∨ tests x) ↔
+      (ImpactReach edge' roots' (f x) ∨ tests' (f x)) := by
+  have forward := impact_least_forward_closed edge roots
+    (fun a => ImpactReach edge' roots' (f a))
+    (fun a h => ImpactReach.origin _ ((hr a).mp h))
+    (fun a b h e => ImpactReach.successor _ _ h ((he a b).mp e))
+  have back : ∀ y, ImpactReach edge' roots' y → ∀ a, f a = y → ImpactReach edge roots a := by
+    apply impact_least_forward_closed
+    · intro y h a eq
+      exact ImpactReach.origin _ ((hr a).mpr (eq.symm ▸ h))
+    · intro y z ih e b eq
+      obtain ⟨a, ha⟩ := covers y
+      exact ImpactReach.successor a b (ih a ha) ((he a b).mpr (by rw [ha, eq]; exact e))
+  exact or_congr ⟨forward x, fun h => back (f x) h x rfl⟩ (ht x)
+
 -- The three-valued result distinguishes RECHECK, UNKNOWN and mere reuse
 -- CANDIDATE. The logical status is not a verifier PASS or proof-admission.
 inductive ImpactStanding where
@@ -1033,6 +1058,7 @@ end OrdivonR21
 #print axioms OrdivonR21.impact_least_forward_closed
 #print axioms OrdivonR21.impact_monotone_in_declared_edges
 #print axioms OrdivonR21.impact_add_closed_roots
+#print axioms OrdivonR21.impact_relabel
 #print axioms OrdivonR21.recheck_dominates_unknown
 #print axioms OrdivonR21.unrelated_lego_not_impacted
 

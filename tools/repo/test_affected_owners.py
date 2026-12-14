@@ -124,6 +124,8 @@ class AffectedOwnersTests(unittest.TestCase):
             ("capabilities/artifact/README.md", "artifact:verify", "artifact:queue"),
             ("extensions/ordivon-control-plane/plugin.json", "control-plugin:verify", None),
             ("apps/web/src/app.ts", "web:verify", None),
+            ("capabilities/distribution/mise.toml", "//capabilities/distribution:verify", "//capabilities/distribution:verify"),
+            ("domains/game/mise.toml", "//domains/game:verify", "//domains/game:verify"),
             ("capabilities/preservation/SOURCE_BOUNDARY.json", "preservation:verify", None),
             ("platform/network/config/sing-box/direct.json", "network:ci", None),
             ("platform/workstation/tests/test_service_profiles.py", "workstation:ci", None),
@@ -135,7 +137,7 @@ class AffectedOwnersTests(unittest.TestCase):
         self.assertEqual(self.names("extensions/chatgpt-skills-mcp/src/ordivon_skills/catalog.py"), ["skills"])
         self.assertEqual(self.names("domains/game/package.json",
                                     "services/runtime/crates/ordivon-runtime-core/src/lib.rs",
-                                    "services/host/src/ordivon_host/api.py"), ["runtime", "host", "game"])
+                                    "services/host/src/ordivon_host/api.py"), ["runtime", "host", "//domains/game"])
 
     def test_cross_cutting_contract_matrix(self) -> None:
         expected = [owner.name for owner in MODULE.verification_projects()]

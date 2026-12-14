@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from itertools import combinations
+from contextlib import contextmanager
 from functools import cache, wraps
 import os
 import subprocess
@@ -22,22 +23,48 @@ sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
 
+def _seed_subject_projects(repo: Path):
+    # The subject needs its own committed endpoints for the real seam policy.
+    roots = ["packages/*"]
+    for project in MODULE.affected_owners.verification_projects():
+        if project.task.startswith("//"):
+            roots.append(project.root.rstrip("/"))
+            source = repo / project.root / "mise.toml"
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text('[tasks.verify]\nrun = "false"\n', encoding="utf-8")
+    (repo / "mise.toml").write_text(
+        f'monorepo_root = true\n[monorepo]\nconfig_roots = {json.dumps(roots)}\n'
+        '[tasks.check]\nrun = "true"\n',
+        encoding="utf-8",
+    )
+
+
+@contextmanager
+def _standalone_runner(manifest):
+    # Only replace the runner under test. The standalone TOML is not a Git
+    # project catalog and the dependency policy still belongs to the selector.
+    selector = MODULE.affected_owners
+    with (
+        mock.patch.object(selector, "verification_projects", return_value=selector.verification_projects()),
+        mock.patch.object(MODULE, "ROOT_TASKS_PATH", manifest),
+    ):
+        yield
+
+
 class NativeProjectQueueTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="ordivon-mise-project-")
         self.addCleanup(directory.cleanup)
         self.repo = Path(directory.name).resolve()
-        self.name = "//packages/probe"
-        self.task = self.name + ":verify"
-        self.path = "packages/probe/mise.toml"
-        self.project = self.repo / "packages/probe"
-        self.project.mkdir(parents=True)
         self.root = self.repo / "mise.toml"
-        self.root.write_text(
-            'monorepo_root = true\n[monorepo]\nconfig_roots = ["packages/*"]\n'
-            '[tasks.check]\nrun = "true"\n',
-            encoding="utf-8",
-        )
+        _seed_subject_projects(self.repo)
+        packages = self.repo / "packages"
+        packages.mkdir(exist_ok=True)
+        self.project = Path(tempfile.mkdtemp(prefix="probe-", dir=packages))
+        root = self.project.relative_to(self.repo).as_posix()
+        self.name = "//" + root
+        self.task = self.name + ":verify"
+        self.path = root + "/mise.toml"
         self.git("init", "-q")
         self.base = self.snapshot("root")
         self.enterContext(mock.patch.object(MODULE, "ROOT_TASKS_PATH", self.root))
@@ -72,6 +99,23 @@ class NativeProjectQueueTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unregistered owner path"):
                 MODULE.build_plan(base=added, head=removed)
 
+    def test_missing_subject_endpoint_cannot_borrow_the_selectors_game_project(self):
+        from contextlib import chdir
+
+        endpoint = self.repo / "domains/game/mise.toml"
+        endpoint.unlink()
+        deleted = self.snapshot("delete seam endpoint")
+        endpoint.write_text('[tasks.verify]\nrun = "false"\n', encoding="utf-8")
+        with chdir(self.repo):
+            # The current selector and even the subject's working tree still
+            # have Game. Neither may supply the missing committed endpoint.
+            with self.assertRaisesRegex(ValueError, "unregistered owner path"):
+                MODULE.build_plan(base=self.base, head=deleted)
+            with self.assertRaisesRegex(ValueError, "unknown owner: .*//domains/game"):
+                MODULE.build_plan(base=deleted, head=deleted)
+            previous = MODULE.build_plan(base=self.base, head=self.base)
+            self.assertEqual(previous["queueVerifyTasks"], [])
+
     def test_queue_accepts_only_the_native_manifest_winner(self):
         manifest = self.repo / self.path
         manifest.write_text('[tasks.verify]\nrun = "false"\n', encoding="utf-8")
@@ -96,7 +140,7 @@ class NativeProjectQueueTests(unittest.TestCase):
 
     def test_queue_binds_native_project_name_source_directory_and_body(self):
         manifest = self.repo / self.path
-        (self.repo / "packages/other").mkdir()
+        (self.repo / "packages/other").mkdir(exist_ok=True)
         for label, body, expected_error in (
             ("valid", 'run = "false"', None),
             ("wrong-task", 'run = "false"', "unregistered owner path"),
@@ -908,6 +952,7 @@ class ConvergencePlanTests(unittest.TestCase):
             git("init", "-q")
             git("config", "user.email", "formal-cut-fixture@example.invalid")
             git("config", "user.name", "Ordivon source-cut fixture")
+            _seed_subject_projects(repo)
             (repo / "tools/formal").mkdir(parents=True)
             (repo / "docs").mkdir()
             (repo / "tools/formal/Proof.qnt").write_text("version 1\\n")
@@ -957,6 +1002,7 @@ class ConvergencePlanTests(unittest.TestCase):
             git("init", "-q")
             git("config", "user.email", "formal-cut-fixture@example.invalid")
             git("config", "user.name", "Ordivon source-cut fixture")
+            _seed_subject_projects(repo)
             (repo / "tools/formal").mkdir(parents=True)
             (repo / "tools/formal/Proof.qnt").write_text("before\n")
             git("add", ".")
@@ -1495,15 +1541,25 @@ class ConvergencePlanTests(unittest.TestCase):
     def test_workstation_environment_fixtures_are_directed_test_consumers(self) -> None:
         """Test-only Game/Media path readings do not create product SCCs."""
         graph = MODULE.load_dependency_graph()
-        self.assertNotIn("game", graph["workstation"])
+        self.assertIn("//domains/game", graph)
+        self.assertNotIn("//domains/game", graph["workstation"])
         self.assertNotIn("media", graph["workstation"])
         game = MODULE.build_plan(changed_files=["domains/game/package.json"])
-        self.assertEqual(game["verificationOwners"], ["game", "workstation"])
+        self.assertEqual(game["verificationOwners"], ["//domains/game", "workstation"])
+        self.assertEqual(game["queueVerifyTasks"], ["//domains/game:verify", "workstation:ci"])
         self.assertEqual(game["taskLocalTestConsumers"], ["workstation"])
+        rows = MODULE._mise_tasks(MODULE_PATH.parents[2], "ls", "--all", "--hidden")
+        alias, = (row for row in rows if row["name"] == "//:game:verify")
+        self.assertEqual(alias["depends"], ["//domains/game:verify"])
+        with self.assertRaisesRegex(ValueError, "queue source impact"):
+            MODULE.validate_queue_task_selection(
+                game["verificationOwners"], ["game:verify", "workstation:ci"], game["changedPaths"],
+            )
         workstation = MODULE.build_plan(
             changed_files=["platform/workstation/tests/test_workstation_consequences.py"]
         )
-        self.assertEqual(workstation["verificationOwners"], ["distribution", "workstation"])
+        self.assertEqual(workstation["verificationOwners"], ["//capabilities/distribution", "workstation"])
+        self.assertEqual(workstation["queueVerifyTasks"], ["//capabilities/distribution:verify", "workstation:ci"])
         self.assertEqual(workstation["taskLocalTestConsumers"], [])
 
     def test_gateway_test_only_consumers_are_directed_not_product_dependencies(self) -> None:
@@ -1801,7 +1857,6 @@ class ConvergencePlanTests(unittest.TestCase):
 
     def test_selected_queue_tasks_must_resolve_in_current_root_mise_source(self) -> None:
         """An allowlisted queue task name is not enough if its runner disappears."""
-        import unittest.mock
         import tomllib
         root = MODULE_PATH.parents[2]
         original = tomllib.loads((root / "mise.toml").read_text(encoding="utf-8"))
@@ -1839,9 +1894,7 @@ class ConvergencePlanTests(unittest.TestCase):
                     mock_file.write_text(
                         declared_task_manifest(still_available), encoding="utf-8"
                     )
-                    with unittest.mock.patch.object(
-                        MODULE, "ROOT_TASKS_PATH", mock_file, create=True
-                    ):
+                    with _standalone_runner(mock_file):
                         with self.assertRaisesRegex(ValueError, "root mise runner"):
                             MODULE.validate_queue_task_selection(
                                 plan["verificationOwners"],
@@ -1854,16 +1907,13 @@ class ConvergencePlanTests(unittest.TestCase):
                     declared_task_manifest(plan["queueVerifyTasks"]),
                     encoding="utf-8",
                 )
-                with unittest.mock.patch.object(
-                    MODULE, "ROOT_TASKS_PATH", mock_file, create=True
-                ):
+                with _standalone_runner(mock_file):
                     MODULE.validate_queue_task_selection(
                         plan["verificationOwners"], plan["queueVerifyTasks"], changed
                     )
 
     def test_selected_queue_task_matches_native_mise_admission(self) -> None:
         """A truthy TOML field is not an executable task contract in real mise."""
-        import unittest.mock
 
         changed = ["tools/formal/Proof.qnt"]
         cases = {
@@ -1885,7 +1935,7 @@ class ConvergencePlanTests(unittest.TestCase):
                         capture_output=True, text=True, timeout=20,
                     )
                     self.assertNotEqual(native.returncode, 0)
-                    with unittest.mock.patch.object(MODULE, "ROOT_TASKS_PATH", task_path):
+                    with _standalone_runner(task_path):
                         with self.assertRaisesRegex(
                             ValueError, "native mise task validation"
                         ):
@@ -1896,7 +1946,6 @@ class ConvergencePlanTests(unittest.TestCase):
     def test_selected_queue_native_empty_script_warning_is_not_runnable(self) -> None:
         """Mise exits zero for empty-script warnings: CI cannot treat that as a runner."""
         import json
-        import unittest.mock
 
         changed = ["tools/formal/Proof.qnt"]
         with tempfile.TemporaryDirectory(prefix="ordivon-mise-empty-script-") as temp:
@@ -1916,7 +1965,7 @@ class ConvergencePlanTests(unittest.TestCase):
                 and issue["category"] == "empty-script"
                 for issue in issues
             ))
-            with unittest.mock.patch.object(MODULE, "ROOT_TASKS_PATH", manifest):
+            with _standalone_runner(manifest):
                 with self.assertRaisesRegex(ValueError, "empty-script"):
                     MODULE.validate_queue_task_selection(
                         [], ["formal:verify"], changed
@@ -1930,7 +1979,6 @@ class ConvergencePlanTests(unittest.TestCase):
         also invalidate native queue admission; do not claim a closed graph.
         """
         import json
-        import unittest.mock
 
         selected = ["formal:verify"]
         changed = ["tools/formal/Proof.qnt"]
@@ -1961,13 +2009,12 @@ class ConvergencePlanTests(unittest.TestCase):
                         and issue.get("category") == "empty-script"
                         for issue in json.loads(result.stdout)["issues"]
                     ))
-                    with unittest.mock.patch.object(MODULE, "ROOT_TASKS_PATH", manifest):
+                    with _standalone_runner(manifest):
                         with self.assertRaisesRegex(ValueError, "empty-script"):
                             MODULE.validate_queue_task_selection([], selected, changed)
 
     def test_selected_queue_preserves_native_mise_task_object_forms(self) -> None:
         """Do not replace the real Mise type system with a string-only validator."""
-        import unittest.mock
 
         changed = ["tools/formal/Proof.qnt"]
         admitted = (
@@ -1985,7 +2032,7 @@ class ConvergencePlanTests(unittest.TestCase):
                         '[tasks."formal:verify"]\n' + task + '\n',
                         encoding="utf-8",
                     )
-                    with unittest.mock.patch.object(MODULE, "ROOT_TASKS_PATH", manifest):
+                    with _standalone_runner(manifest):
                         MODULE.validate_queue_task_selection(
                             [], ["formal:verify"], changed
                         )
@@ -2372,7 +2419,7 @@ class PullRequestExecutionRangeTests(unittest.TestCase):
             plan = json.loads((root / "ordivon-convergence-plan.json").read_text())
             self.assertEqual(plan["baseRevision"], parent)
             self.assertEqual(plan["headRevision"], cut)
-            self.assertIn("game:verify", plan["queueVerifyTasks"])
+            self.assertEqual(plan["queueVerifyTasks"], ["//domains/game:verify", "workstation:ci"])
             # Deliberately leave the prior plan in place; fallback must
             # clear it rather than silently reuse a stale exact-range plan.
             (repo / "services/runtime/r5-ci-fixture.txt").write_text("merge-only")
@@ -2506,9 +2553,10 @@ class DataProducerToConsumerImpactTests(unittest.TestCase):
         repo = MODULE_PATH.parents[2]
         cut = MODULE._git("rev-parse", "HEAD")
         indexed = {row["path"]: row for row in tree(repo, cut)}
-        selected = [o.name for o in MODULE.affected_owners.OWNERS]
+        projects = MODULE.affected_owners.verification_projects(repo, cut)
+        selected = [o.name for o in projects]
         with mock.patch.object(subprocess, "run", wraps=subprocess.run) as native:
-            result = MODULE._native_readbacks(repo, indexed, selected)
+            result = MODULE._native_readbacks(repo, indexed, selected, projects)
         commands = [call.args[0] for call in native.call_args_list]
         self.assertEqual(len(commands), 1)
         self.assertEqual(commands[0][-2:], ["cat-file", "--batch"])
@@ -2517,7 +2565,7 @@ class DataProducerToConsumerImpactTests(unittest.TestCase):
         # A non-blob masquerading as an existing regular path must not parse.
         for identity in ("100644:blob:" + cut, "120000:blob:" + cut):
             with self.subTest(identity=identity), self.assertRaises(ValueError):
-                MODULE._native_readbacks(repo, {path: {"sourceIdentity": identity}}, ["data"])
+                MODULE._native_readbacks(repo, {path: {"sourceIdentity": identity}}, ["data"], projects)
 
     def test_post_observation_rechecks_selected_manifest(self):
         manifest = MODULE_PATH.parents[2] / "packages/data/mise.toml"
