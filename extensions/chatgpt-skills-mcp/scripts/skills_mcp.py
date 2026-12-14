@@ -19,8 +19,10 @@ from urllib.parse import urlsplit
 from mcp.server import MCPServer
 from mcp.server.caching import CacheHint
 from mcp.server.extension import Extension, MethodBinding
+from mcp.server.subscriptions import InMemorySubscriptionBus
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.exceptions import MCPError
+from mcp.shared.subscriptions import ResourceUpdated
 from mcp.types import INVALID_PARAMS, CallToolResult, RequestParams, TextContent, ToolAnnotations
 from pydantic import Field
 
@@ -289,6 +291,44 @@ class Sep2640SkillsExtension(Extension):
 def build_server(provider: CatalogProvider) -> MCPServer:
     # Prime once so config/source errors fail during startup/check rather than first user turn.
     provider.get(force_refresh=True)
+    subscriptions = InMemorySubscriptionBus()
+
+    def globally_readable(catalog: SkillCatalog):
+        # Only the existing context-free, implicit-and-explicit admitted view.
+        # A subscription is not a grant to discover contextual or hidden Skills.
+        return {
+            row.skill_id: row
+            for row in catalog.view(context=None, invocation_mode="implicit").records
+            if row.explicit_invocation and row.scope not in {"project", "workspace"}
+        }
+
+    async def notify_resource_updates(ctx, call_next):
+        # Observe the existing request-driven Owner refresh, never scan again
+        # on a cache hit or invent a new watcher/registry.
+        previous = provider._catalog
+        try:
+            return await call_next(ctx)
+        finally:
+            current = provider._catalog
+            if (
+                previous is not None
+                and current is not None
+                and current is not previous
+                and current.catalog_revision != previous.catalog_revision
+            ):
+                old = globally_readable(previous)
+                for key, row in globally_readable(current).items():
+                    prior = old.get(key)
+                    if prior is None or prior.instruction_digest == row.instruction_digest:
+                        continue
+                    try:
+                        entry = skill_entry(row)
+                    except AgentSkillsConformanceError:
+                        continue
+                    # The revision-bound URI is immutable/stale, not updated.
+                    # This is advisory invalidation of the stable main URI only.
+                    await subscriptions.publish(ResourceUpdated(uri=entry.uri))
+
     server = MCPServer(
         name="ordivon-skills-mcp",
         title="Ordivon Skills",
@@ -304,6 +344,8 @@ def build_server(provider: CatalogProvider) -> MCPServer:
             "resources/read": CacheHint(ttl_ms=30_000, scope="private"),
         },
         extensions=[Sep2640SkillsExtension(provider)],
+        subscriptions=subscriptions,
+        middleware=[notify_resource_updates],
     )
     annotations = ToolAnnotations(
         readOnlyHint=True,

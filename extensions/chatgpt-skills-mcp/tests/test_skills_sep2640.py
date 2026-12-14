@@ -8,6 +8,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from mcp import Client
+from mcp.shared.subscriptions import ResourceUpdated
+
 ROOT = Path(__file__).resolve().parents[1]
 for candidate in (ROOT / "src", ROOT / "scripts"):
     if str(candidate) not in sys.path:
@@ -18,7 +21,7 @@ try:
 except ImportError as exc:  # pragma: no cover
     raise unittest.SkipTest(f"Skills MCP runtime dependencies unavailable: {exc}")
 
-from skills_mcp import CatalogProvider, McpSettings, build_app  # noqa: E402
+from skills_mcp import CatalogProvider, McpSettings, build_app, build_server  # noqa: E402
 
 from ordivon_skills.sep2640 import (  # noqa: E402
     AgentSkillsConformanceError,
@@ -88,6 +91,83 @@ class Sep2640SkillsTests(unittest.TestCase):
         token_file.write_text("x" * 64, encoding="utf-8")
         token_file.chmod(0o600)
         return td, base, CatalogProvider(config_file), token_file
+
+    def test_owner_refresh_publishes_only_changed_globally_readable_main_resource(self):
+        td, base, provider, _token = self.make_fixture()
+        self.addCleanup(td.cleanup)
+        stable = "skill://ordivon/user/alpha/SKILL.md"
+        hidden = "skill://ordivon/user/installer/SKILL.md"
+        main = base / "user" / "alpha" / "SKILL.md"
+
+        async def exercise():
+            async with Client(build_server(provider), raise_exceptions=True) as client:
+                original = await client.read_resource(stable)
+                before = getattr(original, "contents", original)[0].text
+                old = provider.get().by_skill_id("user/alpha", invocation_mode="explicit")
+                immutable = f"skill://user/alpha/{old.package_revision.removeprefix('sha256:')}/SKILL.md"
+                async with client.listen(
+                    tools_list_changed=True,
+                    resources_list_changed=True,
+                    resource_subscriptions=(stable, hidden, immutable),
+                ) as stream:
+                    self.assertIn(stable, stream.honored.resource_subscriptions)
+
+                    async def refresh():
+                        result = await client.call_tool("skills.list", {"forceRefresh": True})
+                        self.assertFalse(result.is_error)
+
+                    async def no_event():
+                        with self.assertRaises(TimeoutError):
+                            await asyncio.wait_for(anext(stream), timeout=0.2)
+
+                    unchanged_revision = provider.get().catalog_revision
+                    await refresh()
+                    self.assertEqual(provider.get().catalog_revision, unchanged_revision)
+                    await no_event()
+                    main.write_text(before + "\nUpdated owner content.\n", encoding="utf-8")
+                    await refresh()
+                    event = await asyncio.wait_for(anext(stream), timeout=3)
+                    self.assertIsInstance(event, ResourceUpdated)
+                    self.assertEqual(str(event.uri), stable)
+                    result = await client.read_resource(stable)
+                    self.assertEqual(
+                        getattr(result, "contents", result)[0].text,
+                        main.read_text(encoding="utf-8"),
+                    )
+                    await no_event()  # no directory event or immutable URI update
+                    previous_main = provider.get().by_skill_id(
+                        "user/alpha", invocation_mode="explicit"
+                    )
+                    (base / "user" / "alpha" / "references" / "guide.md").write_text(
+                        "changed reference only\n", encoding="utf-8"
+                    )
+                    await refresh()
+                    next_main = provider.get().by_skill_id(
+                        "user/alpha", invocation_mode="explicit"
+                    )
+                    self.assertNotEqual(next_main.package_revision, previous_main.package_revision)
+                    self.assertEqual(next_main.instruction_digest, previous_main.instruction_digest)
+                    await no_event()
+                    previous_hidden = provider.get().by_skill_id(
+                        "user/installer", invocation_mode="explicit"
+                    )
+                    self.assertFalse(previous_hidden.implicit_invocation)
+                    private = base / "user" / ".system" / "installer" / "SKILL.md"
+                    private.write_text(
+                        private.read_text(encoding="utf-8") + "\nChanged hidden content.\n",
+                        encoding="utf-8",
+                    )
+                    await refresh()
+                    next_hidden = provider.get().by_skill_id(
+                        "user/installer", invocation_mode="explicit"
+                    )
+                    self.assertNotEqual(
+                        next_hidden.instruction_digest, previous_hidden.instruction_digest
+                    )
+                    self.assertFalse(next_hidden.implicit_invocation)
+                    await no_event()
+
+        asyncio.run(exercise())
 
     def test_agent_skills_standard_gate_is_strict_only_on_standard_surface(self) -> None:
         td, base, provider, _token = self.make_fixture()
