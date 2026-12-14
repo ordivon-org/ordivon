@@ -5,6 +5,7 @@ description = "Task-local PostgreSQL analytical consumer for Experimental Episod
 requires-python = "==3.15.1"
 dependencies = [
   "alembic==1.20.1",
+  "jsonschema>=4.26,<5",
   "psycopg[binary]==3.3.10",
   "sqlalchemy>=2.0,<3",
   "ordivon-composition",
@@ -12,7 +13,7 @@ dependencies = [
 
 [dependency-groups]
 test = [
-    "jsonschema>=4.26,<5",
+    "packaging",
     "pytest==9.2.0",
 ]
 quality = ["ruff==0.17.7"]

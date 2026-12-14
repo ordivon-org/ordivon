@@ -495,6 +495,7 @@ name = "ordivon-gateway"
 version = "0.10.35"
 source = { editable = "." }
 dependencies = [
+    { name = "httpx2" },
     { name = "mcp" },
     { name = "opentelemetry-distro" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
@@ -514,6 +515,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx2", specifier = "==2.18.1" },
     { name = "mcp", specifier = "==2.3.0" },
     { name = "opentelemetry-distro", specifier = "==0.67b1" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = "==1.46.1" },
