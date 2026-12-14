@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import venv
 from pathlib import Path
 
 import pytest
@@ -392,3 +393,37 @@ esac
             assert (candidate / "domains/capital/REVISION").read_text() == "other\n"
             assert not any(c.startswith("uv ") for c in calls)
     assert not list(prefix.glob("new-*"))
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_equity_paper_installer_reads_exact_native_lock(source_tree, tmp_path, matches):
+    """Exercise only the version guard, with real Git and isolated package metadata."""
+    repo, revision = source_tree
+    lock = tomllib.loads((DOMAIN / "uv.lock").read_text())
+    expected, = [
+        row["version"] for row in lock["package"] if row["name"] == "nautilus-trader"
+    ]
+    runtime = tmp_path / "runtime"
+    venv.EnvBuilder(with_pip=False, symlinks=True).create(runtime)
+    python = runtime / "bin/python"
+    purelib = Path(subprocess.check_output(
+        [str(python), "-I", "-c", 'import sysconfig; print(sysconfig.get_paths()["purelib"])'],
+        text=True,
+    ).strip())
+    observed = expected if matches else "0.0.0"
+    metadata = purelib / f"nautilus_trader-{observed}.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: nautilus-trader\nVersion: {observed}\n"
+    )
+    installer = (DOMAIN / "scripts/install-equity-perp-paper").read_text()
+    start = installer.index('    git -C "$repo" show "$commit:domains/finance/uv.lock"')
+    end = installer.index('\n    ln -s "$runtime"', start)
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", installer[start:end]],
+        env=dict(PATH=os.environ["PATH"], repo=str(repo), commit=revision, runtime=str(runtime)),
+        text=True, capture_output=True, timeout=15,
+    )
+    assert (result.returncode == 0) is matches, result.stderr
+    if not matches:
+        assert "differs from the exact source lock" in result.stderr
