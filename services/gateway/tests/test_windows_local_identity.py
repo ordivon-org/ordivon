@@ -66,7 +66,13 @@ try {
     $line = $_.InvocationInfo.ScriptLineNumber
     $trace = [regex]::Matches($_.ScriptStackTrace, 'materialize_credentials\.ps1: line (\d+)')
     $lines = @($trace | ForEach-Object { $_.Groups[1].Value }) -join ','
-    [Console]::Error.WriteLine("materializer $($cause.GetType().FullName) HRESULT=$($cause.HResult) line=$line stack=$lines")
+    $category = $_.CategoryInfo.Category
+    $errorName = ($_.FullyQualifiedErrorId -split ',')[0]
+    if ($errorName -notmatch '^[A-Za-z0-9.]+$') { $errorName = 'ScriptError' }
+    [Console]::Error.WriteLine("materializer $($cause.GetType().FullName) HRESULT=$($cause.HResult) line=$line stack=$lines category=$category id=$errorName")
+    if ($lines -eq '80,168') {
+        [Console]::Error.WriteLine("Empty fixture ACL lookup: $($cause.Message -replace '[0-9a-fA-F]{32,}', '[identifier]')")
+    }
     exit $cause.HResult
 }
 """
