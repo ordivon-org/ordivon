@@ -1,4 +1,3 @@
-import os
 from uuid import uuid4
 
 import psycopg
@@ -31,9 +30,8 @@ def test_recovery_and_permissions():
             validate(patch)
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
-def test_pg_journal_cas_and_restart(tmp_path, monkeypatch):
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+def test_pg_journal_cas_and_restart(disposable_pg_dsn, tmp_path, monkeypatch):
+    dsn = disposable_pg_dsn
     rev = uuid4().hex + "0" * 8
     with psycopg.connect(dsn, autocommit=True) as db:
         db.execute(ledger.DDL)
@@ -68,9 +66,8 @@ def test_pg_journal_cas_and_restart(tmp_path, monkeypatch):
         assert get(experiment=eid)["state"] == "WAIT"
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
 @pytest.mark.parametrize("crash", ["NONE", "BEFORE", "AFTER"])
-def test_continuous_book_recovery(tmp_path, monkeypatch, crash):
+def test_continuous_book_recovery(disposable_pg_dsn, tmp_path, monkeypatch, crash):
     import time
 
     from flow_market import deliver, prepare
@@ -84,7 +81,7 @@ def test_continuous_book_recovery(tmp_path, monkeypatch, crash):
     monkeypatch.setattr(ledger, "_clock", lambda _: now[0])
     monkeypatch.setattr(time, "time_ns", lambda: now[0] * 1000000)
     rev = uuid4().hex + "2" * 8
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+    dsn = disposable_pg_dsn
     prepare(tmp_path, now[0])
     with psycopg.connect(dsn, autocommit=True) as db:
         db.execute(ledger.DDL)
@@ -210,8 +207,9 @@ def test_sweep_uses_the_same_clock_as_settlement(monkeypatch):
     assert p0.sweep(db)["ok"] and seen == [1000]
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
-def test_crossing_label_deadline_cannot_commit_a_round_over_a_gap(tmp_path, monkeypatch):
+def test_crossing_label_deadline_cannot_commit_a_round_over_a_gap(
+    disposable_pg_dsn, tmp_path, monkeypatch
+):
     import time
     from unittest.mock import patch
 
@@ -220,7 +218,7 @@ def test_crossing_label_deadline_cannot_commit_a_round_over_a_gap(tmp_path, monk
     from ordivon_capital.applications import finance_p0 as p0
     from ordivon_capital.markets import usdm_tape as tape
 
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+    dsn = disposable_pg_dsn
     rev = uuid4().hex + "a" * 8
     now = 1790000000000
     monkeypatch.setattr(p0, "owner_running", lambda _: True)
@@ -273,10 +271,9 @@ def test_crossing_label_deadline_cannot_commit_a_round_over_a_gap(tmp_path, monk
                 loop.learning.read(db, run)
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
 @pytest.mark.parametrize("cycles", [1, 2])
-def test_discovery_and_refresh_are_not_completed_research(tmp_path, cycles):
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+def test_discovery_and_refresh_are_not_completed_research(disposable_pg_dsn, tmp_path, cycles):
+    dsn = disposable_pg_dsn
     rev = uuid4().hex + "b" * 8
     with psycopg.connect(dsn, autocommit=True) as db:
         db.execute(ledger.DDL)

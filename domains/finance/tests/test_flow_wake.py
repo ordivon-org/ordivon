@@ -1,4 +1,3 @@
-import os
 from uuid import uuid4
 
 import psycopg
@@ -74,9 +73,8 @@ def test_projection():
     assert project([head])["reasons"] == ["IOC_SETTLEMENT"]
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
-def test_listen_commit_rollback_and_recovery(tmp_path):
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+def test_listen_commit_rollback_and_recovery(disposable_pg_dsn, tmp_path):
+    dsn = disposable_pg_dsn
     rev = uuid4().hex + "0" * 8
     cfg = dict(cycles=1)
     eid = flow_store.key(rev, cfg)
@@ -106,14 +104,13 @@ def test_listen_commit_rollback_and_recovery(tmp_path):
         run.append(db, "PAUSE")
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
-def test_ioc_notification_exact_ready_and_one_settlement(tmp_path):
+def test_ioc_notification_exact_ready_and_one_settlement(disposable_pg_dsn, tmp_path):
     from flow_market import deliver, prepare
 
     from ordivon_capital.applications import finance_p0
     from ordivon_capital.research.opportunity_execution import plan
 
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+    dsn = disposable_pg_dsn
     with psycopg.connect(dsn, autocommit=True) as db, psycopg.connect(dsn, autocommit=True) as peer:
         db.execute(ledger.DDL)
         db.execute(flow_exit.DDL)
@@ -180,9 +177,8 @@ def test_unchanged_incomplete_does_not_mask_earlier_work():
     assert worker.schedule(r, [head], {}, [], due, "v", due, attempted)["readyMs"] == due + 1000
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
 def test_sweep_covers_due_receipts_once_even_when_first_page_has_unchanged_evidence(
-    tmp_path, monkeypatch
+    disposable_pg_dsn, tmp_path, monkeypatch
 ):
     import time
 
@@ -203,7 +199,7 @@ def test_sweep_covers_due_receipts_once_even_when_first_page_has_unchanged_evide
     replay = p0.replay
     monkeypatch.setattr(p0, "replay", lambda spec: replay(spec, tmp_path))
     monkeypatch.setattr(loop, "scheduled", lambda *_: ())
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+    dsn = disposable_pg_dsn
     with psycopg.connect(dsn) as db, db.transaction(force_rollback=True):
         db.execute(ledger.DDL)
         db.execute(research_lab.DDL)

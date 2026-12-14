@@ -1,4 +1,3 @@
-import os
 import time
 from uuid import uuid4
 
@@ -45,8 +44,7 @@ def test_counterexamples():
     )
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
-def test_prospective_abstention_restart(tmp_path, monkeypatch):
+def test_prospective_abstention_restart(disposable_pg_dsn, tmp_path, monkeypatch):
     from flow_market import deliver, prepare
 
     now = [1790000000000]
@@ -57,7 +55,7 @@ def test_prospective_abstention_restart(tmp_path, monkeypatch):
     rev = uuid4().hex + "8" * 8
     cfg = dict(cycles=2, adaptive=ap.DEFAULT | dict(probeRounds=0))
     prepare(tmp_path, now[0])
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+    dsn = disposable_pg_dsn
     with psycopg.connect(dsn, autocommit=True) as db:
         db.execute(ledger.DDL)
         q = loop.query(
@@ -162,8 +160,7 @@ def test_residual_must_be_separate_from_the_signal():
         assert ap.reduction(True, True, True, True, state, 0, 3) == "REVIEW"
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
-def test_drain_after_last_round_without_amendment(tmp_path, monkeypatch):
+def test_drain_after_last_round_without_amendment(disposable_pg_dsn, tmp_path, monkeypatch):
     import flow_market as market
 
     from ordivon_capital.applications import flow_exit as exits
@@ -175,7 +172,7 @@ def test_drain_after_last_round_without_amendment(tmp_path, monkeypatch):
     monkeypatch.setattr(time, "time_ns", lambda: now[0] * 1000000)
     rev = uuid4().hex + "9" * 8
     market.prepare(tmp_path, now[0])
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+    dsn = disposable_pg_dsn
     with psycopg.connect(dsn, autocommit=True) as db:
         db.execute(ledger.DDL)
         db.execute(exits.DDL)

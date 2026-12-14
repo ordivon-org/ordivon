@@ -1,10 +1,7 @@
 """State-space and cashflow checks. All passing investment examples here are synthetic."""
 
 import copy
-import os
-from collections.abc import Iterator
 from decimal import Decimal as D
-from uuid import uuid4
 
 import psycopg
 import pytest
@@ -116,28 +113,11 @@ def test_costs_and_funding_use_carried_position_only():
     assert D(m["stressedNetUSDT"]) == D("-.0204")
 
 
-@pytest.fixture
-def experiment_dsn() -> Iterator[str]:
-    base = os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN")
-    if not base:
-        pytest.skip("disposable PostgreSQL")
-    # Forward sweep reads every nonterminal experiment. Each test needs its own ledger
-    # across real reconnects, including reruns against the same PostgreSQL service.
-    name = "finance_lab_" + uuid4().hex
-    ident = psycopg.sql.Identifier(name)
-    with psycopg.connect(base, autocommit=True) as admin:
-        admin.execute(psycopg.sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(ident))
-        try:
-            yield psycopg.conninfo.make_conninfo(base, dbname=name)
-        finally:
-            admin.execute(psycopg.sql.SQL("DROP DATABASE {}").format(ident))
-
-
 @pytest.mark.parametrize("win", [False, True])
 def test_pg_restart_idempotent_receipts_and_forward_only_promotion(
-    monkeypatch, win, experiment_dsn
+    monkeypatch, win, disposable_pg_dsn
 ):
-    dsn = experiment_dsn
+    dsn = disposable_pg_dsn
     at = CUT + 1000
     monkeypatch.setattr(lab, "now_ms", lambda: at)
     # Model the trusted public adapter only in this positive-control fixture.

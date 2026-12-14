@@ -1,4 +1,3 @@
-import os
 import time
 from decimal import Decimal as D
 from uuid import uuid4
@@ -70,8 +69,7 @@ def test_cannot_consume_same_window_or_future_outcomes():
             normalize({key: cfg[key] | {"extra": 1}})
 
 
-@pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
-def test_policy_reachable_one_exit_replay_and_chain(tmp_path, monkeypatch):
+def test_policy_reachable_one_exit_replay_and_chain(disposable_pg_dsn, tmp_path, monkeypatch):
     now = [1790000010000]
     monkeypatch.setattr(ledger, "_clock", lambda db: now[0])
     monkeypatch.setattr(time, "time_ns", lambda: now[0] * market.MS)
@@ -96,7 +94,7 @@ def test_policy_reachable_one_exit_replay_and_chain(tmp_path, monkeypatch):
     rev = uuid4().hex + "1" * 8
     market.prepare(tmp_path, now[0])
     cfg = dict(cycles=50, adaptive=ap.DEFAULT | dict(probeRounds=0))
-    dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
+    dsn = disposable_pg_dsn
     with psycopg.connect(dsn, autocommit=True) as db:
         db.execute(ledger.DDL)
         denied = loop.query(db, tmp_path, dict(config=cfg), rev)

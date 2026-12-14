@@ -1,7 +1,6 @@
 """Physical PostgreSQL-first accounting contract against a dedicated disposable cluster."""
 from __future__ import annotations
 
-import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -22,33 +21,9 @@ from ordivon_capital.accounting.substrate import (
     stable_accounting_id,
 )
 
-DSN = os.environ.get("ORDIVON_CAPITAL_PG_TEST_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="disposable PostgreSQL DSN is required")
 
-
-@pytest.fixture(scope="module")
-def initialized_disposable_pg_ledger():
-    if DSN:
-        PostgresAccountingLedger(DSN).close()
-
-
-@pytest.fixture(autouse=True)
-def clear_disposable_pg_ledger(initialized_disposable_pg_ledger):
-    if not DSN:
-        yield
-        return
-    import psycopg
-
-    # Test bodies still admit the real schema on every ledger open.
-    # This fixture only resets rows; schema-changing tests restore their schema.
-    with psycopg.connect(DSN) as db:
-        db.execute("TRUNCATE ordivon_capital.transfers, ordivon_capital.accounts")
-    yield
-
-
-def test_pg_reserve_void_post_restart_and_exact_replay():
-    assert DSN
-    with PostgresAccountingLedger(DSN) as ledger:
+def test_pg_reserve_void_post_restart_and_exact_replay(disposable_pg_dsn):
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         ns = CapitalAccountNamespace("owner:test", "parcel:usd:test")
         fund = AccountingAccount(stable_accounting_id("test", "fund"))
         available = ns.account(CapitalAccountRole.AVAILABLE)
@@ -83,7 +58,7 @@ def test_pg_reserve_void_post_restart_and_exact_replay():
             resolution_ref="effect:consume",
         )
         assert ledger.apply_instruction(consume) == LedgerApplyStatus.CREATED
-    with PostgresAccountingLedger(DSN) as reopened:
+    with PostgresAccountingLedger(disposable_pg_dsn) as reopened:
         assert reopened.apply_instruction(consume) == LedgerApplyStatus.EXISTS
         assert reopened.account(ns.available_account_id).debits_pending == 0
         assert reopened.account(ns.available_account_id).debits_posted == 600
@@ -96,16 +71,15 @@ def test_pg_reserve_void_post_restart_and_exact_replay():
 
 
 @pytest.mark.parametrize("same_amount", [True, False])
-def test_pg_concurrent_transfer_identity_and_balance_are_one_commit(same_amount):
-    assert DSN
-    with PostgresAccountingLedger(DSN) as store:
+def test_pg_concurrent_transfer_identity_and_balance_are_one_commit(disposable_pg_dsn, same_amount):
+    with PostgresAccountingLedger(disposable_pg_dsn) as store:
         for n in (101, 202):
             assert store.create_account(AccountingAccount(n)) == LedgerApplyStatus.CREATED
     gate = Barrier(12)
     amounts = [7] * 12 if same_amount else [7 if i % 2 else 9 for i in range(12)]
     def operation(amount):
         gate.wait(timeout=25)
-        with PostgresAccountingLedger(DSN) as store:
+        with PostgresAccountingLedger(disposable_pg_dsn) as store:
             return store.apply_immediate_transfer(
                 transfer_id=303, debit_account_id=101, credit_account_id=202,
                 amount=amount,
@@ -114,33 +88,31 @@ def test_pg_concurrent_transfer_identity_and_balance_are_one_commit(same_amount)
         states = list(pool.map(operation, amounts))
     assert states.count(LedgerApplyStatus.CREATED) == 1
     assert set(states) <= {LedgerApplyStatus.CREATED, LedgerApplyStatus.EXISTS, LedgerApplyStatus.ID_CONFLICT}
-    with PostgresAccountingLedger(DSN) as ledger:
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         item = ledger.transfer(303)
         assert item is not None
         assert ledger.account(101).debits_posted == item.amount
         assert ledger.account(202).credits_posted == item.amount
 
 
-def test_pg_concurrent_account_identity():
-    assert DSN
+def test_pg_concurrent_account_identity(disposable_pg_dsn):
     gate = Barrier(10)
     def operation(_):
         gate.wait(timeout=25)
-        with PostgresAccountingLedger(DSN) as store:
+        with PostgresAccountingLedger(disposable_pg_dsn) as store:
             return store.create_account(AccountingAccount(505, True))
     with ThreadPoolExecutor(max_workers=10) as pool:
         statuses = list(pool.map(operation, range(10)))
     assert statuses.count(LedgerApplyStatus.CREATED) == 1
     assert statuses.count(LedgerApplyStatus.EXISTS) == 9
-    with PostgresAccountingLedger(DSN) as ledger:
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         assert ledger.create_account(AccountingAccount(505, False)) == LedgerApplyStatus.ID_CONFLICT
 
 
 
 
-def test_pg_concurrent_scarcity_is_one_serializable_balance():
-    assert DSN
-    with PostgresAccountingLedger(DSN) as ledger:
+def test_pg_concurrent_scarcity_is_one_serializable_balance(disposable_pg_dsn):
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         assert ledger.create_account(AccountingAccount(701)) == LedgerApplyStatus.CREATED
         assert ledger.create_account(AccountingAccount(702, True)) == LedgerApplyStatus.CREATED
         assert ledger.create_account(AccountingAccount(703)) == LedgerApplyStatus.CREATED
@@ -150,7 +122,7 @@ def test_pg_concurrent_scarcity_is_one_serializable_balance():
     gate=Barrier(2)
     def reserve(identity):
         gate.wait(timeout=15)
-        with PostgresAccountingLedger(DSN) as ledger:
+        with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
             return ledger.apply_immediate_transfer(
                 transfer_id=identity, debit_account_id=702, credit_account_id=703,
                 amount=700,
@@ -160,24 +132,23 @@ def test_pg_concurrent_scarcity_is_one_serializable_balance():
     assert sorted(outcomes)==sorted((
         LedgerApplyStatus.CREATED, LedgerApplyStatus.EXCEEDS_CREDITS
     ))
-    with PostgresAccountingLedger(DSN) as ledger:
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         assert ledger.account(702).debits_posted == 700
         assert ledger.account(703).credits_posted == 700
 
 
-def test_pg_twelve_concurrent_cold_schema_admissions_have_one_authority():
-    assert DSN
+def test_pg_twelve_concurrent_cold_schema_admissions_have_one_authority(disposable_pg_dsn):
     import psycopg
-    with psycopg.connect(DSN, autocommit=True) as db:
+    with psycopg.connect(disposable_pg_dsn, autocommit=True) as db:
         db.execute("DROP SCHEMA IF EXISTS ordivon_capital CASCADE")
     gate=Barrier(12)
     def bootstrap(_):
         gate.wait(timeout=20)
-        return PostgresAccountingLedger(DSN)
+        return PostgresAccountingLedger(disposable_pg_dsn)
     with ThreadPoolExecutor(max_workers=12) as pool:
         stores=list(pool.map(bootstrap, range(12)))
     assert len(stores)==12
-    with psycopg.connect(DSN) as db:
+    with psycopg.connect(disposable_pg_dsn) as db:
         assert db.execute(
             "SELECT count(*) FROM information_schema.tables "
             "WHERE table_schema='ordivon_capital'"
@@ -189,12 +160,11 @@ def test_pg_twelve_concurrent_cold_schema_admissions_have_one_authority():
 
 
 
-def test_pg_rejects_counterfeit_existing_accounts_schema():
+def test_pg_rejects_counterfeit_existing_accounts_schema(disposable_pg_dsn):
     """A same-name table is not proof of the authoritative accounting contract."""
-    assert DSN
     import psycopg
 
-    with psycopg.connect(DSN, autocommit=True) as db:
+    with psycopg.connect(disposable_pg_dsn, autocommit=True) as db:
         db.execute("DROP SCHEMA IF EXISTS ordivon_capital CASCADE")
         db.execute("CREATE SCHEMA ordivon_capital")
         db.execute(
@@ -202,19 +172,19 @@ def test_pg_rejects_counterfeit_existing_accounts_schema():
         )
     try:
         with pytest.raises(RuntimeError, match="schema"):
-            PostgresAccountingLedger(DSN)
+            PostgresAccountingLedger(disposable_pg_dsn)
     finally:
-        with psycopg.connect(DSN, autocommit=True) as db:
+        with psycopg.connect(disposable_pg_dsn, autocommit=True) as db:
             db.execute("DROP SCHEMA IF EXISTS ordivon_capital CASCADE")
         # Reestablish a canonical empty schema for other tests.
-        PostgresAccountingLedger(DSN)
+        PostgresAccountingLedger(disposable_pg_dsn)
 
-def test_pg_rejects_counterfeit_existing_balance_check():
+def test_pg_rejects_counterfeit_existing_balance_check(disposable_pg_dsn):
     """Matching column types and CHECK count do not imply negative-balance safety."""
-    assert DSN
     import psycopg
 
-    with psycopg.connect(DSN, autocommit=True) as db:
+    PostgresAccountingLedger(disposable_pg_dsn).close()
+    with psycopg.connect(disposable_pg_dsn, autocommit=True) as db:
         db.execute(
             "ALTER TABLE ordivon_capital.accounts "
             "DROP CONSTRAINT accounts_debits_pending_check"
@@ -225,34 +195,33 @@ def test_pg_rejects_counterfeit_existing_balance_check():
         )
     try:
         with pytest.raises(RuntimeError, match="schema"):
-            PostgresAccountingLedger(DSN)
+            PostgresAccountingLedger(disposable_pg_dsn)
     finally:
-        with psycopg.connect(DSN, autocommit=True) as db:
+        with psycopg.connect(disposable_pg_dsn, autocommit=True) as db:
             db.execute("DROP SCHEMA IF EXISTS ordivon_capital CASCADE")
-        PostgresAccountingLedger(DSN)
+        PostgresAccountingLedger(disposable_pg_dsn)
 
-def test_pg_rejects_unlogged_accounting_authority():
+def test_pg_rejects_unlogged_accounting_authority(disposable_pg_dsn):
     """An unlogged table cannot supply crash-durable accounting receipts."""
-    assert DSN
     import psycopg
 
-    with psycopg.connect(DSN, autocommit=True) as db:
+    PostgresAccountingLedger(disposable_pg_dsn).close()
+    with psycopg.connect(disposable_pg_dsn, autocommit=True) as db:
         db.execute("ALTER TABLE ordivon_capital.transfers SET UNLOGGED")
     try:
         with pytest.raises(RuntimeError, match="schema"):
-            PostgresAccountingLedger(DSN)
+            PostgresAccountingLedger(disposable_pg_dsn)
     finally:
-        with psycopg.connect(DSN, autocommit=True) as db:
+        with psycopg.connect(disposable_pg_dsn, autocommit=True) as db:
             db.execute("DROP SCHEMA IF EXISTS ordivon_capital CASCADE")
-        PostgresAccountingLedger(DSN)
+        PostgresAccountingLedger(disposable_pg_dsn)
 
 
-def test_pg_partial_post_is_one_atomic_resolution_and_releases_remainder():
-    assert DSN
+def test_pg_partial_post_is_one_atomic_resolution_and_releases_remainder(disposable_pg_dsn):
     ns = CapitalAccountNamespace("owner:partial", "parcel:usd:partial")
     fund = AccountingAccount(stable_accounting_id("test-partial", "fund"))
     b = binding_for_namespace(namespace=ns, reservation_ref="partial:700", amount=700)
-    with PostgresAccountingLedger(DSN) as ledger:
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         for account in (fund, ns.account(CapitalAccountRole.AVAILABLE),
                         ns.account(CapitalAccountRole.ENCUMBRANCE)):
             assert ledger.create_account(account) is LedgerApplyStatus.CREATED
@@ -268,7 +237,7 @@ def test_pg_partial_post_is_one_atomic_resolution_and_releases_remainder():
         )
         assert consumed is not None
         assert ledger.apply_instruction(consumed) is LedgerApplyStatus.CREATED
-    with PostgresAccountingLedger(DSN) as ledger:
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         assert ledger.apply_instruction(consumed) is LedgerApplyStatus.EXISTS
         available = ledger.account(ns.available_account_id)
         encumbrance = ledger.account(ns.encumbrance_account_id)
@@ -291,11 +260,10 @@ def test_pg_partial_post_is_one_atomic_resolution_and_releases_remainder():
         assert ledger.apply_instruction(reservation_instruction(later)) is LedgerApplyStatus.CREATED
 
 
-def test_pg_rejects_overposting_without_mutating_pending_balance():
-    assert DSN
+def test_pg_rejects_overposting_without_mutating_pending_balance(disposable_pg_dsn):
     ns = CapitalAccountNamespace("owner:partial", "parcel:usd:bounds")
     b = binding_for_namespace(namespace=ns, reservation_ref="partial:300", amount=300)
-    with PostgresAccountingLedger(DSN) as ledger:
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         for acct in (ns.account(CapitalAccountRole.AVAILABLE),
                      ns.account(CapitalAccountRole.ENCUMBRANCE)):
             assert ledger.create_account(acct) is LedgerApplyStatus.CREATED
@@ -321,12 +289,11 @@ def test_pg_rejects_overposting_without_mutating_pending_balance():
 
 
 @pytest.mark.parametrize("posted", [1, 77, 699, 700])
-def test_pg_partial_post_accounting_identity_at_boundary_values(posted: int):
-    assert DSN
+def test_pg_partial_post_accounting_identity_at_boundary_values(disposable_pg_dsn, posted: int):
     ns = CapitalAccountNamespace("owner:partial", "parcel:usd:boundary")
     fund = AccountingAccount(stable_accounting_id("test-partial-bound", "fund"))
     b = binding_for_namespace(namespace=ns, reservation_ref="partial:bound", amount=700)
-    with PostgresAccountingLedger(DSN) as ledger:
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         for account in (fund, ns.account(CapitalAccountRole.AVAILABLE),
                         ns.account(CapitalAccountRole.ENCUMBRANCE)):
             assert ledger.create_account(account) == LedgerApplyStatus.CREATED
@@ -351,12 +318,11 @@ def test_pg_partial_post_accounting_identity_at_boundary_values(posted: int):
         assert ledger.transfer(resolution.transfer_id).amount == posted
 
 
-def test_pg_partial_resolve_competing_once():
-    assert DSN
+def test_pg_partial_resolve_competing_once(disposable_pg_dsn):
     ns = CapitalAccountNamespace("owner:partial", "parcel:usd:race")
     fund = AccountingAccount(stable_accounting_id("partial-race", "fund"))
     b = binding_for_namespace(namespace=ns, reservation_ref="partial:race", amount=700)
-    with PostgresAccountingLedger(DSN) as ledger:
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         for account in (fund, ns.account(CapitalAccountRole.AVAILABLE),
                         ns.account(CapitalAccountRole.ENCUMBRANCE)):
             assert ledger.create_account(account) == LedgerApplyStatus.CREATED
@@ -373,13 +339,13 @@ def test_pg_partial_resolve_competing_once():
             resolution_ref=f"partial:race:{value}", posted_amount=value,
         )
         gate.wait(timeout=15)
-        with PostgresAccountingLedger(DSN) as ledger:
+        with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
             return ledger.apply_instruction(resolution)
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(resolve, (240, 310)))
     assert results.count(LedgerApplyStatus.CREATED) == 1
     assert results.count(LedgerApplyStatus.PENDING_TRANSFER_ALREADY_POSTED) == 1
-    with PostgresAccountingLedger(DSN) as ledger:
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         actual = ledger.account(ns.available_account_id)
         assert actual.debits_pending == 0
         assert actual.debits_posted in (240, 310)
@@ -387,8 +353,7 @@ def test_pg_partial_resolve_competing_once():
 
 
 
-def test_pg_partial_post_readback_refines_history_including_status():
-    assert DSN
+def test_pg_partial_post_readback_refines_history_including_status(disposable_pg_dsn):
     from ordivon_capital.accounting.durable import (
         DurableReservationHistory,
         LedgerReconciliationStanding,
@@ -404,7 +369,7 @@ def test_pg_partial_post_readback_refines_history_including_status():
         resolution_ref="partial:refinement:post", posted_amount=240,
     )
     assert resolution is not None
-    with PostgresAccountingLedger(DSN) as ledger:
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         for account in (fund, ns.account(CapitalAccountRole.AVAILABLE),
                         ns.account(CapitalAccountRole.ENCUMBRANCE)):
             assert ledger.create_account(account) is LedgerApplyStatus.CREATED
@@ -415,7 +380,7 @@ def test_pg_partial_post_readback_refines_history_including_status():
         ) is LedgerApplyStatus.CREATED
         assert ledger.apply_instruction(reservation_instruction(b)) is LedgerApplyStatus.CREATED
         assert ledger.apply_instruction(resolution) is LedgerApplyStatus.CREATED
-    with PostgresAccountingLedger(DSN) as ledger:
+    with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
         p = ledger.transfer(b.pending_transfer_id)
         r = ledger.transfer(resolution.transfer_id)
         assert p is not None and r is not None
@@ -442,7 +407,7 @@ def test_pg_partial_post_readback_refines_history_including_status():
         ).standing is LedgerReconciliationStanding.CONTRADICTION_NO_REPAIR
 
 
-def test_pg_binance_paper_one_claim_partial_terminal_and_account_budget():
+def test_pg_binance_paper_one_claim_partial_terminal_and_account_budget(disposable_pg_dsn):
     from dataclasses import replace
     from uuid import uuid4
 
@@ -451,7 +416,7 @@ def test_pg_binance_paper_one_claim_partial_terminal_and_account_budget():
     order=PaperOrder(account,"qqq-1","QQQUSDT","SELL","SHORT","0.04",2500000000)
     ns=order.namespace
     fund=AccountingAccount(stable_accounting_id("test-fund",account))
-    with PostgresAccountingLedger(DSN) as db:
+    with PostgresAccountingLedger(disposable_pg_dsn) as db:
         for a in (fund,ns.account(CapitalAccountRole.AVAILABLE),ns.account(CapitalAccountRole.ENCUMBRANCE)):
             assert db.create_account(a)==LedgerApplyStatus.CREATED
         db.apply_immediate_transfer(transfer_id=stable_accounting_id("seed",account),
@@ -466,7 +431,7 @@ def test_pg_binance_paper_one_claim_partial_terminal_and_account_budget():
         assert store.inspect(second) is None
         with ThreadPoolExecutor(max_workers=4) as pool:
             assert sum(pool.map(store.claim_once,[order]*4))==1
-    with PostgresAccountingLedger(DSN) as db:
+    with PostgresAccountingLedger(disposable_pg_dsn) as db:
         store=PaperReservations(db)
         assert store.stage(order)=="EFFECT_UNKNOWN" and not store.claim_once(order)
         row=dict(clientOrderId=order.client_id,venueOrderId="42",instrumentId=order.symbol,side="SELL",positionSide="SHORT")

@@ -1,6 +1,5 @@
 from dataclasses import replace
 from itertools import product
-from os import getenv
 
 import psycopg
 import pytest
@@ -33,12 +32,11 @@ def test_goal_legal_actions_and_deadlines_without_text():
             assert action == Step.ELIMINATED
 
 
-@pytest.mark.skipif(not getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PostgreSQL")
 @pytest.mark.parametrize("positive", [True, False])
-def test_restart_from_goal_without_inventing_an_action(monkeypatch, positive):
+def test_restart_from_goal_without_inventing_an_action(disposable_pg_dsn, monkeypatch, positive):
     from ordivon_capital.applications.finance_goal import project
 
-    dsn = getenv("ORDIVON_CAPITAL_PG_TEST_DSN")
+    dsn = disposable_pg_dsn
     now = CUT + 1000
     monkeypatch.setattr(lab, "now_ms", lambda: now)
     monkeypatch.setattr(lab, "capture", fixture)
@@ -108,9 +106,8 @@ def test_restart_from_goal_without_inventing_an_action(monkeypatch, positive):
     assert done["receipt"] == sync["receipt"]
 
 
-@pytest.mark.skipif(not getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PostgreSQL")
-def test_crossing_cut_cannot_turn_an_old_proposal_into_another_write(monkeypatch):
-    dsn = getenv("ORDIVON_CAPITAL_PG_TEST_DSN")
+def test_crossing_cut_cannot_turn_an_old_proposal_into_another_write(disposable_pg_dsn, monkeypatch):
+    dsn = disposable_pg_dsn
     monkeypatch.setattr(lab, "now_ms", lambda: CUT + DAY + 10)
     rev = "c" * 40
     prior = lab.digest(lab.proposal(Hypothesis.CURRENT, CUT + 10, rev))

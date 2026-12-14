@@ -4,11 +4,9 @@ No SQLite ledger, mocked DB, or migration. Requires a disposable PG DSN.
 """
 from __future__ import annotations
 
-import os
 from itertools import product
 
 import psycopg
-import pytest
 
 from ordivon_capital.accounting.durable import (
     CapitalAccountNamespace,
@@ -26,8 +24,6 @@ from ordivon_capital.accounting.substrate import (
     stable_accounting_id,
 )
 
-DSN = os.environ.get("ORDIVON_CAPITAL_PG_TEST_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="disposable PostgreSQL required")
 MISSING = LedgerApplyStatus.PENDING_TRANSFER_NOT_FOUND
 
 
@@ -64,11 +60,10 @@ def _expected_cash(first: int, second: int) -> tuple[int, int]:
     return (300 if second == 0 else 800 if second == 1 else 0, 0)
 
 
-def test_postgres_36_contract_traces_no_retired_backend() -> None:
-    assert DSN
+def test_postgres_36_contract_traces_no_retired_backend(disposable_pg_dsn) -> None:
     for first, second in product(range(6), repeat=2):
-        with PostgresAccountingLedger(DSN) as ledger:
-            with psycopg.connect(DSN) as admin:
+        with PostgresAccountingLedger(disposable_pg_dsn) as ledger:
+            with psycopg.connect(disposable_pg_dsn) as admin:
                 admin.execute(
                     "TRUNCATE ordivon_capital.transfers, ordivon_capital.accounts"
                 )
