@@ -105,8 +105,8 @@ Risk-data architecture uses BCBS 239 principles as the reference for source iden
 ## Composition-first rule
 
 Ordivon Capital owner domains adopt a mechanism only after contract-equivalent qualification. Venue APIs own market/account/order reality. The current bounded US-equity feasibility contract is owned by the small local fee-aware sizer after zero-mismatch differential qualification against current LEAN; LEAN remains an isolated historical/general trading-engine challenger because its latest candidate is functionally green but supply-chain blocked. NautilusTrader remains a non-live challenger, not a canonical live or broker engine.
-The pinned `nonlive` uv group uses NautilusTrader 2.0.0rc9 with the existing
-BacktestEngine-to-Capital reconciliation matrix under Finance Python 3.15.1:
+The `nonlive` group in `pyproject.toml` pins the NautilusTrader engine for the
+BacktestEngine-to-Capital reconciliation matrix under the project Python:
 `mise run verify:nonlive:nautilus`. The explicit zero-rate fee schedule only
 qualifies order lifecycle and effect disposition; it is not a market-cost,
 ETF-execution, custody, settlement or profitability claim. Historical rc4 remains

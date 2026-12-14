@@ -129,7 +129,7 @@ def decode_mbp1_quotes(
     _verify(publisher_bytes, expected_publishers_sha256, _MAX_PUBLISHERS_BYTES, "publishers")
     if not isinstance(expected_instrument_id, str) or not expected_instrument_id.strip():
         raise ValueError("independent expected native instrument ID is required")
-    if nautilus_version != "2.0.0rc9":
+    if nautilus_version != "2.0.0rc10":
         raise ValueError("native DBN decoder version is not qualified")
 
     native_records = _native_bounded_records(dbn_bytes)

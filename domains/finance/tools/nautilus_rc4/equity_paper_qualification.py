@@ -1,4 +1,4 @@
-"""Synthetic-only rc9 Equity opening-fill -> existing Paper consumer experiment."""
+"""Synthetic-only rc10 Equity opening-fill -> existing Paper consumer experiment."""
 import json
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
@@ -125,8 +125,8 @@ class OpeningStrategy(Strategy):
 
 
 def run_episode(fee="0.00", *, opening=True, cash="1000.00", ask="110.02"):
-    if nautilus_trader.__version__ != "2.0.0rc9":
-        raise ValueError("only rc9 qualified")
+    if nautilus_trader.__version__ != "2.0.0rc10":
+        raise ValueError("only rc10 qualified")
     minor(fee)  # Reject sub-cent inputs before upstream Money can round them.
     minor(cash)
     instrument = Equity(InstrumentId.from_str("SPY.PAPER"), Symbol("SPY"), USD,

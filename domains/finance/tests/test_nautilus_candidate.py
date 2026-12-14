@@ -2,14 +2,24 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 import unittest
 from hashlib import sha256
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "tools/nautilus_rc4/config/nautilus_candidate.json"
+
+
+@pytest.fixture(scope="module")
+def pinned_engine():
+    installed = version("nautilus-trader")
+    groups = tomllib.loads((ROOT / "pyproject.toml").read_text())["dependency-groups"]
+    assert f"nautilus-trader=={installed}" in groups["nonlive"]
+    return installed
 
 
 class NautilusCandidateBoundaryTests(unittest.TestCase):
@@ -32,13 +42,13 @@ class NautilusCandidateBoundaryTests(unittest.TestCase):
 
 @pytest.mark.provider_qualification
 @pytest.mark.native_nonlive
-def test_python315_rc9_native_nonlive_reconciliation() -> None:
+def test_native_nonlive_reconciliation(pinned_engine) -> None:
     # This is a real upstream BacktestEngine-to-Capital consumer, not a mock or
     # proof of external venue execution. The optional nonlive group is required.
-    assert sys.version_info[:2] == (3, 15)
+    assert sys.version.split()[0] == (ROOT / ".python-version").read_text().strip()
     from nautilus_trader import __version__ as upstream_version
 
-    assert upstream_version == "2.0.0rc9"
+    assert upstream_version == pinned_engine
     result = subprocess.check_output(
         [sys.executable, str(ROOT / "tools/nautilus_rc4/nonlive_effect_matrix.py")],
         cwd=ROOT,
@@ -46,7 +56,7 @@ def test_python315_rc9_native_nonlive_reconciliation() -> None:
         text=True,
     )
     payload = json.loads(result)
-    assert payload["providerVersion"] == "2.0.0rc9"
+    assert payload["providerVersion"] == pinned_engine
     assert payload["standing"] == "PASS_NAUTILUS_NONLIVE_EFFECT_RECONCILIATION_MATRIX"
     assert payload["observedResolutions"] == {
         "FILL": "POST_PENDING_TRANSFER",
@@ -96,14 +106,14 @@ def test_python315_rc9_native_nonlive_reconciliation() -> None:
 
 @pytest.mark.provider_qualification
 @pytest.mark.native_nonlive
-def test_rc9_native_nonzero_fee_projection(monkeypatch):
+def test_native_nonzero_fee_projection(monkeypatch, pinned_engine):
     from decimal import Decimal
 
     from nautilus_trader import __version__
     from nautilus_trader.execution import MakerTakerFeeModel
     from nautilus_trader.model import Money
 
-    assert __version__ == "2.0.0rc9"
+    assert __version__ == pinned_engine
     monkeypatch.syspath_prepend(str(ROOT / "tools/nautilus_rc4"))
     from nonlive_effect_matrix import run_episode
     from nonlive_effect_qualification import reconcile_nautilus_episode
@@ -131,7 +141,7 @@ if __name__ == "__main__":
 
 @pytest.mark.provider_qualification
 @pytest.mark.native_nonlive
-def test_rc9_synthetic_equity_paper_consumer(monkeypatch):
+def test_synthetic_equity_paper_consumer(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "tools/nautilus_rc4"))
     import equity_paper_qualification as eq
     from nautilus_trader.model import ClientOrderId, OrderFilled
@@ -180,7 +190,7 @@ def test_rc9_synthetic_equity_paper_consumer(monkeypatch):
 
 @pytest.mark.provider_qualification
 @pytest.mark.native_nonlive
-def test_rc9_equity_orderfilled_persists_in_real_postgres_paper_close(monkeypatch):
+def test_equity_orderfilled_persists_in_real_postgres_paper_close(monkeypatch, pinned_engine):
     # Physical integration only: no DSN means no persistence proof.
     # The test DSN MUST reference a disposable, dedicated ordivon_paper DB.
     dsn = os.environ.get("ORDIVON_CAPITAL_PAPER_PG_TEST_DSN")
@@ -210,7 +220,7 @@ def test_rc9_equity_orderfilled_persists_in_real_postgres_paper_close(monkeypatc
 
     native = eq.run_episode("1.23")
     assert native["synthetic"] is True
-    assert native["providerVersion"] == "2.0.0rc9"
+    assert native["providerVersion"] == pinned_engine
     assert len(native["fills"]) == len(native["events"]) == 1
     assert native["fills"][0]["fill_id"] == native["events"][0]["trade_id"]
     # Rebind the observed upstream event through the same identity-qualified
