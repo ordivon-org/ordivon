@@ -20,6 +20,7 @@ from .cognitive_circuit_r1 import (
     _validate_schema,
     canonical_digest,
 )
+from .json_evidence import JSON_INPUT_HELP, json_operand, parse_json_args
 
 ROOT = Path(__file__).resolve().parent
 OBSERVATION_SCHEMA = ROOT / "schemas" / "interface-contract-observation-v1.schema.json"
@@ -212,26 +213,26 @@ def evaluate_readback(observation: dict[str, Any], expectation: dict[str, Any]) 
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(epilog=JSON_INPUT_HELP)
     sub = parser.add_subparsers(dest="command", required=True)
     evaluate = sub.add_parser("evaluate")
-    evaluate.add_argument("observation", type=Path)
-    evaluate.add_argument("expectation", type=Path)
+    evaluate.add_argument("observation", type=json_operand)
+    evaluate.add_argument("expectation", type=json_operand)
     readback = sub.add_parser("readback")
-    readback.add_argument("observation", type=Path)
-    readback.add_argument("expectation", type=Path)
+    readback.add_argument("observation", type=json_operand)
+    readback.add_argument("expectation", type=json_operand)
     sub.add_parser("readback-schema")
     for name in ("qualify-readbacks", "explain-readback"):
         command = sub.add_parser(name)
-        command.add_argument("demand", type=Path, metavar="REQUEST_OR_DEMAND")
-        command.add_argument("observations", type=Path, nargs="?")
+        command.add_argument("demand", type=json_operand, metavar="REQUEST_OR_DEMAND")
+        command.add_argument("observations", type=json_operand, nargs="?")
         if name == "explain-readback":
             command.add_argument("role", nargs="?")
             command.add_argument("goal", nargs="?")
         sub.add_parser(f"{name}-schema")
-    sub.add_parser("compare-readbacks").add_argument("request", type=Path)
+    sub.add_parser("compare-readbacks").add_argument("request", type=json_operand)
     sub.add_parser("compare-readbacks-schema")
-    sub.add_parser("impact-readbacks").add_argument("request", type=Path)
+    sub.add_parser("impact-readbacks").add_argument("request", type=json_operand)
     sub.add_parser("impact-readbacks-schema")
     return parser
 
@@ -246,7 +247,7 @@ def main() -> int:
     )
     from .work_readback_impact import select_work_readback_impacts, work_impact_schema
 
-    args = _parser().parse_args()
+    args = parse_json_args(_parser())
     if args.command == "impact-readbacks-schema":
         print(json.dumps(work_impact_schema(), sort_keys=True))
         return 0

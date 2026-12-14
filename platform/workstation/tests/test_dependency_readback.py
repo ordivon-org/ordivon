@@ -1,4 +1,7 @@
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -197,10 +200,6 @@ def test_uv_wheel_ambiguous_paths_rejected(tmp_path, path):
 
 
 def test_uv_wheel_identity_and_cli(tmp_path):
-    import subprocess
-    import sys
-    from pathlib import Path
-
     env = tmp_path / "env"
     wheel, _ = wheel_fixture(tmp_path)
     with pytest.raises(ValueError):
@@ -331,3 +330,61 @@ def test_uv_metadata_separates_unknown_missing_and_duplicate(tmp_path):
     ambiguous = read()
     assert ambiguous["facts"]["metadataPresent"] == "unknown"
     assert len(ambiguous["values"]["metadata"]["sites"]) == 2
+
+
+def run_reader(root, manager, *inputs, data=b"", code=0):
+    cli = Path(__file__).resolve().parents[1] / "inventory/dependency_readback.py"
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", cli, manager, "n", "v", "--capture", "s", *inputs],
+        cwd=root,
+        input=data,
+        capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == code, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_stdin_ignores_stale_dash_file_and_rejects_duplicate_fields(tmp_path):
+    row = {
+        "version": 1,
+        "workspace_root": str(tmp_path.resolve()),
+        "packages": [{"id": "m", "name": "n", "version": "v"}],
+        "workspace_members": ["m"],
+        "resolve": None,
+    }
+    stale = dict(row, workspace_members=[])
+    (tmp_path / "-").write_text(json.dumps(stale), encoding="utf-8")
+    raw = json.dumps(row).encode()
+    for arg, expected in (("-", row), ("./-", stale)):
+        assert run_reader(tmp_path, "cargo", "--receipt", arg, data=raw) == project(
+            "cargo", tmp_path, "n", "v", "s", expected
+        )
+    error = {"error": "INVALID_INVENTORY_READBACK"}
+    for extra in (("--capture", "s"), ("--root", ".", "--root", ".")):
+        assert run_reader(tmp_path, "cargo", "--receipt", "-", *extra, data=raw, code=2) == error
+    for value in (b"NaN", b"1e999", rb'"\ud800"'):
+        data = b'{"ignored":' + value + b"," + raw[1:]
+        (tmp_path / "bad.json").write_bytes(data)
+        for name in ("-", "bad.json"):
+            assert run_reader(tmp_path, "cargo", "--receipt", name, data=data, code=2) == error
+    for data in (b"", b"\xff", b'{"version":2,' + raw[1:]):
+        assert run_reader(tmp_path, "cargo", "--receipt", "-", data=data, code=2) == {
+            "error": "INVALID_INVENTORY_READBACK"
+        }
+
+
+@pytest.mark.parametrize("manager", ["uv", "mise", "cargo", "pnpm"])
+def test_manager_input_contract_precedes_reading_any_snapshot(tmp_path, manager):
+    receipt = ("--receipt", "-")
+    env = ("--environment", "missing")
+    wheel = ("--wheel", "missing")
+    required, wrong = (env, receipt) if manager == "uv" else (receipt, env)
+    for args in ((), wrong, receipt + env, required * 2, receipt + wheel, required + wheel * 2):
+        assert run_reader(tmp_path, manager, *args, code=2) == {
+            "error": "INVALID_INVENTORY_READBACK",
+            "reason": "invalid_manager_inputs",
+            "manager": manager,
+            "required": [required[0]],
+            "optional": ["--wheel"] if manager == "uv" else [],
+        }

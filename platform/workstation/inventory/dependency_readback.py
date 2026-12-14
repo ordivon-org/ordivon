@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tomllib
 from email.parser import BytesHeaderParser
 from pathlib import Path
@@ -43,7 +44,10 @@ def status(flag):
 
 
 def load(path):
-    return json.loads(path.read_bytes().decode(), object_pairs_hook=unique)
+    raw = sys.stdin.buffer.read() if path == "-" else Path(path).read_bytes()
+    row = json.loads(raw.decode(), object_pairs_hook=unique)
+    digest(row)  # Validate finite numbers and UTF-8 even in fields omitted by the projection.
+    return row
 
 
 def source(root, *files):
@@ -380,24 +384,47 @@ def main():
     parser.add_argument("manager", choices=["mise", "cargo", "pnpm", "uv"])
     parser.add_argument("name")
     parser.add_argument("version")
-    parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--capture", required=True)
-    parser.add_argument("--wheel", type=Path)
-    inputs = parser.add_mutually_exclusive_group(required=True)
-    inputs.add_argument("--receipt", type=Path)
-    inputs.add_argument("--environment", type=Path)
+    parser.add_argument("--root", type=Path, action="append", default=[])
+    parser.add_argument("--capture", required=True, action="append")
+    parser.add_argument("--wheel", type=Path, action="append", default=[], help="uv only")
+    parser.add_argument("--environment", type=Path, action="append", default=[], help="uv only")
+    parser.add_argument(
+        "--receipt",
+        action="append",
+        default=[],
+        help="mise/cargo/pnpm UTF-8 JSON path or - for stdin",
+    )
     args = parser.parse_args()
+    uv_mode = args.manager == "uv"
+    valid = (
+        len(args.environment) == 1 and not args.receipt and len(args.wheel) <= 1
+        if uv_mode
+        else len(args.receipt) == 1 and not args.environment and not args.wheel
+    )
+    if not valid:
+        print(
+            json.dumps(
+                {
+                    "error": "INVALID_INVENTORY_READBACK",
+                    "reason": "invalid_manager_inputs",
+                    "manager": args.manager,
+                    "required": ["--environment" if uv_mode else "--receipt"],
+                    "optional": ["--wheel"] if uv_mode else [],
+                }
+            )
+        )
+        return 2
     try:
-        row = load(args.receipt) if args.receipt else None
+        require(len(args.capture) == 1 and len(args.root) <= 1)
         result = project(
             args.manager,
-            args.root,
+            args.root[0] if args.root else Path.cwd(),
             args.name,
             args.version,
-            args.capture,
-            row,
-            args.environment,
-            wheel=args.wheel,
+            args.capture[0],
+            receipt=load(args.receipt[0]) if args.receipt else None,
+            environment=args.environment[0] if args.environment else None,
+            wheel=args.wheel[0] if args.wheel else None,
         )
     except (
         ValueError,

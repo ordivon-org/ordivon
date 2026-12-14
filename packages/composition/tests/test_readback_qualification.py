@@ -324,3 +324,19 @@ def test_complete_request_wire_never_interprets_names_as_arguments(tmp_path, mon
     ):
         assert run(bad, 2)["reason"] == "schema_violation"
     assert run([], 2)["reason"] == "invalid_input"
+
+
+def test_stdin_is_one_json_operand(tmp_path, monkeypatch, capsys):
+    import io
+    from types import SimpleNamespace
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "-").write_text("{}")
+    data = {"agent": sample("one")}
+    wanted = demand(data, fact="supported")
+    (tmp_path / "wanted").write_text(json.dumps(wanted))
+    monkeypatch.setattr(sys, "argv", ["interface", "qualify-readbacks", "wanted", "-"])
+    stream = io.BytesIO(json.dumps(data).encode())
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=stream))
+    assert main() == 0
+    assert json.loads(capsys.readouterr().out) == qualify_readbacks(wanted, data)

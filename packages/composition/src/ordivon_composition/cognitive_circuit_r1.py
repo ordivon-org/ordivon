@@ -18,6 +18,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from .json_evidence import JSON_INPUT_HELP, json_operand, parse_json_args
 from .json_evidence import (
     CircuitContractError as CircuitContractError,
 )
@@ -336,24 +337,24 @@ def explain_workflow(manifest: dict[str, Any], results: list[dict[str, Any]]) ->
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(epilog=JSON_INPUT_HELP)
     sub = parser.add_subparsers(dest="command", required=True)
 
     compile_parser = sub.add_parser("compile")
-    compile_parser.add_argument("manifest", type=Path)
+    compile_parser.add_argument("manifest", type=json_operand)
 
     for command in ("verify-gates", "explain"):
         result_parser = sub.add_parser(command)
-        result_parser.add_argument("manifest", type=Path)
-        result_parser.add_argument("results", nargs="*", type=Path)
+        result_parser.add_argument("manifest", type=json_operand)
+        result_parser.add_argument("results", nargs="*", type=json_operand)
 
     sub.add_parser("claim-schema")
-    sub.add_parser("explain-claim").add_argument("request", type=Path)
+    sub.add_parser("explain-claim").add_argument("request", type=json_operand)
     return parser
 
 
 def main() -> int:
-    args = _parser().parse_args()
+    args = parse_json_args(_parser())
     if args.command in ("claim-schema", "explain-claim"):
         from .claim_explanation import claim_schema, explain_claim
 
@@ -363,7 +364,7 @@ def main() -> int:
                 if args.command == "claim-schema"
                 else explain_claim(_load_json(args.request))
             )
-        except (OSError, CircuitContractError) as exc:
+        except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
             print(json.dumps({"error": "INVALID_CLAIM", "detail": str(exc)}))
             return 2
         print(json.dumps(output, sort_keys=True))

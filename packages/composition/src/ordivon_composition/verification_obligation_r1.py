@@ -28,6 +28,7 @@ from .cognitive_circuit_r1 import (
     canonical_digest,
     compile_manifest,
 )
+from .json_evidence import JsonStdin
 from .verification_impact import _compare_validated_gate_source_scopes
 from .verification_impact import (
     _cyclic_proof_members as _cyclic_proof_members,
@@ -662,7 +663,7 @@ def action_view(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def load_goal_alternatives(path: Path) -> list[list[str]]:
+def load_goal_alternatives(path: Path | JsonStdin) -> list[list[str]]:
     document = _load_json(path)
     if set(document) != {"alternatives"} or not isinstance(document["alternatives"], list):
         raise CircuitContractError("goal document requires exactly alternatives")

@@ -6,12 +6,42 @@ The historical canonical encoding is preserved for valid JSON values.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import math
+import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+
+JSON_INPUT_HELP = "Use - for one UTF-8 JSON operand on stdin, or ./- for the file named -."
+
+
+class JsonStdin:
+    def read_bytes(self) -> bytes:
+        return sys.stdin.buffer.read()
+
+    def __str__(self) -> str:
+        return "<stdin>"
+
+
+def json_operand(raw: str) -> Path | JsonStdin:
+    # Resolve the raw spelling before Path normalizes ./- to -.
+    return JsonStdin() if raw == "-" else Path(raw)
+
+
+def parse_json_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
+    args = parser.parse_args()
+    # The circuit accepts a list of results as well as individual operands.
+    streams = sum(
+        isinstance(item, JsonStdin)
+        for value in vars(args).values()
+        for item in (value if isinstance(value, list) else [value])
+    )
+    if streams > 1:
+        parser.error("stdin may supply only one JSON operand")
+    return args
 
 
 class CircuitContractError(ValueError):
@@ -170,7 +200,7 @@ def _require_unicode_scalars(
 
 
 def _load_json_value(
-    path: Path,
+    path: Path | JsonStdin,
     *,
     source_bytes: bytes | None = None,
     git_byte_path_fields: frozenset[str] = frozenset(),
@@ -198,7 +228,7 @@ def _load_json_value(
 
 
 def _load_json(
-    path: Path,
+    path: Path | JsonStdin,
     *,
     source_bytes: bytes | None = None,
     git_byte_path_fields: frozenset[str] = frozenset(),
