@@ -70,6 +70,9 @@ try {
     $errorName = ($_.FullyQualifiedErrorId -split ',')[0]
     if ($errorName -notmatch '^[A-Za-z0-9.]+$') { $errorName = 'ScriptError' }
     [Console]::Error.WriteLine("materializer $($cause.GetType().FullName) HRESULT=$($cause.HResult) line=$line stack=$lines category=$category id=$errorName")
+    if ($cause.Message -match '^credential ACL principal set mismatch count=\d+ system=(True|False) admins=(True|False) reader=(True|False)$') {
+        [Console]::Error.WriteLine($Matches[0])
+    }
     exit $cause.HResult
 }
 """

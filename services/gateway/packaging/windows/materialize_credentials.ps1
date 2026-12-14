@@ -82,13 +82,12 @@ function Protect-CredentialFile {
         throw "credential DACL is not protected: $Path"
     }
     $actualSids = @(
-        $acl.Access | ForEach-Object {
+        # Keep SID identity throughout. Display names require a second account lookup.
+        $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object {
             if ($_.IsInherited) {
                 throw "credential contains inherited ACE: $Path"
             }
-            $_.IdentityReference.Translate(
-                [System.Security.Principal.SecurityIdentifier]
-            ).Value
+            $_.IdentityReference.Value
         } | Sort-Object -Unique
     )
     $expectedSids = @(
@@ -97,7 +96,10 @@ function Protect-CredentialFile {
         $ServiceSid
     ) | Sort-Object -Unique
     if (Compare-Object -ReferenceObject $expectedSids -DifferenceObject $actualSids) {
-        throw "credential ACL principal set mismatch: $Path"
+        $system = $actualSids -contains 'S-1-5-18'
+        $admins = $actualSids -contains 'S-1-5-32-544'
+        $reader = $actualSids -contains $ServiceSid
+        throw "credential ACL principal set mismatch count=$($actualSids.Count) system=$system admins=$admins reader=$reader"
     }
 }
 
