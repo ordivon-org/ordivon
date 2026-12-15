@@ -179,14 +179,15 @@ kind = "PUBLIC_PINNED_FORMAL_TOOLCHAIN"
 contract_ref = "services/runtime/formal/README.md"
 
 
-# P0 bounded source contract: Composition tests derive owner source paths from
-# Runtime's existing trace manifest, not a parallel cross-owner path registry.
+# Composition reads the dispatch manifest, CAS and model at a pinned Git cut.
+# The current manifest path is the only live input of this seam.
 [[seams]]
 from_owner = "//packages/composition"
 to_owner = "//services/runtime"
 source_glob = "packages/composition/tests/test_verification_obligation_r1.py"
 allowed_fragment = "services/runtime/formal/RuntimeDispatchR1.trace-r1.json"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
 contract_ref = "services/runtime/formal/RuntimeDispatchR1.trace-r1.json"
 
 
