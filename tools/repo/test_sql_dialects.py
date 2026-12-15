@@ -359,6 +359,33 @@ class SQLDialectBoundaryTests(unittest.TestCase):
                 with self.subTest(path=path, case=case):
                     self.assertTrue(pg_runtime_ddl_structure_issues(path, changed))
 
+    def test_pg_wake_v2_native_migration_authority(self):
+        try:
+            from pglast import parse_sql
+        except ImportError:
+            self.skipTest("pinned PostgreSQL parser is exercised by repo:sql:verify")
+        path = "services/runtime/sql/pg_wake_v2.sql"
+        sql = (ROOT / path).read_text(encoding="utf-8")
+        self.assertEqual(classify(path), "postgresql")
+        self.assertIsNone(classify("services/runtime/sql/pg_wake_v3.sql"))
+        self.assertEqual(pg_runtime_ddl_structure_issues(path, parse_sql(sql)), [])
+        for label, mutant in {
+            "missing transaction": sql.rsplit("COMMIT;", 1)[0],
+            "remove other function": sql.replace("DROP FUNCTION wake_pilot_claim();", "DROP FUNCTION wake_pilot_current(text,uuid);"),
+            "cascade legacy drop": sql.replace("DROP FUNCTION wake_pilot_claim();", "DROP FUNCTION wake_pilot_claim() CASCADE;"),
+            "revive v1 default argument": sql.replace("wake_pilot_claim(p_version integer)", "wake_pilot_claim(p_version integer DEFAULT 2)"),
+            "scope via caller search_path": sql.replace("SECURITY DEFINER STRICT SET search_path FROM CURRENT", "SECURITY DEFINER STRICT SET search_path TO public"),
+            "public widening": sql.replace("REVOKE ALL ON FUNCTION", "GRANT EXECUTE ON FUNCTION").replace(" FROM PUBLIC", " TO PUBLIC"),
+            "restore a default retry for unknown legacy lease": sql.replace("DEFAULT 'legacy_unknown'", "DEFAULT 'not_started'"),
+            "change fence write relation": sql.replace("ALTER TABLE wake_delivery ADD", "ALTER TABLE public.wake_delivery ADD"),
+            "move typed operator disposition": sql.replace("'delivery_unreconciled',", "'delivery_replayable',", 1),
+            "forge authoritative business receipt": sql.replace("TO legacy_receipt_hint", "TO authoritative_receipt"),
+            "revoke different overload": sql.replace("FUNCTION wake_pilot_claim(integer),", "FUNCTION wake_pilot_claim(bigint),"),
+        }.items():
+            with self.subTest(label=label):
+                self.assertNotEqual(mutant, sql)
+                self.assertTrue(pg_runtime_ddl_structure_issues(path, parse_sql(mutant)))
+
     def test_pg_runtime_artifact_index_online_ast_rejects_mutations(self):
         row = self._pg_ast_statement
         online = [row("DoStmt"), row("IndexStmt", "artifacts", "idx_artifacts_job"),

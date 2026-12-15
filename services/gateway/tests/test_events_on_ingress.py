@@ -105,7 +105,8 @@ def test_shared_config_denies_mixed_or_incomplete(shared, monkeypatch, field, va
 
 
 @pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
-def test_shared_console_binding(tmp_path, monkeypatch, shared, mode, host_reads):
+def test_shared_console_binding(tmp_path, monkeypatch, shared, mode, host_reads, caplog):
+    caplog.set_level("INFO", logger="ordivon_gateway.transport.mcp_events.catalog")
     from ordivon_gateway.transport import wake_transport
 
     owner, other, verifier, principal = shared
@@ -210,7 +211,11 @@ def test_shared_console_binding(tmp_path, monkeypatch, shared, mode, host_reads)
                             assert [
                                 d["name"] for d in (await rpc("events/list", {}))["events"]
                             ] == [NAME]
+                            with pytest.raises(MCPError) as invalid:
+                                await rpc("events/list", {"cursor": "invalid"})
+                            assert invalid.value.code == -32602
                             policy.outcome = "DENY"
+                            assert (await rpc("events/list", {}))["events"] == []
                             with pytest.raises(MCPError) as err:
                                 await rpc("events/subscribe", sub)
                             assert err.value.code == -32003
@@ -228,6 +233,20 @@ def test_shared_console_binding(tmp_path, monkeypatch, shared, mode, host_reads)
                             assert await deliver_claim(seen[0], ROW) == "accepted"
                             assert await rpc("events/unsubscribe", stop) == {}
                             assert await deliver_claim(seen[0], ROW) == "no_subscription"
+                            # An observational provider failure cannot alter successful or error wire.
+                            from ordivon_gateway.transport import mcp_events
+
+                            def logger_unavailable(*_args, **_kwargs):
+                                raise RuntimeError("synthetic unavailable logger")
+
+                            with monkeypatch.context() as fault:
+                                fault.setattr(mcp_events._catalog_log, "info", logger_unavailable)
+                                assert [
+                                    x["name"] for x in (await rpc("events/list", {}))["events"]
+                                ] == [NAME]
+                                with pytest.raises(MCPError) as invalid:
+                                    await rpc("events/list", {"cursor": "invalid"})
+                                assert invalid.value.code == -32602
                     assert len(receiver.calls) == 2
                     assert peer.calls == [("host", "host.status")] * 3
                     calls = [
@@ -235,7 +254,30 @@ def test_shared_console_binding(tmp_path, monkeypatch, shared, mode, host_reads)
                         for c in policy.calls
                         if c["requested_capability"] == "gateway.attention-events"
                     ]
-                    assert len(calls) == 6
+                    assert len(calls) == 8
+                    capture = [
+                        r.getMessage()
+                        for r in caplog.records
+                        if r.name == "ordivon_gateway.transport.mcp_events.catalog"
+                    ]
+                    from re import fullmatch
+
+                    assert capture and all(
+                        fullmatch(
+                            r"mcp_events phase=(initialize|server/discover|events/list(?::unbound|:invalid_shape)?) count=(0|1|not-returned)",
+                            msg,
+                        )
+                        for msg in capture
+                    )
+                    phase = "initialize" if mode == "legacy" else "server/discover"
+                    assert f"mcp_events phase={phase} count=0" in capture
+                    assert f"mcp_events phase={phase} count=1" in capture
+                    assert "mcp_events phase=events/list count=1" in capture
+                    assert "mcp_events phase=events/list count=0" in capture
+                    assert "mcp_events phase=events/list:unbound count=not-returned" in capture
+                    assert (
+                        "mcp_events phase=events/list:invalid_shape count=not-returned" in capture
+                    )
                     assert all(
                         c["principal_id"] == principal and c["requested_resource"]["id"] == TOPIC
                         for c in calls

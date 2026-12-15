@@ -42,11 +42,11 @@ async def connect(config: Database):
             AND NOT EXISTS (
                 SELECT FROM pg_proc p
                 WHERE p.pronamespace=current_schema()::regnamespace
-                  AND p.oid NOT IN ('wake_pilot_claim()'::regprocedure,
+                  AND p.oid NOT IN ('wake_pilot_claim(integer)'::regprocedure,
                                     'wake_pilot_current(text,uuid)'::regprocedure,
                                     'wake_pilot_finish(text,uuid,text)'::regprocedure)
                   AND has_function_privilege(p.oid,'EXECUTE'))
-            AND has_function_privilege('wake_pilot_claim()','EXECUTE')
+            AND has_function_privilege('wake_pilot_claim(integer)','EXECUTE')
             AND has_function_privilege('wake_pilot_current(text,uuid)','EXECUTE')
             AND has_function_privilege('wake_pilot_finish(text,uuid,text)','EXECUTE')
             AS limited
@@ -65,7 +65,7 @@ async def dispatch(bridge: EventBridge, db: AsyncConnection) -> str:
     # No consumer means no claim, no lease consumption and no permanent pause.
     if not await bridge.subscribed():
         return "idle"
-    row = await (await db.execute("SELECT * FROM wake_pilot_claim()")).fetchone()
+    row = await (await db.execute("SELECT * FROM wake_pilot_claim(2)")).fetchone()
     if row is None:
         return "idle"
     binding = row["event_id"], row["lease_token"]
@@ -74,13 +74,18 @@ async def dispatch(bridge: EventBridge, db: AsyncConnection) -> str:
         check = await db.execute("SELECT wake_pilot_current(%s,%s) AS ok", binding)
         return (await check.fetchone())["ok"] is True
 
-    # The claim has committed. Never hold a transaction across a webhook or PDP call.
+    async def finish(outcome: str) -> bool:
+        result = await db.execute("SELECT wake_pilot_finish(%s,%s,%s) AS ok", (*binding, outcome))
+        return (await result.fetchone())["ok"] is True
+
+    async def begin_send() -> bool:
+        return await finish("send_started")
+
+    # Both claim and send fence are committed before the POST. Never keep a
+    # transaction open across a webhook or PDP call, even on cancellation.
     async with asyncio.timeout(45):
-        outcome = await deliver_claim(bridge, row, current)
-    if outcome == "fenced":
-        return outcome
-    result = await db.execute("SELECT wake_pilot_finish(%s,%s,%s) AS ok", (*binding, outcome))
-    if not (await result.fetchone())["ok"]:
+        outcome = await deliver_claim(bridge, row, current, begin_send=begin_send)
+    if outcome == "fenced" or not await finish(outcome):
         return "fenced"
     return outcome
 

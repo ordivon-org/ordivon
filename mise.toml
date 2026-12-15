@@ -227,6 +227,45 @@ task all:validate
 [tasks."harness:queue"]
 depends = ["//services/harness:queue"]
 
+[tasks."gateway:verify:wake-pg"]
+description = "Require the three native Runtime and Host wake cases on an isolated PG18 system-manager lane"
+dir = "services/gateway"
+cache = { enabled = false }
+run = """
+set -euo pipefail
+: "${ORDIVON_GATEWAY_PG_E2E_BINARY:?missing native Runtime PG executable}"
+: "${ORDIVON_GATEWAY_PG_E2E_RUNNER:?missing native Runtime Runner executable}"
+: "${ORDIVON_GATEWAY_PG_E2E_HOST_PYTHON:?missing locked Host Python}"
+python3 - <<'PY_WAKE_INPUTS'
+import os
+from pathlib import Path
+
+owners = {"ORDIVON_GATEWAY_PG_E2E_" + key for key in ("BINARY", "RUNNER", "HOST_PYTHON")}
+for key in owners:
+    path = Path(os.environ[key])
+    if not (path.is_absolute() and path.is_file() and os.access(path, os.X_OK)):
+        raise SystemExit(f"PhysicalRunnerUnavailable: missing executable {key}")
+if any(
+    key.startswith(("PG", "ORDIVON_PG_"))
+    or (key.startswith("ORDIVON_GATEWAY_PG_E2E_") and key not in owners)
+    for key in os.environ
+):
+    raise SystemExit("physical wake lane rejects inherited PG and fixture options")
+if any(os.environ.get(key) for key in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONOPTIMIZE")):
+    raise SystemExit("physical wake lane rejects inherited test options and Python optimization")
+PY_WAKE_INPUTS
+for tool in initdb pg_ctl psql postgres; do
+  if [[ "$("$tool" --version)" != *") 18."* ]]; then
+    echo "PhysicalRunnerUnavailable: PostgreSQL 18 $tool is required." >&2
+    exit 44
+  fi
+done
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run --locked --no-python-downloads python -m pytest --ordivon-ci-pg-wake \
+  'tests/test_pg_real_runtime_owner.py::test_native_wake_transport[same-schema]' \
+  'tests/test_pg_real_runtime_owner.py::test_native_wake_transport[split-schema]' \
+  'tests/test_pg_real_runtime_owner.py::test_native_wake_producer'
+"""
+
 [tasks."gateway:verify"]
 sources = [
   "./**/*",

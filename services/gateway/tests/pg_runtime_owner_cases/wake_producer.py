@@ -24,11 +24,12 @@ class Watch:
 async def verify_producer(gateway, caller, root, source_root, psql, *, context: str):
     psql(sqlfile=source_root / "runtime/sql/pg_wake_v1.sql")
     psql(sqlfile=source_root / "runtime/sql/pg_wake_pilot_v1.sql")
+    psql(sqlfile=source_root / "runtime/sql/pg_wake_v2.sql")
     psql("CREATE DATABASE wake_host")
     psql(
         "CREATE ROLE wake_reader LOGIN; CREATE ROLE ordivon_gateway_wake LOGIN;"
         "GRANT USAGE ON SCHEMA fresh TO ordivon_gateway_wake;"
-        "GRANT EXECUTE ON FUNCTION wake_pilot_claim(),wake_pilot_current(text,uuid),"
+        "GRANT EXECUTE ON FUNCTION wake_pilot_claim(integer),wake_pilot_current(text,uuid),"
         "wake_pilot_finish(text,uuid,text) TO ordivon_gateway_wake"
     )
 
@@ -165,7 +166,7 @@ async def verify_producer(gateway, caller, root, source_root, psql, *, context: 
             await transport.execute(
                 statement, (*astuple(watch), job["jobId"], job["operationDigest"], TOPIC, *observed)
             )
-        row = await (await transport.execute("SELECT * FROM wake_pilot_claim()")).fetchone()
+        row = await (await transport.execute("SELECT * FROM wake_pilot_claim(2)")).fetchone()
         assert (
             row["job_id"] == job["jobId"]
             and row["revision"] == revision
@@ -191,7 +192,7 @@ async def verify_producer(gateway, caller, root, source_root, psql, *, context: 
             assert psql("SELECT revision FROM wake_topics").strip() == str(latest[0])
             assert register(watch, observed, owner_job=job) == "fenced"
             assert not await current()
-        assert psql("SELECT business_status FROM wake_outbox").strip() == "stale"
+        assert psql("SELECT delivery_gate::text FROM wake_outbox").strip() == "projected_generation_changed"
         assert psql("SELECT count(*) FROM wake_receipts").strip() == "0"
         print("OWNER_CLOSE_REOPEN_AND_OLD_OBSERVATION_FENCED_TRANSPORT_CANNOT_REGISTER")
 
@@ -204,7 +205,7 @@ async def verify_producer(gateway, caller, root, source_root, psql, *, context: 
     async with asyncio.timeout(25):
         while not (
             event := psql(
-                "SELECT event_id FROM wake_outbox WHERE business_status='pending'"
+                "SELECT event_id FROM wake_outbox WHERE delivery_gate='eligible'"
             ).strip()
         ):
             await asyncio.sleep(0.1)

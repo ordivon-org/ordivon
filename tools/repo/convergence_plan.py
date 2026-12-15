@@ -56,6 +56,91 @@ def gateway_observation_project(
     return next((project for project in projects if project.root == "services/gateway/"), None)
 
 
+# Public hosted shape selects exactly one existing Owner shard. Matching
+# file paths (including removals) is independent of whether files still exist.
+_GATEWAY_WAKE_NATIVE_FILES = frozenset({
+    ".github/workflows/ci.yml", "mise.toml", "tools/repo/convergence_plan.py",
+    "services/gateway/.python-version", "services/gateway/uv.lock",
+    "services/gateway/pyproject.toml", "services/gateway/README.md",
+    # Native test imports plus the exercised event wire, launch calls and
+    # two transport negative suites. Not a wildcard over Gateway tools/tests.
+    "services/gateway/src/ordivon_gateway/mcp_server.py",
+    "services/gateway/src/ordivon_gateway/service.py",
+    "services/gateway/src/ordivon_gateway/capabilities/execution/commands.py",
+    "services/gateway/src/ordivon_gateway/capabilities/execution/observations.py",
+    "services/gateway/src/ordivon_gateway/logic/owner_protocol.py",
+    "services/gateway/src/ordivon_gateway/security/access_auth.py",
+    "services/gateway/src/ordivon_gateway/security/authzen_authorizer.py",
+    "services/gateway/src/ordivon_gateway/security/capability_authz.py",
+    "services/gateway/src/ordivon_gateway/security/entrypoint.py",
+    "services/gateway/src/ordivon_gateway/security/ingress_identity.py",
+    "services/gateway/src/ordivon_gateway/transport/mcp_events.py",
+    "services/gateway/src/ordivon_gateway/transport/upstream.py",
+    "services/gateway/src/ordivon_gateway/transport/wake_transport.py",
+    "services/gateway/src/ordivon_gateway/transport/webhook.py",
+    "services/gateway/tests/conftest.py",
+    "services/gateway/tests/test_events_on_ingress.py",
+    "services/gateway/tests/test_live_streamable_http_ingress.py",
+    "services/gateway/tests/test_mcp_events.py",
+    "services/gateway/tests/test_mcp_events_cli.py",
+    "services/gateway/tests/test_native_same_lease_post.py",
+    "services/gateway/tests/test_pg_real_runtime_owner.py",
+    "services/gateway/tests/test_trusted_cloudflare_operator.py",
+    "services/host/.python-version", "services/host/pyproject.toml", "services/host/README.md",
+    "services/host/mise.toml", "services/host/uv.lock", "services/host/alembic.ini",
+    "services/host/tests/wake_host.py",
+    # The producer imports these Host boundaries and exercises follow/delta,
+    # topic state/resume and an independently recorded message receipt.
+    *(f"services/host/src/ordivon_host_v2/{source}.py" for source in (
+        "__init__", "attention_delta_queries", "attention_sql", "attention_store",
+        "canonical_json", "collaboration_inputs", "command_receipts",
+        "postgres_connections", "references/actor_refs", "references/actor_store",
+        "references/record_refs", "social_errors", "social_message_commands",
+        "social_message_queries", "social_message_records", "social_space_commands",
+        "social_store", "social_topic_commands", "social_topic_queries", "work_inputs",
+    )),
+    "services/runtime/sql/pg_wake_v1.sql", "services/runtime/sql/pg_wake_pilot_v1.sql",
+    "services/runtime/sql/pg_wake_v2.sql",
+    "services/runtime/scripts/verify-wake-transport-sql.py",
+    "services/runtime/crates/ordivon-runtime-core/sql/pg_fresh_epoch.sql",
+    "services/runtime/Cargo.toml", "services/runtime/Cargo.lock",
+    "services/runtime/rust-toolchain.toml",
+})
+_GATEWAY_WAKE_NATIVE_PREFIXES = (
+    "services/gateway/tests/pg_runtime_owner_cases/",
+    "services/host/migrations/",
+)
+
+
+_GATEWAY_WAKE_SQL_FILES = frozenset({
+    "services/runtime/sql/pg_wake_v1.sql", "services/runtime/sql/pg_wake_pilot_v1.sql",
+    "services/runtime/sql/pg_wake_v2.sql",
+    "services/runtime/crates/ordivon-runtime-core/sql/pg_fresh_epoch.sql",
+    "services/runtime/scripts/verify-wake-transport-sql.py",
+})
+
+
+def gateway_wake_sql_required(paths: Iterable[str] | None) -> bool:
+    return paths is None or not _GATEWAY_WAKE_SQL_FILES.isdisjoint(
+        map(affected_owners._normalize, paths)
+    )
+
+
+def gateway_wake_native_task(
+    paths: Iterable[str] | None, queue_tasks: Iterable[str]
+) -> str:
+    if paths is not None and not any(
+        path in _GATEWAY_WAKE_NATIVE_FILES or path.startswith(_GATEWAY_WAKE_NATIVE_PREFIXES)
+        for path in map(affected_owners._normalize, paths)
+    ):
+        return ""
+    tasks = frozenset(queue_tasks)
+    for task in ("//services/runtime:verify", "gateway:verify", "//services/host:queue"):
+        if task in tasks:
+            return task
+    raise ValueError("physical wake verification has no selected Owner shard")
+
+
 def _git(*args: str) -> str:
     proc = subprocess.run(
         # Pin SourceCut/tree identity to Git objects, not locally configured
