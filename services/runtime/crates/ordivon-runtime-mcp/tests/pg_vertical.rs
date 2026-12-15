@@ -9289,6 +9289,52 @@ fn fresh_pg_contained_payload_path_matches_native_description() {
     }
 }
 
+// A successful contained tool does not exercise cleanup. The trusted Runner
+// and the payload have different UIDs and the latter may hold both pipes.
+fn check_contained_deadline(endpoint: &str, db: &mut Client, workspace: &str) {
+    let request = json!({
+        "clientRequestId":"pg-contained-deadline",
+        "execution":{"workspaceId":workspace,"executable":"/usr/bin/bash",
+            "args":["-c","printf 'uid=%s' \"$UID\"; /usr/bin/sleep 10 & wait"],
+            "cwdRelative":".","executionProfile":"contained_local","timeoutMs":600},
+        "waitMs":8000,"stdoutTailBytes":128
+    });
+    let mut result = call(endpoint, "workspace.exec", request.clone());
+    assert_ne!(result["isError"], true, "{result}");
+    let job = result["structuredContent"]["jobId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for _ in 0..8 {
+        if result["structuredContent"]["executionTerminal"] == true {
+            break;
+        }
+        result = call(
+            endpoint,
+            "job.observe",
+            json!({"jobId":job, "waitMs":1000, "stdoutTailBytes":128}),
+        );
+        assert_ne!(result["isError"], true, "{result}");
+    }
+    let observed = &result["structuredContent"];
+    assert_eq!(observed["executionTerminal"], true, "{observed}");
+    assert_eq!(observed["executionDisposition"], "timed_out", "{observed}");
+    assert_eq!(
+        observed["executionReasonCode"], "DEADLINE_EXCEEDED",
+        "{observed}"
+    );
+    assert_eq!(observed["stdoutTail"], "uid=65534");
+    let replay = call(endpoint, "workspace.exec", request);
+    assert_ne!(replay["isError"], true, "{replay}");
+    assert_eq!(replay["structuredContent"]["jobId"], job);
+    let released: String = db.query_one(
+        "SELECT r.state FROM concurrency_reservations r JOIN attempts a ON a.attempt_id=r.attempt_id WHERE a.job_id=$1",
+        &[&job],
+    ).unwrap().get(0);
+    assert_eq!(released, "released");
+    eprintln!("CONTAINED_DEADLINE_EXCEEDED_UID65534_SAME_JOB_RELEASED");
+}
+
 /// Real PG18, authenticated MCP and actual systemd Runner. This opt-in
 /// original consumer test proves offline Git + output receipt work under
 /// contained_local while control-plane paths stay inaccessible.
@@ -9791,6 +9837,7 @@ printf '%s' "$(git rev-parse HEAD)"
         json!({"workspaceId":empty_ws,"sourceRepo":repo,"sourceRevision":"HEAD"}),
     );
     assert_ne!(opened_empty["isError"], true, "{opened_empty}");
+    check_contained_deadline(&endpoint, &mut fixture.db, empty_ws);
     let mut empty = call(
         &endpoint,
         "workspace.exec",

@@ -4301,6 +4301,15 @@ fn runner_timeout_is_a_durable_failed_result() {
 
 #[test]
 fn runner_timeout_terminates_descendant_pipe_holders_before_result() {
+    check_pipe_holder_timeout("printf waiting; /usr/bin/sleep 6 & wait");
+}
+
+#[test]
+fn runner_deadline_still_applies_when_the_leader_exits_before_pipe_holders() {
+    check_pipe_holder_timeout("printf leader-done; /usr/bin/sleep 6 & exit 0");
+}
+
+fn check_pipe_holder_timeout(script: &str) {
     let sandbox = Sandbox::new("timeout-descendants");
     let workspace = sandbox.root.join("workspace");
     let task_dir = sandbox.root.join("task");
@@ -4326,11 +4335,11 @@ fn runner_timeout_terminates_descendant_pipe_holders_before_result() {
         input_commitments: Vec::new(),
         executable: executable.to_string_lossy().into_owned(),
         executable_digest: sha256_file(&executable).unwrap(),
-        args: vec!["-lc".to_string(), "sleep 5 & wait".to_string()],
+        args: vec!["-c".to_string(), script.to_string()],
         cwd: workspace.to_string_lossy().into_owned(),
         env: BTreeMap::new(),
         steps: Vec::new(),
-        timeout_ms: 50,
+        timeout_ms: 1000,
         stdout_limit_bytes: 1024,
         stderr_limit_bytes: 1024,
         host_dependencies: Vec::new(),
@@ -4338,11 +4347,12 @@ fn runner_timeout_terminates_descendant_pipe_holders_before_result() {
     write_json_atomic(&task_dir.join("request.json"), &request).unwrap();
     let started = std::time::Instant::now();
     run_job_runner(&task_dir).unwrap();
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
     let result: RunnerResult =
         serde_json::from_slice(&fs::read(task_dir.join("result.json")).unwrap()).unwrap();
     assert_eq!(result.status, RunnerTerminalStatus::Failed);
     assert!(result.timed_out);
+    assert!(!fs::read(task_dir.join("stdout.log")).unwrap().is_empty());
 }
 
 #[test]

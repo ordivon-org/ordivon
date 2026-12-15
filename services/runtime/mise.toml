@@ -74,6 +74,7 @@ cargo kani --version
 cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --default-unwind 32 --exact \
   --harness pg_admission::terminal_contract::kani_transition_proofs::proof_pg_terminal_transition_matches_contract \
   --harness resource_fit::proof::allocation_never_exceeds_observed_supply \
+  --harness universal::runner::process_group::proof_step_signal_preserves_exact_ids \
   --harness runtime::pg_runtime::native_stop::proof::native_stop_releases_only_with_qualified_os_evidence
 cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --harness proof_win32_owner_identity_is_exact --default-unwind 8
 # Lifecycle and reservation properties use the storage-neutral source, without SQLite.
