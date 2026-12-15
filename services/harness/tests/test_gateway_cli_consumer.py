@@ -86,6 +86,17 @@ def test_gateway_cli_profile_is_existing_tool_surface_and_does_not_open_pg(monke
     assert "bearer" not in json.dumps(profile).lower()
 
 
+def test_explicit_empty_gateway_selection_does_not_default_to_linux(monkeypatch):
+    def should_not_connect(*args, **kwargs):
+        raise AssertionError("invalid route must fail before connecting")
+
+    monkeypatch.setattr(independent_cli, "OfficialMcpClient", should_not_connect)
+    args = build_parser().parse_args(["gateway-profile", *gateway_args()])
+    args.gateway_capability = ""
+    with pytest.raises(ValueError, match="capability"):
+        independent_cli.dispatch(args, clock_ms=FixedClock())
+
+
 def test_dedicated_gateway_cli_requires_local_authenticated_endpoint_before_discovery(monkeypatch):
     def should_not_connect(*args, **kwargs):
         raise AssertionError("must reject the endpoint before connecting")

@@ -370,6 +370,7 @@ def test_committed_terminal_rejects_typed_or_inconsistent_artifact_proof(patch):
         ({"next_offset": 20}, "offset"),
         ({"next_offset": True}, "offset"),
         ({"content": "甲", "next_offset": 1}, "offset"),
+        ({"capability": "execution.linux"}, "capability"),
         ({"content": "\ud800"}, "UTF-8"),
         ({"content": "", "next_offset": 0, "eof": False}, "advance"),
         ({"eof": 1}, "eof"),
@@ -622,6 +623,8 @@ def test_runtime_recovery_evidence_survives_ambiguous_submit(commit, retry, retr
     "changed",
     [
         {"gatewayOwnerId": "host"},
+        {"gatewayOwnerId": "runtime.linux"},
+        {"gatewayOwnerId": "runtime.harness"},
         {"gatewayOwnerTool": "artifact.read"},
         {"retryClass": "future_retry_class"},
         {"retryAfterMs": True},
@@ -695,3 +698,58 @@ def test_committed_failure_without_process_exit_is_still_a_receipt(state):
     client = OutcomeGateway(state=state, execution_disposition=state, exit_code=None)
     result = GatewayExecutionPort(client).execute(request())
     assert (result.state, result.exit_code) == (state, None)
+
+
+@pytest.mark.parametrize("capability", ["execution.", "execution.future", "execution.linux:job", "execution.harness.extra", ""])
+def test_undeclared_execution_name_cannot_create_target(capability):
+    from ordivon_harness.plugin_gateway_effect import PluginGatewayExecutionGrant
+
+    with pytest.raises(ValueError, match="capability"):
+        replace(request(), capability=capability)
+    with pytest.raises(ValueError, match="capability"):
+        PluginGatewayExecutionGrant(capability, "ws", ("echo",))
+
+
+@pytest.mark.parametrize("stage", ["execution.submit", "execution.resolve", "execution.get"])
+@pytest.mark.parametrize("conflict", [
+    {"operation_ref": "ordivon-exec:v1:runtime.linux:job-1"},
+    {"ownerId": "runtime.linux"},
+    {"owner_id": None},
+    {"capability": "execution.harness"},
+    {"native_id": "job-1:other", "operation_ref": "ordivon-exec:v1:runtime.windows:job-1:other"},
+])
+def test_route_conflict_never_advances_or_redispatches(stage, conflict):
+    class Mismatched(FakeGateway):
+        def call_tool(self, name, arguments):
+            error, payload = super().call_tool(name, arguments)
+            if name == stage:
+                payload.update(conflict)
+            return error, payload
+
+    client = Mismatched(lose_submit=stage == "execution.resolve")
+    expected = GatewayExecutionAmbiguous if stage == "execution.resolve" else GatewayExecutionError
+    with pytest.raises(expected):
+        GatewayExecutionPort(client).execute(request())
+    assert [name for name, _ in client.calls] == (
+        ["execution.submit"] if stage == "execution.submit" else ["execution.submit", stage]
+    )
+
+
+@pytest.mark.parametrize(("capability", "target"), [
+    ("execution.windows", "runtime.windows"),
+    ("execution.linux", "runtime.linux"),
+    ("execution.harness", "runtime.harness"),
+])
+@pytest.mark.parametrize("lost", [True, False])
+def test_exact_v1_target_reachable_after_submit_or_recovery(capability, target, lost):
+    class Matching(FakeGateway):
+        def call_tool(self, name, arguments):
+            error, payload = super().call_tool(name, arguments)
+            payload.update(capability=capability, ownerId=target,
+                           operation_ref=f"ordivon-exec:v1:{target}:job-1")
+            return error, payload
+
+    client = Matching(lose_submit=lost)
+    result = GatewayExecutionPort(client).execute(replace(request(), capability=capability))
+    assert result.operation_ref == f"ordivon-exec:v1:{target}:job-1"
+    assert [name for name, _ in client.calls].count("execution.submit") == 1

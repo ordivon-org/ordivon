@@ -9,7 +9,7 @@ from .agent_plugin import AgentPluginMcpComponent
 from .agent_tool_observation import HarnessToolObservation
 from .core_contracts import HarnessRunContract
 from .execution_binding import HarnessExecutionBinding
-from .gateway_observation import gateway_field, validate_job_outcome
+from .gateway_observation import execution_route, gateway_field, validate_job_outcome
 from .ordivon.model import AgentToolCall, AgentToolDefinition
 from .ordivon.run_store_port import HarnessRunContinuityStore
 from .ordivon.runtime_bridge import HarnessRuntimeBridge
@@ -34,11 +34,7 @@ class PluginGatewayExecutionGrant:
     max_timeout_ms: int = 300_000
 
     def __post_init__(self) -> None:
-        if (
-            not self.capability.startswith("execution.")
-            or self.capability != self.capability.strip()
-        ):
-            raise ValueError("Gateway execution capability must be one trimmed execution.* name")
+        execution_route(self.capability)
         if not self.workspace_id or self.workspace_id != self.workspace_id.strip():
             raise ValueError("Gateway execution workspace must be non-empty and trimmed")
         if (
@@ -223,20 +219,19 @@ class GatewayMcpRuntimeAdapter:
         native_id: str,
         operation_ref: str,
     ) -> None:
-        """One exact wire Job identity before ANY consumer binding or effect standing.
+        """Check the exact wire Job identity before consumer binding.
 
         The Gateway protocol owns the execution-ref representation. The
         Harness is its consumer: a valid-looking operationRef cannot claim
-        another Runtime Job, execution capability or physical Owner. This
-        proves source consistency, not authenticated Owner delivery.
+        another Runtime Job, execution capability or routing target. This
+        checks source consistency only.
         """
-        owner = "runtime." + self.grant.capability.removeprefix("execution.")
-        expected = f"ordivon-exec:v1:{owner}:{native_id}"
+        route = execution_route(self.grant.capability, error=HarnessRuntimeClientError)
         if (
-            payload.get("capability") != self.grant.capability
-            or _gateway_field(payload, "owner_id", "ownerId") != owner
+            payload.get("capability") != route.capability
+            or _gateway_field(payload, "owner_id", "ownerId") != route.target
             or _gateway_field(payload, "operation_ref", "operationRef") != operation_ref
-            or operation_ref != expected
+            or not route.matches_job(operation_ref, native_id)
         ):
             raise HarnessRuntimeClientError(
                 "Gateway operation identity binding conflicts with capability, Owner, or Job reference"
@@ -775,6 +770,7 @@ class GatewayMcpRuntimeAdapter:
                         "capability": self.grant.capability,
                     },
                 )
+                route = execution_route(self.grant.capability, error=HarnessRuntimeClientError)
                 text = artifact.get("content")
                 offset = artifact.get("offset")
                 next_offset = _gateway_field(artifact, "next_offset", "nextOffset")
@@ -784,7 +780,8 @@ class GatewayMcpRuntimeAdapter:
                     _gateway_field(artifact, "native_id", "nativeId") != native_id
                     or _gateway_field(artifact, "operation_ref", "operationRef") != operation_ref
                     or _gateway_field(artifact, "owner_id", "ownerId")
-                    != "runtime." + self.grant.capability.removeprefix("execution.")
+                    != route.target
+                    or ("capability" in artifact and artifact["capability"] != route.capability)
                     or _gateway_field(artifact, "artifact_id", "artifactId") != artifact_id
                     or type(offset) is not int
                     or offset != 0
@@ -990,7 +987,7 @@ class PluginGatewayExecutionBridge(HarnessRuntimeBridge):
                 kind=ToolBridgeErrorKind.PROTOCOL_INVALID,
             ) from exc
 
-        issuer_bound = self.gateway_grant.capability == "execution.harness"
+        issuer_bound = execution_route(self.gateway_grant.capability).issuer_bound
         # The issuer guards the exact journaled request. Keep the existing
         # ordinary Gateway idempotency namespace for already published Runs.
         request_prefix = "request:harness:" if issuer_bound else "request:harness-gateway:"

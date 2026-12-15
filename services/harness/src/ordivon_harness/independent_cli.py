@@ -10,6 +10,7 @@ from anc_canonical import JsonValue, validate_json_value
 
 from .agent_run import HarnessAgentRun
 from .agent_plugin import AgentPluginMcpComponent
+from .gateway_observation import execution_route
 from .mcp_http_client import LoopbackClaimFinalizerEndpoint, LoopbackMcpEndpoint, OfficialMcpClient
 from .plugin_gateway_effect import (
     PluginGatewayExecutionBridgeFactory,
@@ -211,7 +212,7 @@ def _native_claim_client(args, gateway: PluginGatewayExecutionBridgeFactory | No
 def _gateway_factory(args, *, required: bool = False) -> PluginGatewayExecutionBridgeFactory | None:
     url = getattr(args, "gateway_url", None)
     selected = getattr(args, "gateway_capability", None)
-    capability = selected or "execution.linux"
+    capability = "execution.linux" if selected is None else selected
     workspace = getattr(args, "gateway_workspace_id", None)
     executables = getattr(args, "gateway_executable", ())
     env_variables = getattr(args, "gateway_env_variable", ())
@@ -240,7 +241,7 @@ def _gateway_factory(args, *, required: bool = False) -> PluginGatewayExecutionB
             url=url,
         )
     )
-    if capability == "execution.harness" and not isinstance(component, LoopbackMcpEndpoint):
+    if execution_route(capability).issuer_bound and not isinstance(component, LoopbackMcpEndpoint):
         raise ValueError("execution.harness requires the authenticated loopback Gateway")
     grant = PluginGatewayExecutionGrant(
         capability=capability,

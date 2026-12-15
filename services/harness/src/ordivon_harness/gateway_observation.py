@@ -1,6 +1,53 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+from types import MappingProxyType
+
 from anc_canonical import JsonValue
+
+
+@dataclass(frozen=True, slots=True)
+class GatewayExecutionRoute:
+    """V1 consumer expectations only. No transport, credentials or authorization."""
+
+    capability: str
+    target: str
+    issuer_bound: bool = False
+
+    def matches_job(self, operation_ref: str, native_id: str) -> bool:
+        return (
+            bool(native_id)
+            and ":" not in native_id
+            and operation_ref == f"ordivon-exec:v1:{self.target}:{native_id}"
+        )
+
+    def check_labels(
+        self, payload: dict[str, JsonValue], *, error: type[Exception]
+    ) -> None:
+        # Older execution receipts identify the target only in operationRef.
+        if "capability" in payload and payload["capability"] != self.capability:
+            raise error("Gateway capability conflicts with original execution identity")
+        if "owner_id" in payload or "ownerId" in payload:
+            if gateway_field(payload, "owner_id", "ownerId", error=error) != self.target:
+                raise error("Gateway target conflicts with original execution identity")
+
+
+# Harness consumes the public V1 wire pairs. A prefix has no routing meaning.
+_EXECUTION_ROUTES = MappingProxyType({
+    route.capability: route for route in (
+        GatewayExecutionRoute("execution.linux", "runtime.linux"),
+        GatewayExecutionRoute("execution.windows", "runtime.windows"),
+        GatewayExecutionRoute("execution.harness", "runtime.harness", issuer_bound=True),
+    )
+})
+
+
+def execution_route(
+    capability: object, *, error: type[Exception] = ValueError
+) -> GatewayExecutionRoute:
+    if not isinstance(capability, str) or capability not in _EXECUTION_ROUTES:
+        raise error("Gateway execution capability has no supported V1 route")
+    return _EXECUTION_ROUTES[capability]
 
 
 def gateway_field(
