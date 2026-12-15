@@ -50,6 +50,27 @@ class RoutingOperation(StrictModel):
     )
 
 
+class ReleaseReadback(StrictModel):
+    """Recover the original Gateway release even when the apply response was lost."""
+
+    model_config = ConfigDict(frozen=True)
+    tool: Literal["runtime.release.get"] = "runtime.release.get"
+    effects: tuple[Literal["read"]] = ("read",)
+    originalTool: Literal["runtime.release.apply"] = "runtime.release.apply"
+    originalInputs: tuple[Literal["requestId"]] = ("requestId",)
+    verifiedHttpScope: Literal["same_issuer_and_principal"] = "same_issuer_and_principal"
+    useNativeClientRequestId: Literal[False] = False
+
+
+class ReleaseOperation(StrictModel):
+    model_config = ConfigDict(frozen=True)
+    version: Literal[1] = 1
+    backend: Literal["gateway"] = "gateway"
+    capability: Literal["runtime.release.linux"] = "runtime.release.linux"
+    effects: tuple[Literal["read"]] | tuple[Literal["execute"]]
+    readback: ReleaseReadback = ReleaseReadback()
+
+
 class OwnerDescriptor(StrictModel):
     owner_id: str
     role: str

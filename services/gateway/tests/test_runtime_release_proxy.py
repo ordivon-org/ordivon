@@ -459,6 +459,24 @@ def test_native_tcp_gateway_release_needs_real_ingress_and_per_request_pdp(tmp_p
                     mode="2026-07-28",
                     raise_exceptions=False,
                 ) as client:
+                    tools = {t.name: t for t in (await client.list_tools()).tools}
+                    operation = tools["runtime.release.apply"].meta["org.ordivon/operation"]
+                    assert operation["effects"] == ["execute"]
+                    assert tools["runtime.release.apply"].annotations.read_only_hint is False
+                    recovery = operation["readback"]
+                    assert recovery == {
+                        "tool": "runtime.release.get",
+                        "effects": ["read"],
+                        "originalTool": "runtime.release.apply",
+                        "originalInputs": ["requestId"],
+                        "verifiedHttpScope": "same_issuer_and_principal",
+                        "useNativeClientRequestId": False,
+                    }
+                    read = tools[recovery["tool"]]
+                    assert read.annotations.read_only_hint is True
+                    assert read.meta["org.ordivon/operation"] == {**operation, "effects": ["read"]}
+                    assert read.input_schema["required"] == recovery["originalInputs"]
+                    assert owner.calls == policy.calls == []
                     args = {
                         "requestId": "public-release-1",
                         "workspaceId": "ws-1",
@@ -466,7 +484,9 @@ def test_native_tcp_gateway_release_needs_real_ingress_and_per_request_pdp(tmp_p
                         "candidateManifestDigest": "sha256:" + "b" * 64,
                         "expectedToolCount": 26,
                     }
-                    applied = await client.call_tool("runtime.release.apply", args)
+                    # Derive recovery before the response exists, including for response loss.
+                    lookup = {key: args[key] for key in recovery["originalInputs"]}
+                    applied = await client.call_tool(recovery["originalTool"], args)
                     assert applied.is_error is False, applied
                     qualified_request = owner.calls[-1][2]["clientRequestId"]
                     assert qualified_request.startswith("request:gw-principal:")
@@ -479,9 +499,9 @@ def test_native_tcp_gateway_release_needs_real_ingress_and_per_request_pdp(tmp_p
                         == qualified_request
                     )
                     before = len(owner.calls)
-                    got = await client.call_tool(
-                        "runtime.release.get", {"requestId": args["requestId"]}
-                    )
+                    assert qualified_request != lookup["requestId"]
+                    policy.outcome = "DENY"
+                    got = await client.call_tool(recovery["tool"], lookup)
                     assert got.is_error is False, got
                     assert owner.calls[-1] == (
                         "runtime.linux",
@@ -490,7 +510,8 @@ def test_native_tcp_gateway_release_needs_real_ingress_and_per_request_pdp(tmp_p
                     )
                     assert len(owner.calls) == before + 1  # NO describe or apply again
                     assert got.structured_content["effectDisposition"] == "admitted"
-                    policy.outcome = "DENY"
+                    assert got.structured_content["clientRequestId"] == qualified_request
+                    assert len(policy.calls) == 1
                     declined = await client.call_tool("runtime.release.apply", args)
                     assert declined.is_error is True
                     assert declined.structured_content["error"]["code"] == "CAPABILITY_AUTHZ_DENIED"
