@@ -114,18 +114,31 @@ depends = ["//catalogs/authorities:verify"]
 sources = [
   "./**/*",
   "../../.agents/skills/skill-supply-chain-audit/SKILL.md",
-  "../../catalogs/knowledge/lessons/worktrunk-workspace-native-git-r1.md",
+  "../../capabilities/artifact/docs/ARTIFACT_CAPABILITY_DECOMPOSITION_WAVE_A*.md",
+  "../../capabilities/artifact/docs/ARTIFACT_REDECOMPOSITION_R1.md",
+  "../../capabilities/media/research/expression/*.md",
+  "../../capabilities/preservation/docs/creative-preservation-external-composition-r1.md",
+  "../../capabilities/preservation/docs/creative-preservation-standards-migration-r8.md",
+  "../../catalogs/knowledge/evidence/acceptance/*.json",
+  "../../catalogs/knowledge/evidence/analysis/*.json",
+  "../../catalogs/knowledge/graphs/*.json",
+  "../../catalogs/knowledge/lessons/*.md",
+  "../../domains/finance/docs/ORDIVON_CAPITAL_EXTERNAL_OWNER_CENSUS_R1.md",
   "../../packages/composition/docs/SUCCESSOR_CONTRACT_R1.md",
+  "../../packages/composition/pyproject.toml",
+  "../../packages/composition/uv.lock",
+  "../../platform/network/docs/DECISION_MATRIX.md",
   "../../platform/workstation/workstation/playwright_cli_binding.py",
   "../../profiles/research/tool-qualification/TOOL_QUALIFICATION_R1.md",
-  "../../profiles/research/tool-qualification/examples/worktrunk-workspace-r1.json",
+  "../../profiles/research/tool-qualification/examples/*.json",
+  "../../services/harness/docs/BROWSER_CAPABILITY_ROUTER_R1.md",
+  "../../services/harness/docs/BROWSER_DECISION_PROVIDER_DUEL_R1.md",
+  "../../services/harness/docs/LAYA_ARCHITECTURE_DUEL_R1.md",
   "../../services/runtime/crates/ordivon-runtime-core/src/universal/workspace/close_recovery.rs",
   "../../services/runtime/crates/ordivon-runtime-core/src/universal/workspace/paths_git.rs",
   "../../services/runtime/crates/ordivon-runtime-core/src/universal/workspace/records.rs",
   "../../tools/repo/exhaustive_coverage.py",
-  "../../packages/composition/uv.lock",
   "../../tools/repo/source_content_facets.py",
-  "../../packages/composition/pyproject.toml",
 ]
 outputs = []
 cache = { enabled = false }
@@ -135,6 +148,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 uv run --project catalogs/capabilities --locked check-jsonschema --schemafile catalogs/capabilities/schemas/external-capability-candidate-r1.schema.json catalogs/capabilities/evidence/worktrunk-candidate-20261106.json
 uv run --project catalogs/capabilities --locked python3 catalogs/capabilities/scripts/check_external_candidate_references.py catalogs/capabilities/evidence/worktrunk-candidate-20261106.json
+uv run --project catalogs/capabilities --locked python catalogs/capabilities/ele/studies.py plan
 uv run --project catalogs/capabilities --locked python -m pytest -q catalogs/capabilities/tests
 cd packages/composition
 uv lock --check --offline

@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,15 @@ assert SPEC is not None and SPEC.loader is not None
 MODULE = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
+
+
+def test_external_study_patterns_are_verification_inputs() -> None:
+    tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
+    task = tasks["capability-catalog:verify"]
+    assert "catalogs/capabilities/ele/studies.py plan" in task["run"]
+    for _, pattern in MODULE.SOURCES:
+        if not pattern.startswith("catalogs/capabilities/"):
+            assert "../../" + pattern in task["sources"]
 
 
 def test_markdown_sections_preserve_source_and_hierarchy() -> None:

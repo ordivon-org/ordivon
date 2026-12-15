@@ -883,15 +883,19 @@ class AffectedOwnersTests(unittest.TestCase):
         )
         self.assertEqual(self.names("docs/agent-skills-example.md"), [])
 
-    def test_relocated_knowledge_selects_existing_next_consumer(self) -> None:
-        self.assertEqual(
-            self.names("catalogs/knowledge/lessons/temporal-durable-execution-kernel.md"),
-            ["//packages/composition"],
-        )
-        self.assertEqual(
-            self.queue_tasks("catalogs/knowledge/graphs/ordivon-agent-birth-r1.json"),
-            ["//packages/composition:verify"],
-        )
+    def test_knowledge_catalog_selects_the_actual_study_reader(self) -> None:
+        for path in (
+            "lessons/temporal-durable-execution-kernel.md",
+            "graphs/ordivon-agent-birth-r1.json",
+            "evidence/analysis/removed.json",
+            "evidence/acceptance/added.json",
+        ):
+            with self.subTest(path=path):
+                source = "catalogs/knowledge/" + path
+                self.assertEqual(self.names(source), ["//catalogs/capabilities"])
+                self.assertEqual(self.queue_tasks(source), ["capability-catalog:verify"])
+                self.assertEqual(self.names(source + ".bak"), [])
+        self.assertEqual(self.names("catalogs/knowledge/README.md"), [])
         self.assertEqual(self.names("catalogs/unknown.md"), [])
 
     def test_runtime_release_workflow_selects_actual_runtime_verifier(self) -> None:
