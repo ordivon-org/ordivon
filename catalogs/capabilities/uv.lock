@@ -164,6 +164,7 @@ source = { virtual = "." }
 [package.dev-dependencies]
 dev = [
     { name = "check-jsonschema" },
+    { name = "jsonschema" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pytest" },
 ]
@@ -173,6 +174,7 @@ dev = [
 [package.metadata.requires-dev]
 dev = [
     { name = "check-jsonschema", specifier = "==0.38.0" },
+    { name = "jsonschema", specifier = "==4.26.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3,<4" },
     { name = "pytest", specifier = ">=9.1.1,<10" },
 ]

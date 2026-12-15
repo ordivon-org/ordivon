@@ -3322,6 +3322,10 @@ class ScopedStudyAndCatalogTests(unittest.TestCase):
             "platform/workstation/workstation/playwright_cli_binding.py",
             "services/runtime/crates/ordivon-runtime-core/src/universal/workspace/records.rs",
             "profiles/research/tool-qualification/TOOL_QUALIFICATION_R1.md",
+            "profiles/research/mechanical-components/research-mechanical-component-r1.schema.json",
+            "profiles/research/research-evidence-r2.schema.json",
+            "profiles/research/tool-qualification/tool-qualification-packet-r1.schema.json",
+            "tests/catalogs/test_research_tool_and_mechanical_component_contracts.py",
         ):
             with self.subTest(path=path):
                 self.assertEqual(MODULE.build_plan(changed_files=[path])["queueVerifyTasks"].count(task), 1)
@@ -3333,10 +3337,11 @@ class ScopedStudyAndCatalogTests(unittest.TestCase):
         ci = tasks["repo:ci"]["run"]
         data = tomllib.loads((root.parent / "packages/data/mise.toml").read_text())["tasks"]["verify"]["run"]
         catalog = tasks["capability-catalog:verify"]["run"]
-        for path in ("studies/data-lifecycle/tests", "catalogs/capabilities/tests", "worktrunk-candidate-"):
+        for path in ("studies/data-lifecycle/tests", "catalogs/capabilities/tests", "tests/catalogs/test_research_tool_and_mechanical_component_contracts.py", "worktrunk-candidate-"):
             self.assertNotIn(path, ci)
         self.assertIn("studies/data-lifecycle/tests", data)
         self.assertIn("catalogs/capabilities/tests", catalog)
+        self.assertIn("tests/catalogs/test_research_tool_and_mechanical_component_contracts.py", catalog)
         self.assertIn("check-jsonschema --schemafile", catalog)
         self.assertIn("check_external_candidate_references.py", catalog)
         for path in ("services/host/src/ordivon_host_v2/work_store.py", "services/runtime/README.md"):
