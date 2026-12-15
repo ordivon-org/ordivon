@@ -5,6 +5,8 @@ description = "Stable non-authoritative northbound MCP adapter for Ordivon natur
 readme = "README.md"
 requires-python = "==3.15.1"
 dependencies = [
+  "cryptography==51.0.1",
+  "httpcore2==2.18.1",
   "httpx2==2.18.1",
   "mcp==2.3.0",
   "opentelemetry-distro==0.67b1",
@@ -15,6 +17,7 @@ dependencies = [
   "pywin32==312; sys_platform == 'win32'",
   "starlette==1.10.0",
   "uvicorn==0.56.0",
+  "psycopg[binary]==3.3.10 ; sys_platform == 'linux'",
 ]
 
 [dependency-groups]

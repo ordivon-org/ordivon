@@ -134,3 +134,5 @@ mod windows_native_cases;
 
 mod history_cases;
 mod settlement_projection_cases;
+
+mod wake_cases;

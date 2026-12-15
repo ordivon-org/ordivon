@@ -393,3 +393,45 @@ runtime_release_operator_granted if {
 allow if {
   runtime_release_operator_granted
 }
+
+# One short-lived, independently provisioned CF subscription. No operator,
+# local bearer or ordinary Host grant authorizes an unattended delivery.
+attention_event_shape(p) if {
+  p.operation == "events/list"
+  p.subscriptionId == null
+}
+
+attention_event_shape(p) if {
+  p.operation in {"events/subscribe", "events/deliver", "events/unsubscribe"}
+  regex.match("^sub_[0-9a-f]{64}$", p.subscriptionId)
+}
+
+allow if {
+  valid_issuer
+  input.subject.properties.issuer == data.ordivon.security.gateway_artifact_config.cf_issuer
+  regex.match("^principal:cf-access:[0-9a-f]{64}$", input.subject.id)
+  input.action.name == "gateway.attention-events"
+  input.resource.type == "ordivon.attention-events"
+  input.resource.id == "topic:gateway:attention"
+  p := input.resource.properties
+  count(object.keys(p)) == 5
+  p.topicId == input.resource.id
+  p.name == "ordivon.attention_required"
+  p.callbackHost == "connectors.api.openai.com"
+  p.operation == input.action.properties.gatewayTool
+  attention_event_shape(p)
+  grant := data.ordivon.security.gateway_attention_event_grant
+  grant.active == true
+  grant.role == "attention-subscriber"
+  grant.principalId == input.subject.id
+  grant.issuer == input.subject.properties.issuer
+  grant.topicId == p.topicId
+  grant.callbackHost == p.callbackHost
+  is_array(grant.allowedTools)
+  p.operation in grant.allowedTools
+  is_number(grant.notBeforeEpochSeconds)
+  is_number(grant.expiresAtEpochSeconds)
+  now := time.now_ns() / 1000000000
+  grant.notBeforeEpochSeconds <= now
+  now < grant.expiresAtEpochSeconds
+}

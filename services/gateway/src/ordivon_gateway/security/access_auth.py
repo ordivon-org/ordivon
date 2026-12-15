@@ -174,11 +174,13 @@ class CloudflareAccessMiddleware:
         *,
         protected_path_prefix: str = "/mcp",
         local_bearer_token_file: str | None = None,
+        event_pilot: bool = False,
     ) -> None:
         self._app = app
         self._verifier = verifier
         self._protected_path_prefix = protected_path_prefix
         self._local_bearer_token_file = local_bearer_token_file
+        self._event_pilot = event_pilot
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") != "http" or not str(scope.get("path", "")).startswith(
@@ -199,14 +201,18 @@ class CloudflareAccessMiddleware:
             supplied = authorization[7:] if authorization.startswith("Bearer ") else ""
             if supplied and hmac.compare_digest(supplied, expected):
                 state = scope.setdefault("state", {})
-                state["ordivon_access_principal"] = "principal:local-service:harness"
+                state["ordivon_access_principal"] = (
+                    "principal:local-service:events-pilot"
+                    if self._event_pilot
+                    else "principal:local-service:harness"
+                )
                 state["ordivon_access_issuer"] = "ordivon-local-service"
                 state["ordivon_access_verified_by_gateway"] = "local_service_bearer"
                 await self._app(scope, receive, send)
                 return
 
         assertion = headers.get("cf-access-jwt-assertion")
-        if not assertion:
+        if not assertion or self._verifier is None:
             logger.warning(
                 "Cloudflare Access assertion missing on protected path=%s",
                 scope.get("path"),

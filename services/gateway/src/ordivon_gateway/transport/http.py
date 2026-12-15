@@ -19,6 +19,7 @@ def build_http_app(
     public_origin: str | None,
     access_verifier: CloudflareAccessVerifier | None,
     local_bearer_token_file: str | None = None,
+    event_pilot: bool = False,
 ):
     allowed_hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
     allowed_origins = [
@@ -70,4 +71,5 @@ def build_http_app(
         access_verifier=access_verifier,
         path=path,
         local_bearer_token_file=local_bearer_token_file,
+        event_pilot=event_pilot,
     )
