@@ -54,7 +54,6 @@
       "required": [
         "gateId",
         "obligationDigest",
-        "verifierOwnerId",
         "verifierRef",
         "verifierClass",
         "nativeSpecificationRef",

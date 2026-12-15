@@ -598,3 +598,38 @@ def test_web_security_gate_runs_through_verification_obligation_r1() -> None:
     assert projection["reportedGateClosure"] is True
     assert projection["evidenceVerificationStanding"] == "UNKNOWN"
     assert projection["domainAcceptanceEstablished"] is False
+
+
+@pytest.mark.parametrize(
+    ("manifest_factory", "inputs", "adapter", "identifier"),
+    [
+        (
+            research_artifact_manifest,
+            _research_inputs,
+            research_artifact_gate,
+            "verifier:research-artifact-gate-r3",
+        ),
+        (web_security_manifest, _web_inputs, web_security_gate, "verifier:web-security-gate-r3"),
+    ],
+)
+def test_adapters_report_their_own_source_instead_of_echoing_an_arbitrary_pin(
+    manifest_factory, inputs, adapter, identifier
+):
+    import hashlib
+    import inspect
+
+    manifest = manifest_factory()
+    gate = manifest["gateRequirements"][0]
+    del gate["verifierOwnerId"]
+    source = Path(inspect.getfile(adapter)).read_bytes()
+    gate["verifierRef"] = {
+        "id": identifier,
+        "digest": "sha256:" + hashlib.sha256(source).hexdigest(),
+    }
+    args = inputs()
+    result = adapter(manifest, *args)
+    assert result["verifierRef"] == gate["verifierRef"]
+    assert result["standing"] == "SATISFIED" and "verifierOwnerId" not in result
+    gate["verifierRef"]["digest"] = _digest("foreign verifier")
+    with pytest.raises(CircuitContractError, match="reference mismatch"):
+        adapter(manifest, *args)

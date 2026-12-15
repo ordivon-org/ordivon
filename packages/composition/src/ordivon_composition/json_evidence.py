@@ -44,6 +44,22 @@ def parse_json_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
     return args
 
 
+def add_schema_command(sub: argparse._SubParsersAction, **schemas: Path) -> None:
+    parser = sub.add_parser("schema", help="Print all built-in JSON schemas or one named schema")
+    parser.add_argument("name", choices=tuple(schemas), nargs="?")
+    parser.set_defaults(schemas=schemas)
+
+
+def print_schema(args: argparse.Namespace) -> int:
+    value = (
+        _load_json(args.schemas[args.name])
+        if args.name is not None
+        else {name: _load_json(path) for name, path in args.schemas.items()}
+    )
+    print(json.dumps(value, sort_keys=True))
+    return 0
+
+
 class CircuitContractError(ValueError):
     pass
 

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .cognitive_circuit_r1 import (
+    MANIFEST_SCHEMA,
     CircuitContractError,
     _load_json,
     _load_json_value,
@@ -28,7 +29,14 @@ from .cognitive_circuit_r1 import (
     canonical_digest,
     compile_manifest,
 )
-from .json_evidence import JsonStdin
+from .json_evidence import (
+    JSON_INPUT_HELP,
+    JsonStdin,
+    add_schema_command,
+    json_operand,
+    parse_json_args,
+    print_schema,
+)
 from .verification_impact import _compare_validated_gate_source_scopes
 from .verification_impact import (
     _cyclic_proof_members as _cyclic_proof_members,
@@ -45,6 +53,7 @@ from .verification_impact import (
 from .verification_impact import (
     select_source_readset_impacts as select_source_readset_impacts,
 )
+from .verifier_identity import check_verifier, declared_verifier
 
 ROOT = Path(__file__).resolve().parent
 OBLIGATION_SET_SCHEMA = ROOT / "schemas" / "verification-obligation-set-v1.schema.json"
@@ -52,7 +61,7 @@ BINDING_SET_SCHEMA = ROOT / "schemas" / "verifier-binding-set-v1.schema.json"
 RESOLUTION_SCHEMA = ROOT / "schemas" / "verifier-resolution-v1.schema.json"
 
 
-def _load_git_source_delta(path: Path) -> dict[str, Any]:
+def _load_git_source_delta(path: Path | JsonStdin) -> dict[str, Any]:
     return _load_json(
         path,
         git_byte_path_fields=frozenset(
@@ -61,7 +70,7 @@ def _load_git_source_delta(path: Path) -> dict[str, Any]:
     )
 
 
-def _load_task_local_json_list(path: Path) -> list[Any]:
+def _load_task_local_json_list(path: Path | JsonStdin) -> list[Any]:
     """Reject ambiguous proof/unknown-ref input before impact selection.
 
     This reuses the existing Composition JSON admission primitives; caller
@@ -170,7 +179,7 @@ def _obligation_from_gate(
         "consumerStageId": gate["consumerStageId"],
         "assumption": gate["assumption"],
         "guarantee": gate["guarantee"],
-        "verifierOwnerId": gate["verifierOwnerId"],
+        **declared_verifier(gate),
         "supportScope": gate["supportScope"],
         "required": gate["required"],
         "requiredStanding": "SATISFIED",
@@ -288,8 +297,7 @@ def resolve_verifier_bindings(
         obligation = obligations[gate_id]
         if binding["obligationDigest"] != obligation["obligationDigest"]:
             raise CircuitContractError(f"verifier binding obligation digest mismatch: {gate_id}")
-        if binding["verifierOwnerId"] != obligation["verifierOwnerId"]:
-            raise CircuitContractError(f"verifier binding owner mismatch: {gate_id}")
+        check_verifier(obligation, binding, f"gate {gate_id} verifier binding")
         if binding["supportScope"] != obligation["supportScope"]:
             raise CircuitContractError(f"verifier binding support scope mismatch: {gate_id}")
 
@@ -297,7 +305,11 @@ def resolve_verifier_bindings(
             {
                 "gateId": gate_id,
                 "obligationDigest": obligation["obligationDigest"],
-                "verifierOwnerId": binding["verifierOwnerId"],
+                **(
+                    {"verifierOwnerId": binding["verifierOwnerId"]}
+                    if "verifierOwnerId" in binding
+                    else {}
+                ),
                 "verifierRef": dict(binding["verifierRef"]),
                 "verifierClass": binding["verifierClass"],
                 "nativeSpecificationRef": (
@@ -319,7 +331,7 @@ def resolve_verifier_bindings(
         for gate_id, obligation in obligations.items()
         if not obligation["required"] and gate_id not in bindings
     )
-    # An empty set of required gates cannot witness any verified cross-owner
+    # An empty set of required gates cannot witness any verified stage
     # contract. Binding completeness is an evidence claim, not vacuous truth.
     required_ids = {gate_id for gate_id, item in obligations.items() if item["required"]}
     mechanical_resolution = bool(required_ids) and not missing_required
@@ -778,28 +790,35 @@ def project_goal_navigation(
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(epilog=JSON_INPUT_HELP)
     sub = parser.add_subparsers(dest="command", required=True)
+    add_schema_command(
+        sub,
+        manifest=MANIFEST_SCHEMA,
+        obligations=OBLIGATION_SET_SCHEMA,
+        bindings=BINDING_SET_SCHEMA,
+        resolution=RESOLUTION_SCHEMA,
+    )
 
     compile_parser = sub.add_parser("compile-obligations")
-    compile_parser.add_argument("manifest", type=Path)
+    compile_parser.add_argument("manifest", type=json_operand)
 
     resolve_parser = sub.add_parser("resolve-bindings")
-    resolve_parser.add_argument("obligation_set", type=Path)
-    resolve_parser.add_argument("binding_set", type=Path)
+    resolve_parser.add_argument("obligation_set", type=json_operand)
+    resolve_parser.add_argument("binding_set", type=json_operand)
 
     observed_parser = sub.add_parser("impact-observations")
-    observed_parser.add_argument("previous_observations", type=Path)
-    observed_parser.add_argument("current_observations", type=Path)
-    observed_parser.add_argument("task_local_graph", type=Path)
+    observed_parser.add_argument("previous_observations", type=json_operand)
+    observed_parser.add_argument("current_observations", type=json_operand)
+    observed_parser.add_argument("task_local_graph", type=json_operand)
 
     impact_parser = sub.add_parser("select-impact")
-    impact_parser.add_argument("git_source_delta", type=Path)
-    impact_parser.add_argument("obligations", type=Path)
+    impact_parser.add_argument("git_source_delta", type=json_operand)
+    impact_parser.add_argument("obligations", type=json_operand)
     # A caller-supplied JSON report is not native Git evidence. Verify it
     # against the exact immutable source cuts before using it for scheduling.
     impact_parser.add_argument("--repo", type=Path, required=True)
-    impact_parser.add_argument("--unknown-refs", type=Path)
+    impact_parser.add_argument("--unknown-refs", type=json_operand)
     for command in (impact_parser, observed_parser):
         command.add_argument(
             "--actions-only",
@@ -807,19 +826,19 @@ def _parser() -> argparse.ArgumentParser:
             help="Show only goal actions, never proof acceptance",
         )
         command.add_argument(
-            "--goal-alternatives", type=Path, help="OR of AND groups of obligation IDs"
+            "--goal-alternatives", type=json_operand, help="OR of AND groups of obligation IDs"
         )
 
     readset_parser = sub.add_parser("impact-readsets")
-    readset_parser.add_argument("git_source_delta", type=Path)
-    readset_parser.add_argument("source_readset_evidence", type=Path)
+    readset_parser.add_argument("git_source_delta", type=json_operand)
+    readset_parser.add_argument("source_readset_evidence", type=json_operand)
     readset_parser.add_argument("--repo", type=Path, required=True)
 
     manifest_parser = sub.add_parser("impact-manifests")
-    manifest_parser.add_argument("previous_manifest", type=Path)
-    manifest_parser.add_argument("current_manifest", type=Path)
-    manifest_parser.add_argument("--previous-bindings", type=Path)
-    manifest_parser.add_argument("--current-bindings", type=Path)
+    manifest_parser.add_argument("previous_manifest", type=json_operand)
+    manifest_parser.add_argument("current_manifest", type=json_operand)
+    manifest_parser.add_argument("--previous-bindings", type=json_operand)
+    manifest_parser.add_argument("--current-bindings", type=json_operand)
     manifest_parser.add_argument("--git-repo", type=Path)
     manifest_parser.add_argument("--previous-sourcecut")
     manifest_parser.add_argument("--current-sourcecut")
@@ -828,7 +847,9 @@ def _parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     parser = _parser()
-    args = parser.parse_args()
+    args = parse_json_args(parser)
+    if args.command == "schema":
+        return print_schema(args)
     if getattr(args, "actions_only", False) and not args.goal_alternatives:
         parser.error("--actions-only requires --goal-alternatives")
     try:
@@ -850,6 +871,10 @@ def main() -> int:
                     "Git source mode requires repository and both exact commits"
                 )
             if all(requested):
+                if isinstance(args.previous_manifest, JsonStdin) or isinstance(
+                    args.current_manifest, JsonStdin
+                ):
+                    raise CircuitContractError("Git source mode requires two repository paths")
                 before, before_source = _immutable_git_manifest(
                     args.git_repo, args.previous_sourcecut, args.previous_manifest
                 )

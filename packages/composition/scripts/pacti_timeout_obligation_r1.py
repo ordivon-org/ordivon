@@ -216,7 +216,7 @@ def run(spec: dict[str, Any]) -> dict[str, Any]:
         "circuitId": manifest["circuitId"],
         "manifestDigest": obligations["circuitRef"]["digest"],
         "gateId": gate["id"],
-        "verifierOwnerId": gate["verifierOwnerId"],
+        "verifierRef": dict(bindings["bindings"][0]["verifierRef"]),
         "standing": standing,
         "evidenceRefs": [
             f"pacti-provider:{bindings['bindings'][0]['verifierRef']['digest']}",

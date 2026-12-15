@@ -207,11 +207,66 @@ def test_distinct_producers_cannot_implicitly_merge_at_one_consumer_input() -> N
     assert compiled["stageOrder"][-1] == "stage:artifact"
 
 
-def test_cross_owner_gate_cannot_collapse_to_one_owner() -> None:
+@pytest.mark.parametrize("left", [None, "research", "artifact"])
+@pytest.mark.parametrize("right", [None, "research", "artifact"])
+def test_stage_dependencies_are_independent_of_optional_labels(left, right) -> None:
     manifest = valid_manifest()
-    manifest["stages"][1]["ownerId"] = "research"
+    original = compile_manifest(manifest)
+    stale = gate_result(manifest)
+    for stage, label in zip(manifest["stages"], (left, right), strict=True):
+        if label is None:
+            del stage["ownerId"]
+        else:
+            stage["ownerId"] = label
+    del manifest["capabilityBindings"][0]["ownerId"]
+    compiled = compile_manifest(manifest)
+    for field in ("stageOrder", "requiredGateIds", "capabilityBindingIds"):
+        assert compiled[field] == original[field]
+    with pytest.raises(CircuitContractError, match="manifest digest"):
+        evaluate_gate_results(manifest, [stale])
+    assert evaluate_gate_results(manifest, [])["reportedGateClosure"] is False
+    projection = evaluate_gate_results(manifest, [gate_result(manifest)])
+    assert projection["reportedGateClosure"] is True
+    assert projection["mechanicalClosure"] is False
+    assert projection["domainAcceptanceEstablished"] is False
+    gate = manifest["gateRequirements"][0]
+    gate["consumerStageId"] = gate["producerStageId"]
+    with pytest.raises(CircuitContractError, match="stage boundary"):
+        validate_manifest(manifest)
+    gate["consumerStageId"] = manifest["stages"][1]["id"]
+    manifest["edges"] = []
+    manifest["stages"][1]["dependsOn"] = []
+    with pytest.raises(CircuitContractError, match="dependency"):
+        validate_manifest(manifest)
 
-    with pytest.raises(CircuitContractError, match="must cross an owner boundary"):
+
+def test_result_cannot_substitute_a_label_for_a_verifier_reference() -> None:
+    manifest = valid_manifest()
+    gate = manifest["gateRequirements"][0]
+    ref = {"id": "verifier:claims", "digest": _digest("verifier")}
+    gate["verifierRef"] = ref
+    with pytest.raises(CircuitContractError, match="schema violation"):
+        validate_manifest(manifest)
+    del gate["verifierOwnerId"]
+    legacy = gate_result(manifest)
+    with pytest.raises(CircuitContractError, match="mismatch"):
+        evaluate_gate_results(manifest, [legacy])
+    pinned = {**legacy, "verifierRef": ref}
+    with pytest.raises(CircuitContractError, match="schema violation"):
+        evaluate_gate_results(manifest, [pinned])
+    del pinned["verifierOwnerId"]
+    result = evaluate_gate_results(manifest, [pinned])
+    assert result["reportedGateClosure"] and result["evidenceVerificationStanding"] == "UNKNOWN"
+    for change in [
+        {"id": "verifier:other"},
+        {"digest": _digest("changed")},
+        {"digest": False},
+        {"extra": "x"},
+    ]:
+        with pytest.raises(CircuitContractError):
+            evaluate_gate_results(manifest, [{**pinned, "verifierRef": {**ref, **change}}])
+    del gate["verifierRef"]
+    with pytest.raises(CircuitContractError, match="schema violation"):
         validate_manifest(manifest)
 
 

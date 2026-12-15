@@ -3,6 +3,26 @@
   "$id": "urn:ordivon:schema:composition-gate-result:v1",
   "title": "Composition Gate Result v1",
   "description": "A verifier-owned bounded result for one task-local composition obligation. SATISFIED means only that the named assumption/guarantee obligation was discharged within the recorded support scope; it never establishes domain completion.",
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*(?![\\s\\S])"
+    },
+    "boundRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "digest"],
+      "properties": {
+        "id": { "$ref": "#/$defs/identifier" },
+        "digest": { "$ref": "#/$defs/sha256" }
+      }
+    }
+  },
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -11,11 +31,14 @@
     "circuitId",
     "manifestDigest",
     "gateId",
-    "verifierOwnerId",
     "standing",
     "evidenceRefs",
     "supportScope",
     "nonClaims"
+  ],
+  "oneOf": [
+    { "required": ["verifierRef"] },
+    { "required": ["verifierOwnerId"] }
   ],
   "properties": {
     "schemaVersion": { "const": 1 },
@@ -26,6 +49,7 @@
       "pattern": "^sha256:[0-9a-f]{64}(?![\\s\\S])"
     },
     "gateId": { "type": "string", "minLength": 1 },
+    "verifierRef": { "$ref": "#/$defs/boundRef" },
     "verifierOwnerId": { "type": "string", "minLength": 1 },
     "standing": { "enum": ["SATISFIED", "UNSATISFIED", "UNKNOWN"] },
     "evidenceRefs": {

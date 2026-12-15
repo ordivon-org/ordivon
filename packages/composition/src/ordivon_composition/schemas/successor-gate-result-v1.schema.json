@@ -11,12 +11,15 @@
     "contractId",
     "contractDigest",
     "gateId",
-    "verifierOwnerId",
     "standing",
     "anchorRefIds",
     "evidenceRefs",
     "supportScope",
     "nonClaims"
+  ],
+  "oneOf": [
+    { "required": ["verifierRef"] },
+    { "required": ["verifierOwnerId"] }
   ],
   "properties": {
     "schemaVersion": { "const": 1 },
@@ -24,6 +27,7 @@
     "contractId": { "$ref": "#/$defs/identifier" },
     "contractDigest": { "$ref": "#/$defs/sha256" },
     "gateId": { "$ref": "#/$defs/identifier" },
+    "verifierRef": { "$ref": "#/$defs/boundRef" },
     "verifierOwnerId": { "$ref": "#/$defs/identifier" },
     "standing": {
       "enum": ["SATISFIED", "UNSATISFIED", "UNKNOWN"]
@@ -71,6 +75,15 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*(?![\\s\\S])"
+    },
+    "boundRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "digest"],
+      "properties": {
+        "id": { "$ref": "#/$defs/identifier" },
+        "digest": { "$ref": "#/$defs/sha256" }
+      }
     }
   }
 }

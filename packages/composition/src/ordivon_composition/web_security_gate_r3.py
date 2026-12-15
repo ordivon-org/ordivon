@@ -23,6 +23,9 @@ from ordivon_composition import (
 from ordivon_composition.cross_domain_binding_r3 import resolve_repo_file, validate_binding
 
 from .cognitive_circuit_r1 import _load_json
+from .verifier_identity import SourceVerifier
+
+VERIFIER = SourceVerifier("verifier:web-security-gate-r3", Path(__file__))
 
 
 def _read(path: Path) -> str:
@@ -156,7 +159,7 @@ def build_gate_result(
         "circuitId": manifest["circuitId"],
         "manifestDigest": compiled["manifestDigest"],
         "gateId": gate_id,
-        "verifierOwnerId": gate["verifierOwnerId"],
+        **VERIFIER.result_fields(gate),
         "standing": standing,
         "evidenceRefs": [
             f"r3-binding:{canonical_digest(binding)}",
@@ -179,6 +182,7 @@ def build_gate_result(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    VERIFIER.add_argument(parser)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("binding", type=Path)
     parser.add_argument("--repo-root", type=Path, required=True)

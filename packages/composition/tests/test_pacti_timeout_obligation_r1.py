@@ -40,6 +40,8 @@ def _spec() -> dict:
 
 
 def test_pacti_timeout_spec_builds_exact_obligation_and_binding() -> None:
+    from ordivon_composition import canonical_digest
+
     spec = _spec()
     validate_spec(spec)
     manifest = build_manifest(spec)
@@ -48,6 +50,19 @@ def test_pacti_timeout_spec_builds_exact_obligation_and_binding() -> None:
     resolution = resolve_verifier_bindings(obligations, bindings)
 
     assert obligations["requiredGateIds"] == ["gate:pacti-timeout-contract"]
+    for item in (
+        manifest["gateRequirements"][0],
+        obligations["obligations"][0],
+        bindings["bindings"][0],
+        resolution["resolvedBindings"][0],
+    ):
+        assert "verifierOwnerId" not in item
+        assert item["verifierRef"] == {
+            "id": "provider:pacti:0.3.1",
+            "digest": canonical_digest(
+                {"project": "pacti-org/pacti", "package": "pacti", "version": "0.3.1"}
+            ),
+        }
     assert bindings["bindings"][0]["verifierClass"] == "contract-algebra"
     assert bindings["bindings"][0]["nativeSpecificationRef"]["id"] == spec["id"]
     assert resolution["standing"] == "VERIFIER_BINDINGS_RESOLVED"
@@ -337,7 +352,14 @@ def test_agent_cli_keeps_existing_frozen_spec_entrypoint() -> None:
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
-    assert json.loads(completed.stdout)["kind"] == "ordivon.verification-obligation-pacti-shadow-r2"
+    record = json.loads(completed.stdout)
+    assert record["kind"] == "ordivon.verification-obligation-pacti-shadow-r2"
+    assert (
+        record["gateResult"]["verifierRef"]
+        == record["resolution"]["resolvedBindings"][0]["verifierRef"]
+    )
+    assert "verifierOwnerId" not in record["gateResult"]
+    assert record["projection"]["mechanicalClosure"] is False
 
 
 @pytest.mark.parametrize(

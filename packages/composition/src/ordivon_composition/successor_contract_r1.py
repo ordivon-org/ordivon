@@ -21,6 +21,14 @@ from .cognitive_circuit_r1 import (
     _validate_schema,
     canonical_digest,
 )
+from .json_evidence import (
+    JSON_INPUT_HELP,
+    add_schema_command,
+    json_operand,
+    parse_json_args,
+    print_schema,
+)
+from .verifier_identity import check_verifier
 
 ROOT = Path(__file__).resolve().parent
 CONTRACT_SCHEMA = ROOT / "schemas" / "successor-contract-v1.schema.json"
@@ -155,8 +163,7 @@ def validate_successor_gate_result(
     gate = gates.get(result["gateId"])
     if gate is None:
         raise CircuitContractError(f"unknown successor gate result: {result['gateId']}")
-    if result["verifierOwnerId"] != gate["verifierOwnerId"]:
-        raise CircuitContractError(f"gate {result['gateId']} verifier owner mismatch")
+    check_verifier(gate, result, f"gate {result['gateId']} verifier")
     if result["supportScope"] != gate["supportScope"]:
         raise CircuitContractError(f"gate {result['gateId']} support scope mismatch")
     if set(result["anchorRefIds"]) != set(gate["anchorRefIds"]):
@@ -244,21 +251,24 @@ def evaluate_successor_gates(
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(epilog=JSON_INPUT_HELP)
     sub = parser.add_subparsers(dest="command", required=True)
+    add_schema_command(sub, contract=CONTRACT_SCHEMA, result=GATE_SCHEMA)
 
     compile_parser = sub.add_parser("compile")
-    compile_parser.add_argument("contract", type=Path)
+    compile_parser.add_argument("contract", type=json_operand)
 
     verify_parser = sub.add_parser("verify-gates")
-    verify_parser.add_argument("contract", type=Path)
-    verify_parser.add_argument("results", nargs="*", type=Path)
+    verify_parser.add_argument("contract", type=json_operand)
+    verify_parser.add_argument("results", nargs="*", type=json_operand)
 
     return parser
 
 
 def main() -> int:
-    args = _parser().parse_args()
+    args = parse_json_args(_parser())
+    if args.command == "schema":
+        return print_schema(args)
     try:
         contract = _load_json(args.contract)
         if args.command == "compile":
