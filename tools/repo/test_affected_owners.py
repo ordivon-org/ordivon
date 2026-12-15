@@ -883,15 +883,19 @@ class AffectedOwnersTests(unittest.TestCase):
         )
         self.assertEqual(self.names("docs/agent-skills-example.md"), [])
 
-    def test_relocated_knowledge_selects_existing_next_consumer(self) -> None:
-        self.assertEqual(
-            self.names("catalogs/knowledge/lessons/temporal-durable-execution-kernel.md"),
-            ["//packages/composition"],
-        )
-        self.assertEqual(
-            self.queue_tasks("catalogs/knowledge/graphs/ordivon-agent-birth-r1.json"),
-            ["//packages/composition:verify"],
-        )
+    def test_knowledge_catalog_selects_the_actual_study_reader(self) -> None:
+        for path in (
+            "lessons/temporal-durable-execution-kernel.md",
+            "graphs/ordivon-agent-birth-r1.json",
+            "evidence/analysis/removed.json",
+            "evidence/acceptance/added.json",
+        ):
+            with self.subTest(path=path):
+                source = "catalogs/knowledge/" + path
+                self.assertEqual(self.names(source), ["//catalogs/capabilities"])
+                self.assertEqual(self.queue_tasks(source), ["capability-catalog:verify"])
+                self.assertEqual(self.names(source + ".bak"), [])
+        self.assertEqual(self.names("catalogs/knowledge/README.md"), [])
         self.assertEqual(self.names("catalogs/unknown.md"), [])
 
     def test_runtime_release_workflow_selects_actual_runtime_verifier(self) -> None:
@@ -1028,11 +1032,13 @@ class AffectedOwnersTests(unittest.TestCase):
         self.assertIn("//packages/composition:verify", history["queueVerifyTasks"])
         self.assertNotIn("formal:verify", history["queueVerifyTasks"])
 
-    def test_repo_inventory_producer_is_covered_by_unconditional_root_ci(self) -> None:
-        # convergence_plan imports this module; the canonical root suite
-        # already runs test_convergence_plan before affected-owner selection.
-        self.assertEqual(self.names("tools/repo/exhaustive_coverage.py"), [])
-        self.assertEqual(self.queue_tasks("tools/repo/exhaustive_coverage.py"), [])
+    def test_repo_inventory_reference_selects_only_its_catalog_consumer(self) -> None:
+        # The Worktrunk candidate checks that this path still exists, even
+        # though the historical blob itself is read at its original commit.
+        path = "tools/repo/exhaustive_coverage.py"
+        self.assertEqual(self.names(path), ["//catalogs/capabilities"])
+        self.assertEqual(self.queue_tasks(path), ["capability-catalog:verify"])
+        self.assertEqual(self.names(path + ".bak"), [])
         self.assertEqual(self.names("tools/repo/README.md"), [])
         self.assertEqual(self.names("tools/repo/test_source_history_legos.py"), [])
 

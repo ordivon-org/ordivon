@@ -86,6 +86,14 @@ def read_projections(oids: list[bytes], cache: dict[bytes, tuple]) -> None:
                 child.wait()
 
 
+def record_tree(revision: str) -> bytes:
+    if not REVISION.fullmatch(revision):
+        raise ValueError("Git source revision must be an explicit hexadecimal commit")
+    # Compare the exact Git entry, including mode and tree identity. A failed
+    # lookup raises. An absent directory is distinct from an existing entry.
+    return git("ls-tree", "-z", revision, "--", RECORDS.rstrip("/"))
+
+
 def registered_at(
     revision: str, *, cache: dict[bytes, tuple] | None = None
 ) -> dict[str, dict]:
@@ -147,6 +155,9 @@ def main() -> int:
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
     args = parser.parse_args()
+    if record_tree(args.base) == record_tree(args.head):
+        print("Authority registration tree unchanged")
+        return 0
     cache: dict[bytes, tuple] = {}
     before = registered_at(args.base, cache=cache)
     after = registered_at(args.head, cache=cache)

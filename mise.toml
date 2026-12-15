@@ -67,9 +67,6 @@ python3 -m unittest tools/repo/test_install_verified_cargo_deny.py
 python3 -m unittest discover -s tools/repo -p 'test_source_history_*.py'
 python3 -m unittest tools.repo.test_source_content_facets
 python3 -m unittest tools.repo.test_exhaustive_coverage.PythonStaticConsumerFrontierTests tools.repo.test_exhaustive_coverage.ExactGitCrossFormatReferenceTests tools.repo.test_exhaustive_coverage.CrossScopeLexicalHintsTests
-python3 -m unittest discover -s catalogs/capabilities/tests -p 'test_external_capability_evaluation.py'
-uv run --with check-jsonschema==0.38.0 check-jsonschema --schemafile catalogs/capabilities/schemas/external-capability-candidate-r1.schema.json catalogs/capabilities/evidence/worktrunk-candidate-20261106.json
-python3 catalogs/capabilities/scripts/check_external_candidate_references.py catalogs/capabilities/evidence/worktrunk-candidate-20261106.json
 uv run --with pyyaml==6.0.3 python -m unittest tools/repo/test_formal_source_contract.py tools/repo/test_dependency_update_ownership.py
 python3 -m unittest tools/repo/test_workspace_ready.py
 python3 -m unittest discover -s tools/repo -p 'test_pr_queue_observation.py'
@@ -79,7 +76,7 @@ python3 tools/repo/test_ci_owner_shards.py
 python3 tools/repo/test_convergence_plan.py
 python3 tools/repo/test_owner_boundaries.py
 python3 tools/repo/check_owner_boundaries.py
-env -u PYTEST_ADDOPTS -u PYTEST_PLUGINS -u PYTEST_DISABLE_PLUGIN_AUTOLOAD uv run --with pyyaml==6.0.3 --with pytest==9.1.1 --with jsonschema==4.26.0 --with "hypothesis>=6,<7" python -m pytest --disable-plugin-autoload -p hypothesispytest -o addopts= -q tools/repo/test_verification_properties.py tools/repo/test_structure_r2.py tools/repo/test_architecture_docs.py tools/repo/test_issue_owner_registration.py tools/repo/test_lego_graph_*.py tools/repo/test_evidence_validity.py tests/catalogs/test_research_tool_and_mechanical_component_contracts.py studies/data-lifecycle/tests
+env -u PYTEST_ADDOPTS -u PYTEST_PLUGINS -u PYTEST_DISABLE_PLUGIN_AUTOLOAD uv run --with pyyaml==6.0.3 --with pytest==9.1.1 --with jsonschema==4.26.0 --with "hypothesis>=6,<7" python -m pytest --disable-plugin-autoload -p hypothesispytest -o addopts= -q tools/repo/test_verification_properties.py tools/repo/test_structure_r2.py tools/repo/test_architecture_docs.py tools/repo/test_issue_owner_registration.py tools/repo/test_lego_graph_*.py tools/repo/test_evidence_validity.py tests/catalogs/test_research_tool_and_mechanical_component_contracts.py
 mise run repo:integration:test
 uv run --with pyyaml==6.0.3 python -m unittest tools/repo/test_github_governance.py tools/repo/test_github_governance_modules.py
 uv run --with pyyaml==6.0.3 python tools/repo/check_github_governance.py
@@ -116,9 +113,32 @@ depends = ["//catalogs/authorities:verify"]
 [tasks."capability-catalog:verify"]
 sources = [
   "./**/*",
-  "../../packages/composition/uv.lock",
-  "../../tools/repo/source_content_facets.py",
+  "../../.agents/skills/skill-supply-chain-audit/SKILL.md",
+  "../../capabilities/artifact/docs/ARTIFACT_CAPABILITY_DECOMPOSITION_WAVE_A*.md",
+  "../../capabilities/artifact/docs/ARTIFACT_REDECOMPOSITION_R1.md",
+  "../../capabilities/media/research/expression/*.md",
+  "../../capabilities/preservation/docs/creative-preservation-external-composition-r1.md",
+  "../../capabilities/preservation/docs/creative-preservation-standards-migration-r8.md",
+  "../../catalogs/knowledge/evidence/acceptance/*.json",
+  "../../catalogs/knowledge/evidence/analysis/*.json",
+  "../../catalogs/knowledge/graphs/*.json",
+  "../../catalogs/knowledge/lessons/*.md",
+  "../../domains/finance/docs/ORDIVON_CAPITAL_EXTERNAL_OWNER_CENSUS_R1.md",
+  "../../packages/composition/docs/SUCCESSOR_CONTRACT_R1.md",
   "../../packages/composition/pyproject.toml",
+  "../../packages/composition/uv.lock",
+  "../../platform/network/docs/DECISION_MATRIX.md",
+  "../../platform/workstation/workstation/playwright_cli_binding.py",
+  "../../profiles/research/tool-qualification/TOOL_QUALIFICATION_R1.md",
+  "../../profiles/research/tool-qualification/examples/*.json",
+  "../../services/harness/docs/BROWSER_CAPABILITY_ROUTER_R1.md",
+  "../../services/harness/docs/BROWSER_DECISION_PROVIDER_DUEL_R1.md",
+  "../../services/harness/docs/LAYA_ARCHITECTURE_DUEL_R1.md",
+  "../../services/runtime/crates/ordivon-runtime-core/src/universal/workspace/close_recovery.rs",
+  "../../services/runtime/crates/ordivon-runtime-core/src/universal/workspace/paths_git.rs",
+  "../../services/runtime/crates/ordivon-runtime-core/src/universal/workspace/records.rs",
+  "../../tools/repo/exhaustive_coverage.py",
+  "../../tools/repo/source_content_facets.py",
 ]
 outputs = []
 cache = { enabled = false }
@@ -126,6 +146,9 @@ dir = "catalogs/capabilities"
 run = """
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+uv run --project catalogs/capabilities --locked check-jsonschema --schemafile catalogs/capabilities/schemas/external-capability-candidate-r1.schema.json catalogs/capabilities/evidence/worktrunk-candidate-20261106.json
+uv run --project catalogs/capabilities --locked python3 catalogs/capabilities/scripts/check_external_candidate_references.py catalogs/capabilities/evidence/worktrunk-candidate-20261106.json
+uv run --project catalogs/capabilities --locked python catalogs/capabilities/ele/studies.py plan
 uv run --project catalogs/capabilities --locked python -m pytest -q catalogs/capabilities/tests
 cd packages/composition
 uv lock --check --offline

@@ -7,7 +7,6 @@ opa = "1.21.4"
 sources = [
   "../../tools/repo/source_history_legos.py",
   "../../tools/repo/source_content_facets.py",
-  "../../catalogs/knowledge/**",
 ]
 outputs = []
 cache = { enabled = false }
