@@ -723,6 +723,27 @@ class FormalTraceContractTests(unittest.TestCase):
                 trace, invariants, source_cut="HEAD"
             )
 
+    def test_operator_wake_v2_never_becomes_a_compiler_witness(self):
+        trace, invariants = manifests()
+        migration = "services/runtime/sql/pg_wake_v2.sql"
+        original_wake = "services/runtime/sql/pg_wake_v1.sql"
+        with self.assertRaisesRegex(ValueError, "operator-managed migration"):
+            self.module.project_proving_test_source_readsets(
+                trace, invariants, compiler_inputs={migration}, profile="pg"
+            )
+        result = self.module.project_proving_test_source_impact(
+            trace, invariants, {migration}, compiler_inputs={original_wake}, profile="pg"
+        )
+        self.assertEqual(result["unindexedRuntimeChanges"], [migration])
+        self.assertTrue(all(x["standing"] == "UNKNOWN" for x in result["standingByWitness"]))
+        self.assertFalse(result["proofReuseAdmissible"])
+        self.assertTrue(any(migration in line and "independent native" in line
+                            and "SQL_MIGRATION_NOT_IN_COMPILER_INPUTS" in line
+                            and "repo:sql:verify" in line and "test_native_wake_transport" in line
+                            for line in result["nonClaims"]))
+        self.assertTrue(all(original_wake in x["sourcePaths"]
+                            for x in result["sourceReadsetEvidence"]["items"]))
+
     def test_runtime_formal_source_impact_is_selective_for_exact_test_file(self):
         trace, invariants = manifests()
         changed = {"services/runtime/crates/ordivon-runtime-core/src/runtime/execution_provider.rs"}
@@ -831,6 +852,7 @@ class FormalTraceContractTests(unittest.TestCase):
             wake.parent.mkdir()
             wake.write_bytes(b"SELECT 1;")
             (wake.parent / "pg_wake_pilot_v1.sql").write_bytes(wake.read_bytes())
+            (wake.parent / "pg_wake_v2.sql").write_bytes(wake.read_bytes())
             (rust.parent / "pg_admission/live_pg_tests").mkdir(parents=True)
             units = root / "packaging/systemd"
             units.mkdir(parents=True)
@@ -948,6 +970,9 @@ class FormalTraceContractTests(unittest.TestCase):
                     with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "outside"):
                         depfile.write_text(wake_rules.replace(wake_input, invalid), encoding="utf-8")
                         self.module._native_libtest_depfile_receipt(bin_path, sha)
+                depfile.write_text(wake_rules.replace("pg_wake_v1.sql", "pg_wake_v2.sql"), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "operator-managed migration"):
+                    self.module._native_libtest_depfile_receipt(bin_path, sha)
                 # Real PG rustc emits both a relative include and an
                 # absolute include of the same tracked SQL blob.
                 doubled_inputs = [*native_inputs, absolute_sql]

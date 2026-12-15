@@ -51,6 +51,8 @@ REQUIRED_MODEL_BINDINGS = {
     "RuntimeDispatch.HeldOrphanIsFenced",
 }
 REQUIRED_RUNTIME_INVARIANT_BINDINGS = {"I05", "I11"}
+PG_WAKE_V2_OPERATOR_MIGRATION = "services/runtime/sql/pg_wake_v2.sql"
+
 
 # The PG-native slice observes bounded contracts, not full model refinement.
 # Keep one verifier; the original trace remains the explicit legacy slice.
@@ -729,6 +731,8 @@ def _native_libtest_depfile_receipt(executable: Path, source_head: str) -> dict[
             relative = os.path.normpath(name)
         else:
             raise ValueError("compiler dependency outside accepted Runtime source")
+        if "services/runtime/" + relative == PG_WAKE_V2_OPERATOR_MIGRATION:
+            raise ValueError("operator-managed migration is outside Rust compiler witness authority")
         absolute = ROOT / relative
         # The native dispatcher binds these two committed unit files with
         # include_bytes!. They are real compiler inputs, not arbitrary
@@ -961,6 +965,8 @@ def project_proving_test_source_readsets(
             for path in compiler_inputs
         ):
             raise ValueError("compiler inputs must be normalized Runtime Git source paths")
+        if PG_WAKE_V2_OPERATOR_MIGRATION in compiler_inputs:
+            raise ValueError("operator-managed migration cannot qualify as a Rust compiler input")
         # One common Cargo libtest binary hosts all named Rust witnesses.
         # This establishes additional positive source edges only.
         for files in readsets.values():
@@ -1077,7 +1083,15 @@ def project_proving_test_source_impact(
             "Declared source readsets are not demonstrated complete Rust build/runtime dependency closures.",
             "A no-hit Runtime source change is UNKNOWN even if its path is indexed by another witness; shared Rust callees are not exhaustively indexed.",
             "Changes outside Runtime are outside this projection's verified dependency scope.",
-        ],
+        ] + (
+            [
+                "SQL_MIGRATION_NOT_IN_COMPILER_INPUTS: "
+                f"{PG_WAKE_V2_OPERATOR_MIGRATION} requires independent native migration and transport evidence: "
+                "run repo:sql:verify and the Gateway test_native_wake_transport/test_native_wake_producer physical fixtures; "
+                "no Rust formal witness coverage is inferred."
+            ]
+            if PG_WAKE_V2_OPERATOR_MIGRATION in unindexed else []
+        ),
     }
 
 

@@ -6,12 +6,13 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import tempfile
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -27,7 +28,14 @@ from .webhook import callback_host, post_https, signed_headers, signing_key
 
 TOPIC = "topic:gateway:attention"
 NAME = "ordivon.attention_required"
+_catalog_log = logging.getLogger(__name__ + ".catalog")
 Post = Callable[[str, bytes, dict[str, str]], Awaitable[tuple[int, bytes]]]
+
+
+def _observe_catalog(phase: str, count: int | Literal["not-returned"]) -> None:
+    """Best-effort wire metadata only; a broken log sink cannot change MCP."""
+    with suppress(Exception):
+        _catalog_log.info("mcp_events phase=%s count=%s", phase, count)
 
 
 class Closed(BaseModel):
@@ -220,6 +228,11 @@ class EventBridge:
             result = await call_next(ctx)
             if EventPermission.identity(ctx, self.ingress) is not None:
                 result["capabilities"]["events"] = {}
+            # Discover counts advertised Events capabilities, not event definitions.
+            capabilities = result.get("capabilities")
+            _observe_catalog(
+                method, int(isinstance(capabilities, dict) and "events" in capabilities)
+            )
             return result
         if (
             method not in ("events/list", "events/subscribe", "events/unsubscribe")
@@ -228,15 +241,19 @@ class EventBridge:
             return await call_next(ctx)
         owner = EventPermission.identity(ctx, self.ingress)
         if owner is None:
+            if method == "events/list":
+                _observe_catalog("events/list:unbound", "not-returned")
             raise MCPError(-32003, "Verified ingress required")
         params = dict(ctx.params or {})
         params.pop("_meta", None)
         if method == "events/list":
             if params not in ({}, {"cursor": None}):
+                _observe_catalog("events/list:invalid_shape", "not-returned")
                 raise MCPError(-32602, "Invalid cursor")
             if not await self._allowed(owner, method):
+                _observe_catalog("events/list", 0)
                 return {"events": []}
-            return {
+            result = {
                 "events": [
                     {
                         "name": NAME,
@@ -247,6 +264,8 @@ class EventBridge:
                     }
                 ]
             }
+            _observe_catalog("events/list", len(result["events"]))
+            return result
         try:
             spec = (Subscribe if method == "events/subscribe" else Unsubscribe).model_validate(
                 params
@@ -321,14 +340,18 @@ class EventBridge:
         }
 
     async def deliver(
-        self, event: Mapping[str, Any], current: Callable[[], Awaitable[bool]] | None = None
+        self,
+        event: Mapping[str, Any],
+        current: Callable[[], Awaitable[bool]] | None = None,
+        *,
+        begin_send: Callable[[], Awaitable[bool]] | None = None,
     ) -> dict[str, str]:
-        """Report transport only. At-least-once after a crash; no business acknowledgement."""
+        """Report transport only; a durable claim never retries an ambiguous POST."""
         message = Event.model_validate(event)
         body = message.encode()
         digest = hashlib.sha256(body).hexdigest()
         first = None
-        for delay in (0, 1, 2):
+        for delay in (0,) if begin_send is not None else (0, 1, 2):
             if delay:
                 await asyncio.sleep(delay)
             async with self._lock:
@@ -336,9 +359,8 @@ class EventBridge:
                 if not sub or (first and sub.id != first):
                     return {first: "expired"} if first else {}
                 first = sub.id
-                if not await self._allowed(
-                    IngressIdentity(sub.principal, sub.issuer), "events/deliver", sub.id
-                ):
+                owner = IngressIdentity(sub.principal, sub.issuer)
+                if not await self._allowed(owner, "events/deliver", sub.id):
                     return {sub.id: "denied"}
                 if current is not None and not await current():
                     return {sub.id: "fenced"}
@@ -350,6 +372,18 @@ class EventBridge:
                 if sub.old_secret and time.time() < sub.rotate_until:
                     keys.append(sub.old_secret)
                 headers = signed_headers(sub.id, message.eventId, body, keys)
+                if begin_send is not None:
+                    if not await begin_send():
+                        return {sub.id: "fenced"}
+                    # A committed send fence is not proof of a network effect.
+                    if sub.expires <= time.time():
+                        return {sub.id: "expired"}
+                    # Refresh the same exact permission after awaiting the fence.
+                    # This narrows, but cannot make revocation and POST atomic.
+                    if not await self._allowed(owner, "events/deliver", sub.id):
+                        return {sub.id: "denied"}
+                    if sub.expires <= time.time():
+                        return {sub.id: "expired"}
                 try:
                     async with asyncio.timeout(5):
                         code, _ = await self._post(sub.url, body, headers)
@@ -376,6 +410,8 @@ async def deliver_claim(
     bridge: EventBridge,
     row: Mapping[str, Any],
     current: Callable[[], Awaitable[bool]] | None = None,
+    *,
+    begin_send: Callable[[], Awaitable[bool]] | None = None,
 ) -> str:
     """Closed projection: no lease token, command, log or user text crosses the wire."""
     stamp = row["timestamp"]
@@ -391,5 +427,6 @@ async def deliver_claim(
             "timestamp": stamp.isoformat() if isinstance(stamp, datetime) else stamp,
         },
         current,
+        begin_send=begin_send,
     )
     return next(iter(result.values()), "no_subscription")

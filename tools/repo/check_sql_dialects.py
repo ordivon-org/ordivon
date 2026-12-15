@@ -29,11 +29,12 @@ POSTGRESQL_RUNTIME_CLAIMS = "services/runtime/crates/ordivon-runtime-core/sql/pg
 POSTGRESQL_RUNTIME_RESOURCE_SCHEDULER = "services/runtime/sql/pg_resource_scheduler_v1.sql"
 POSTGRESQL_RUNTIME_WAKE = "services/runtime/sql/pg_wake_v1.sql"
 POSTGRESQL_RUNTIME_WAKE_PILOT = "services/runtime/sql/pg_wake_pilot_v1.sql"
+POSTGRESQL_RUNTIME_WAKE_V2 = "services/runtime/sql/pg_wake_v2.sql"
 POSTGRESQL_RUNTIME_DDL = frozenset({
     POSTGRESQL_RUNTIME_EPOCH, POSTGRESQL_RUNTIME_ARTIFACT_INDEX,
     POSTGRESQL_RUNTIME_ACTIVITY_GENERATION, POSTGRESQL_RUNTIME_CLAIMS,
     POSTGRESQL_RUNTIME_RESOURCE_SCHEDULER, POSTGRESQL_RUNTIME_WAKE,
-    POSTGRESQL_RUNTIME_WAKE_PILOT,
+    POSTGRESQL_RUNTIME_WAKE_PILOT, POSTGRESQL_RUNTIME_WAKE_V2,
 })
 POSTGRESQL_ELE_STUDY_SCHEMA = "catalogs/capabilities/ele/schema.sql"
 
@@ -388,6 +389,158 @@ def host_postgres_only_sources(root: Path) -> list[str]:
     return sorted(set(issues))
 
 
+def _pg_wake_v2_structure_issues(name: str, parsed: tuple) -> list[str]:
+    """Bound the existing migration's DDL/ACL surface, not its runtime semantics."""
+    nodes = tuple(row.stmt for row in parsed)
+    shape = (
+        "TransactionStmt", "DoStmt", "AlterTableStmt", "AlterTableStmt",
+        "CreateEnumStmt", "CreateEnumStmt", "ViewStmt", "RenameStmt",
+        "CreateFunctionStmt", "GrantStmt", "CreateFunctionStmt", "DropStmt",
+        "CreateFunctionStmt", "CreateFunctionStmt", "CreateFunctionStmt",
+        "GrantStmt", "TransactionStmt",
+    )
+    if tuple(type(node).__name__ for node in nodes) != shape:
+        return [f"PostgreSQL Wake v2 migration statement shape changed: {name}"]
+
+    def strings(items):
+        return tuple(item.sval for item in items or ())
+
+    def relation(node):
+        return (node.catalogname, node.schemaname, node.relname)
+
+    def signature(obj):
+        return strings(obj.objname), tuple(strings(arg.names) for arg in obj.objargs or ())
+
+    def public_revoke(node, targets):
+        return (
+            not node.is_grant and not node.grant_option and node.privileges is None
+            and node.grantor is None and node.behavior.name == "DROP_RESTRICT"
+            and node.objtype.name == "OBJECT_FUNCTION" and node.targtype.name == "ACL_TARGET_OBJECT"
+            and tuple(grantee.roletype.name for grantee in node.grantees) == ("ROLESPEC_PUBLIC",)
+            and all(not item.args_unspecified for item in node.objects)
+            and tuple(map(signature, node.objects)) == targets
+        )
+
+    private_scope = (
+        "BEGIN IF current_schema() IS NULL OR current_schema() IN ('public','information_schema') "
+        "OR current_schema() LIKE 'pg_%' THEN RAISE EXCEPTION 'explicit private Runtime schema required'; "
+        "END IF; PERFORM set_config('search_path',quote_ident(current_schema()) || ', pg_temp',true); END"
+    )
+    guard = nodes[1].args
+    if (
+        nodes[0].kind != 0 or nodes[-1].kind != 2
+        or nodes[0].options or nodes[-1].options or nodes[-1].chain
+        or len(guard) != 1 or guard[0].defname != "as"
+        or " ".join(guard[0].arg.sval.split()) != private_scope
+    ):
+        return [f"PostgreSQL Wake v2 private schema guard or transaction changed: {name}"]
+
+    for node in nodes[2:4]:
+        if relation(node.relation) != (None, None, "wake_delivery") or len(node.cmds) != 1:
+            return [f"PostgreSQL Wake v2 fence mutation target changed: {name}"]
+    added, default = nodes[2].cmds[0], nodes[3].cmds[0]
+    if (
+        added.subtype.name != "AT_AddColumn" or added.missing_ok
+        or default.subtype.name != "AT_ColumnDefault" or default.name != "send_fence"
+        or type(default.def_).__name__ != "A_Const"
+        or getattr(default.def_.val, "sval", None) != "not_started"
+        or type(added.def_).__name__ != "ColumnDef" or added.def_.colname != "send_fence"
+        or strings(added.def_.typeName.names) != ("text",)
+        or tuple(c.contype.name for c in added.def_.constraints or ())
+        != ("CONSTR_NOTNULL", "CONSTR_DEFAULT", "CONSTR_CHECK")
+    ):
+        return [f"PostgreSQL Wake v2 durable fence states changed: {name}"]
+    _, initial, constraint = added.def_.constraints
+    expression = constraint.raw_expr
+    if (
+        type(initial.raw_expr).__name__ != "A_Const"
+        or getattr(initial.raw_expr.val, "sval", None) != "legacy_unknown"
+        or type(expression).__name__ != "A_Expr" or expression.kind.name != "AEXPR_IN"
+        or strings(expression.name) != ("=",)
+        or type(expression.lexpr).__name__ != "ColumnRef"
+        or strings(expression.lexpr.fields) != ("send_fence",)
+        or not isinstance(expression.rexpr, tuple)
+        or tuple(getattr(getattr(x, "val", None), "sval", None) for x in expression.rexpr)
+        != ("legacy_unknown", "not_started", "may_have_sent")
+    ):
+        return [f"PostgreSQL Wake v2 durable fence states changed: {name}"]
+
+    view, rename = nodes[6:8]
+    if (
+        tuple((strings(node.typeName), strings(node.vals)) for node in nodes[4:6]) != (
+            (("wake_delivery_gate",), (
+                "eligible", "projected_generation_changed", "projected_topic_closed", "receipt_mirrored",
+            )),
+            (("wake_recovery_disposition",), (
+                "none", "transport_acknowledged", "delivery_unreconciled",
+                "recovery_evidence_missing", "receipt_mirror_only",
+            )),
+        )
+        or not view.replace or relation(view.view) != (None, None, "wake_outbox")
+        or tuple(x.name for x in view.query.targetList or ()) != (
+            None, None, None, None, None, None, "status", "timestamp", None, None, None,
+            "business_status", "projected_topic_revision", "receipt_mirror_outcome",
+            "delivery_gate", "recovery_disposition",
+        )
+        or relation(rename.relation) != (None, None, "wake_outbox")
+        or rename.renameType.name != "OBJECT_COLUMN" or rename.relationType.name != "OBJECT_VIEW"
+        or rename.subname != "business_status" or rename.newname != "legacy_receipt_hint"
+    ):
+        return [f"PostgreSQL Wake v2 typed projection boundary changed: {name}"]
+
+    text, integer, bigint, uuid = ("text",), ("pg_catalog", "int4"), ("pg_catalog", "int8"), ("uuid",)
+    table_columns = (
+        ("event_id", text), ("runtime_id", text), ("job_id", text), ("event_sequence", bigint),
+        ("topic_id", text), ("revision", bigint), ("status", text),
+        ("timestamp", ("timestamptz",)), ("lease_token", uuid),
+    )
+    shapes = (
+        (8, "wake_projection_current", (text, text, uuid), False, False, "sql", ()),
+        (10, "wake_pilot_current", (text, uuid), True, True, "sql", ()),
+        (12, "wake_claim", (text, integer), True, False, "plpgsql", table_columns),
+        (13, "wake_pilot_claim", (integer,), False, True, "plpgsql", table_columns),
+        (14, "wake_pilot_finish", (text, uuid, text), True, True, "plpgsql", ()),
+    )
+    for index, function, inputs, replace, definer, language, outputs in shapes:
+        node = nodes[index]
+        rules = {item.defname: item.arg for item in node.options or ()}
+        params = node.parameters or ()
+        modes = tuple(x.mode.name for x in params)
+        has_as = node.sql_body is None
+        expected_options = {"language", "strict", "set"} | ({"security"} if definer else set())
+        expected_options |= {"as"} if has_as else set()
+        if (
+            strings(node.funcname) != (function,) or node.is_procedure or node.replace != replace
+            or len(rules) != len(node.options or ()) or set(rules) != expected_options
+            or getattr(rules.get("strict"), "boolval", None) is not True
+            or (definer and getattr(rules.get("security"), "boolval", None) is not True)
+            or getattr(rules.get("language"), "sval", None) != language
+            or getattr(rules.get("set"), "name", None) != "search_path"
+            or rules["set"].kind.name != "VAR_SET_CURRENT"
+            or modes != ("FUNC_PARAM_DEFAULT",) * len(inputs) + ("FUNC_PARAM_TABLE",) * len(outputs)
+            or tuple(strings(p.argType.names) for p in params[:len(inputs)]) != inputs
+            or tuple((p.name, strings(p.argType.names)) for p in params[len(inputs):]) != outputs
+            or any(p.defexpr is not None for p in params)
+            or strings(node.returnType.names) != ("pg_catalog", "record" if outputs else "bool")
+            or node.returnType.setof != bool(outputs)
+        ):
+            return [f"PostgreSQL Wake v2 native function authority changed: {name} ({function})"]
+
+    drop = nodes[11]
+    if (
+        drop.removeType.name != "OBJECT_FUNCTION" or drop.behavior.name != "DROP_RESTRICT"
+        or drop.missing_ok or any(item.args_unspecified for item in drop.objects)
+        or tuple(map(signature, drop.objects)) != ((("wake_pilot_claim",), ()),)
+        or not public_revoke(nodes[9], ((("wake_projection_current",), (text, text, uuid)),))
+        or not public_revoke(nodes[15], (
+            (("wake_pilot_claim",), (integer,)),
+            (("wake_pilot_finish",), (text, uuid, text)),
+        ))
+    ):
+        return [f"PostgreSQL Wake v2 exact legacy drop or PUBLIC revocation changed: {name}"]
+    return []
+
+
 def pg_runtime_ddl_structure_issues(name: str, parsed: object) -> list[str]:
     """Check the full PG Runtime schema AST, including named side effects.
 
@@ -512,6 +665,8 @@ def pg_runtime_ddl_structure_issues(name: str, parsed: object) -> list[str]:
             issues.append(
                 f"PostgreSQL Runtime Claim additive DDL statement structure changed: {name}"
             )
+    elif name == POSTGRESQL_RUNTIME_WAKE_V2:
+        issues.extend(_pg_wake_v2_structure_issues(name, parsed))
     elif name in (POSTGRESQL_RUNTIME_WAKE, POSTGRESQL_RUNTIME_WAKE_PILOT):
         # PostgreSQL represents both GRANT and REVOKE with GrantStmt. Only
         # revoking PUBLIC access to the functions just created is intended.

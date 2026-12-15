@@ -238,8 +238,9 @@ def test_actual_gateway_to_native_pg_mcp_job_and_artifact() -> None:
     not os.getenv("ORDIVON_GATEWAY_PG_E2E_BINARY"),
     reason="requires explicit isolated PG18 + Runtime binary",
 )
-def test_native_wake_transport() -> None:
-    with_owner(wake=True)
+@pytest.mark.parametrize("split_transport", [False, True], ids=["same-schema", "split-schema"])
+def test_native_wake_transport(split_transport: bool) -> None:
+    with_owner(wake=True, split_transport=split_transport)
 
 
 @pytest.mark.skipif(
@@ -253,7 +254,7 @@ def test_native_wake_producer() -> None:
     with_owner(wake=True, producer=True)
 
 
-def with_owner(*, wake: bool, producer: bool = False) -> None:
+def with_owner(*, wake: bool, producer: bool = False, split_transport: bool = False) -> None:
     binary = Path(os.environ["ORDIVON_GATEWAY_PG_E2E_BINARY"]).resolve(strict=True)
     assert binary.is_file()
     source_root = Path(__file__).resolve().parents[2]
@@ -671,7 +672,14 @@ def with_owner(*, wake: bool, producer: bool = False) -> None:
             if wake:
                 from pg_runtime_owner_cases.wake import verify_wake
 
-                await verify_wake(gateway, root, source_root, psql, context=wake_context)
+                await verify_wake(
+                    gateway,
+                    root,
+                    source_root,
+                    psql,
+                    context=wake_context,
+                    split_transport=split_transport,
+                )
                 return
             if contained_cutover:
                 await verify_contained_profile(gateway, discovered, psql)
