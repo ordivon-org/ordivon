@@ -24,7 +24,9 @@ from ordivon_gateway.logic.execution_refs import (  # noqa: E402
     format_execution_ref,
     parse_execution_ref,
 )
+from ordivon_gateway.logic.owner_protocol import OwnerCallError, SubmissionRead  # noqa: E402
 from ordivon_gateway.logic.routing import CapabilityRoute, default_routes  # noqa: E402
+from ordivon_gateway.logic.submission import SameRequestRetry, submission_outcome  # noqa: E402
 from ordivon_gateway.service import GatewayService  # noqa: E402
 
 
@@ -171,5 +173,77 @@ def explore() -> dict[str, int]:
     }
 
 
+def explore_submission() -> dict[str, int]:
+    """Compare all bounded failure combinations with the three permitted outcomes."""
+    routes = default_routes()
+    expected = {
+        ("DEPLOYMENT_IN_PROGRESS", "not_started", "safe_same_request", True, None): "retry",
+        (
+            "DEPLOYMENT_IN_PROGRESS",
+            "not_started",
+            "safe_same_request",
+            True,
+            "execution.executionProfile",
+        ): "retry",
+        (
+            "AUTHORIZATION_DENIED",
+            "not_committed",
+            "never",
+            False,
+            "execution.executionProfile",
+        ): "capability.describe",
+        ("IDEMPOTENCY_CONFLICT", "not_committed", "never", False, None): "execution.resolve",
+    }
+    counts = {"retry": 0, "capability.describe": 0, "execution.resolve": 0, "stop": 0}
+    for platform, source, explicit, code, state, policy, retryable, field, delay in product(
+        ("linux", "windows", "harness"),
+        ("exact", "other_endpoint", "other_tool", "adapter"),
+        (False, True),
+        ("DEPLOYMENT_IN_PROGRESS", "AUTHORIZATION_DENIED", "IDEMPOTENCY_CONFLICT", "UNKNOWN"),
+        ("not_started", "not_committed", "unknown"),
+        ("safe_same_request", "never", "reconcile_first"),
+        (False, True),
+        (None, "execution.executionProfile"),
+        (0, 1, True, 1000, 1001),
+    ):
+        route = routes[f"execution.{platform}"]
+        error = {
+            "origin": "gateway_adapter" if source == "adapter" else "runtime_core",
+            "code": code,
+            "commitState": state,
+            "retryClass": policy,
+            "retryable": retryable,
+            "retryAfterMs": delay,
+        }
+        if field is not None:
+            error["field"] = field
+        failure = OwnerCallError(
+            "bounded failure",
+            owner_id="other" if source == "other_endpoint" else route.owner_id,
+            tool_name="job.list" if source == "other_tool" else "workspace.exec",
+            error=error,
+        )
+        decision = submission_outcome(route, failure, explicit_context=explicit)
+        action = expected.get((code, state, policy, retryable, field), "stop")
+        if source != "exact" or platform == "windows":
+            action = "stop"
+        elif action == "retry":
+            if type(delay) is not int or delay not in (1, 1000):
+                action = "stop"
+        elif platform != "linux":
+            action = "stop"
+        if action == "retry":
+            assert decision == SameRequestRetry(delay)
+        elif action == "stop":
+            assert decision is None
+        else:
+            assert isinstance(decision, SubmissionRead)
+            assert decision.tool == action and decision.explicit_context is explicit
+        counts[action] += 1
+    assert all(counts.values())
+    return counts
+
+
 if __name__ == "__main__":
+    print("GATEWAY_SUBMISSION_BOUND_CONFORMANCE", explore_submission())
     print("GATEWAY_B01_BOUND_CONFORMANCE", explore())

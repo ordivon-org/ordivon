@@ -660,15 +660,18 @@ def with_owner(*, wake: bool, producer: bool = False) -> None:
                 },
             )
             assert workspace["workspaceId"] == "ws-gateway-native"
+            wake_context = "contained_local" if contained_cutover else "trusted_local"
             if producer:
                 from pg_runtime_owner_cases.wake_producer import verify_producer
 
-                await verify_producer(gateway, caller, root, source_root, psql)
+                await verify_producer(
+                    gateway, caller, root, source_root, psql, context=wake_context
+                )
                 return
             if wake:
                 from pg_runtime_owner_cases.wake import verify_wake
 
-                await verify_wake(gateway, root, source_root, psql)
+                await verify_wake(gateway, root, source_root, psql, context=wake_context)
                 return
             if contained_cutover:
                 await verify_contained_profile(gateway, discovered, psql)

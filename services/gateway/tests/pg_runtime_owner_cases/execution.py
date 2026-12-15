@@ -21,26 +21,31 @@ async def verify_contained_profile(
     assert discovered.capabilities[0].contexts == ["contained_local"]
     request_id = "r61-gateway-profile-cutover-" + secrets.token_hex(6)
     original_output = "R61_GATEWAY_REAL_CONTAINED_" + request_id
-    original = await gateway.execution_submit(
-        capability="execution.linux",
-        request_id=request_id,
-        workspace_id="ws-gateway-native",
-        executable="/usr/bin/printf",
-        args=[original_output],
-    )
+
+    async def submit(context: str | None = None) -> ExecutionReceipt:
+        return await gateway.execution_submit(
+            capability="execution.linux",
+            request_id=request_id,
+            workspace_id="ws-gateway-native",
+            executable="/usr/bin/printf",
+            args=[original_output],
+            context=context,
+        )
+
+    with pytest.raises(OwnerCallError) as refused:
+        await submit()
+    assert refused.value.error and refused.value.error["code"] == "AUTHORIZATION_DENIED"
+    assert psql("SELECT count(*) FROM fresh.jobs").strip() == "0"
+    original = await submit("contained_local")
     assert original.owner_id == "runtime.linux"
     assert original.native_id.startswith("job-")
-    # This is a REAL original PG attempt, not a Gateway receipt.
-    # Once committed as contained_local, reattaching with no
-    # context first encounters the OLD trusted default, then the
-    # Runtime's exact-key conflict before the contained replay.
-    again = await gateway.execution_submit(
-        capability="execution.linux",
-        request_id=request_id,
-        workspace_id="ws-gateway-native",
-        executable="/usr/bin/printf",
-        args=[original_output],
-    )
+    with pytest.raises(OwnerCallError) as conflict:
+        await submit()
+    assert conflict.value.error and conflict.value.error["code"] == "IDEMPOTENCY_CONFLICT"
+    found = await gateway.execution_resolve(capability="execution.linux", request_id=request_id)
+    assert found.resolution == "found"
+    assert found.operation_ref == original.operation_ref
+    again = await submit("contained_local")
     assert again.native_id == original.native_id
     assert psql("SELECT count(*) FROM fresh.jobs").strip() == "1"
     for _ in range(30):
@@ -80,9 +85,40 @@ async def verify_contained_profile(
             "executable": "/usr/bin/printf",
             "args": [north_output],
         }
-        north = await agent.call_tool("execution.submit", params)
+        denied_result = await agent.call_tool("execution.submit", params)
+        assert denied_result.is_error
+        recovery = denied_result.structured_content["gatewayRecovery"]
+        assert recovery == {
+            "tool": "capability.describe",
+            "effect": "read",
+            "contextSource": "route_default",
+            "originalInputs": ["capability"],
+        }
+        inventory = await agent.call_tool(
+            recovery["tool"], {k: params[k] for k in recovery["originalInputs"]}
+        )
+        assert inventory.structured_content["capabilities"][0]["contexts"] == ["contained_local"]
+        assert psql("SELECT count(*) FROM fresh.jobs").strip() == "1"
+        explicit = {**params, "context": "contained_local"}
+        north = await agent.call_tool("execution.submit", explicit)
         assert not north.is_error, north.structured_content
-        north_again = await agent.call_tool("execution.submit", params)
+        mismatch = await agent.call_tool("execution.submit", params)
+        assert mismatch.is_error
+        recovery = mismatch.structured_content["gatewayRecovery"]
+        assert recovery == {
+            "tool": "execution.resolve",
+            "effect": "read",
+            "contextSource": "route_default",
+            "originalInputs": ["capability", "requestId"],
+        }
+        resolved = await agent.call_tool(
+            recovery["tool"], {k: params[k] for k in recovery["originalInputs"]}
+        )
+        assert (
+            resolved.structured_content["operation_ref"]
+            == north.structured_content["operation_ref"]
+        )
+        north_again = await agent.call_tool("execution.submit", explicit)
         assert not north_again.is_error, north_again.structured_content
         assert (
             north_again.structured_content["operation_ref"]

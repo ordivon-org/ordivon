@@ -1,6 +1,6 @@
 """Public MCP presentation of Owner failures; no credential or policy authority.
 
-Only qualified Host navigation, Runtime Artifact and temporary admission error envelopes may
+Only qualified Host navigation, Runtime Artifact and submission error envelopes may
 contribute bounded diagnostic fields to user-visible text. Other upstream
 content remains opaque.
 """
@@ -215,8 +215,25 @@ def owner_error_result(exc: OwnerCallError) -> CallToolResult:
         structured["gatewayOwnerId"] = exc.owner_id
     if exc.tool_name is not None:
         structured["gatewayOwnerTool"] = exc.tool_name
+    submission_text = None
+    if read := exc.submission_read:
+        inputs = ["capability"]
+        if read.tool == "execution.resolve":
+            inputs.append("requestId")
+        source = "explicit" if read.explicit_context else "route_default"
+        structured["gatewayRecovery"] = {
+            "tool": read.tool,
+            "effect": "read",
+            "contextSource": source,
+            "originalInputs": inputs,
+        }
+        submission_text = (
+            f"execution.submit code={error['code']} contextSource={source} retryClass=never "
+            f"nextAction={read.tool} effect=read originalInputs={','.join(inputs)}"
+        )
     message = (
-        (hint.display() if hint else None)
+        submission_text
+        or (hint.display() if hint else None)
         or _host_cursor_recovery_text(facts, next_action)
         or _runtime_artifact_recovery_text(exc)
         or _runtime_admission_recovery_text(exc)
