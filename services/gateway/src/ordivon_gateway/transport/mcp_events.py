@@ -29,6 +29,7 @@ from .webhook import callback_host, post_https, signed_headers, signing_key
 TOPIC = "topic:gateway:attention"
 NAME = "ordivon.attention_required"
 _catalog_log = logging.getLogger(__name__ + ".catalog")
+_subscription_log = logging.getLogger(__name__ + ".subscription")
 Post = Callable[[str, bytes, dict[str, str]], Awaitable[tuple[int, bytes]]]
 
 
@@ -36,6 +37,37 @@ def _observe_catalog(phase: str, count: int | Literal["not-returned"]) -> None:
     """Best-effort wire metadata only; a broken log sink cannot change MCP."""
     with suppress(Exception):
         _catalog_log.info("mcp_events phase=%s count=%s", phase, count)
+
+
+# Fixed internal markers only. Never attach user, RPC, callback or event material.
+EventOperation = Literal["subscribe", "challenge", "persist", "unsubscribe"]
+EventOutcome = Literal[
+    "received",
+    "unbound",
+    "invalid_shape",
+    "callback_rejected",
+    "denied",
+    "authorized",
+    "other_active",
+    "store_unavailable",
+    "attempted",
+    "timeout",
+    "failed",
+    "non_2xx",
+    "echo_mismatch",
+    "verified",
+    "cached",
+    "committed",
+    "unconfirmed",
+    "removed",
+    "not_present",
+]
+
+
+def _observe_event_operation(phase: EventOperation, outcome: EventOutcome) -> None:
+    """Best-effort metadata; an observation never controls an MCP response."""
+    with suppress(Exception):
+        _subscription_log.info("mcp_events operation=%s outcome=%s", phase, outcome)
 
 
 class Closed(BaseModel):
@@ -239,10 +271,21 @@ class EventBridge:
             or ctx.request_id is None
         ):
             return await call_next(ctx)
+        operation = (
+            "subscribe"
+            if method == "events/subscribe"
+            else "unsubscribe"
+            if method == "events/unsubscribe"
+            else None
+        )
+        if operation is not None:
+            _observe_event_operation(operation, "received")
         owner = EventPermission.identity(ctx, self.ingress)
         if owner is None:
             if method == "events/list":
                 _observe_catalog("events/list:unbound", "not-returned")
+            elif operation is not None:
+                _observe_event_operation(operation, "unbound")
             raise MCPError(-32003, "Verified ingress required")
         params = dict(ctx.params or {})
         params.pop("_meta", None)
@@ -266,27 +309,50 @@ class EventBridge:
             }
             _observe_catalog("events/list", len(result["events"]))
             return result
+        callback_rejected = False
         try:
             spec = (Subscribe if method == "events/subscribe" else Unsubscribe).model_validate(
                 params
             )
             if callback_host(spec.delivery.url) != self._host:
+                callback_rejected = True
                 raise ValueError("unapproved receiver")
             if isinstance(spec, Subscribe):
                 signing_key(spec.delivery.secret)
         except ValueError:
+            if operation is not None:
+                _observe_event_operation(
+                    operation, "callback_rejected" if callback_rejected else "invalid_shape"
+                )
             raise MCPError(-32602, "Invalid event parameters") from None
         sub_id = _sub_id(owner, spec.delivery.url)
         async with self._lock:
             if not await self._allowed(owner, method, sub_id):
+                if operation is not None:
+                    _observe_event_operation(operation, "denied")
                 raise MCPError(-32003, "Subscription denied")
-            current = self._load()
+            if operation is not None:
+                _observe_event_operation(operation, "authorized")
+            try:
+                current = self._load()
+            except Exception:
+                if operation is not None:
+                    _observe_event_operation(operation, "store_unavailable")
+                raise
             if isinstance(spec, Subscribe):
                 if current and current.id != sub_id:
+                    _observe_event_operation("subscribe", "other_active")
                     raise MCPError(-32003, "Subscription denied")
                 return await self._subscribe(owner, sub_id, spec, current)
             if current and current.id == sub_id:
-                self._save(None)
+                try:
+                    self._save(None)
+                except Exception:
+                    _observe_event_operation("unsubscribe", "unconfirmed")
+                    raise
+                _observe_event_operation("unsubscribe", "removed")
+            else:
+                _observe_event_operation("unsubscribe", "not_present")
             return {}
 
     async def _subscribe(
@@ -300,10 +366,15 @@ class EventBridge:
             headers = signed_headers(
                 sub_id, "msg_verification_" + secrets.token_hex(16), body, [key]
             )
+            _observe_event_operation("challenge", "attempted")
+            failure: EventOutcome = "failed"
             try:
                 async with asyncio.timeout(5):
                     status, raw = await self._post(spec.delivery.url, body, headers)
-                if not 200 <= status < 300 or len(raw) > 4096:
+                if not 200 <= status < 300:
+                    failure = "non_2xx"
+                    raise ValueError
+                if len(raw) > 4096:
                     raise ValueError
                 echo = json.loads(raw)
                 if (
@@ -311,12 +382,18 @@ class EventBridge:
                     or not isinstance(echo.get("challenge"), str)
                     or not hmac.compare_digest(echo["challenge"].encode(), challenge.encode())
                 ):
+                    failure = "echo_mismatch"
                     raise ValueError
             except TimeoutError, httpcore2.TimeoutException:
+                _observe_event_operation("challenge", "timeout")
                 raise _endpoint_error("timeout") from None
             except OSError, ValueError, httpcore2.NetworkError, httpcore2.ProtocolError:
+                _observe_event_operation("challenge", failure)
                 raise _endpoint_error("challenge_failed") from None
             verified = time.time()
+            _observe_event_operation("challenge", "verified")
+        else:
+            _observe_event_operation("challenge", "cached")
         now = time.time()
         expires = now + min(spec.ttlMs or 3600000, 3600000) / 1000
         sub = current or Subscription(
@@ -331,7 +408,12 @@ class EventBridge:
         if sub.secret != key:
             sub.old_secret, sub.secret, sub.rotate_until = sub.secret, key, now + 60
         sub.verified, sub.expires = verified, expires
-        self._save(sub)
+        try:
+            self._save(sub)
+        except Exception:
+            _observe_event_operation("persist", "unconfirmed")
+            raise
+        _observe_event_operation("persist", "committed")
         return {
             "id": sub_id,
             "refreshBefore": _utc(datetime.fromtimestamp(expires, UTC)),
