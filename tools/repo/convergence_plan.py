@@ -198,6 +198,7 @@ def load_dependency_graph(
             if (
                 seam.get("source_glob") != source
                 or seam.get("contract_ref") != contract
+                or seam.get("selection_scope") != "PATH"
                 or fragment not in qualified_modules
                 or not file.is_file()
                 or file.is_symlink()
@@ -278,6 +279,7 @@ def load_dependency_graph(
             if (
                 (consumer_root, provider_root, seam.get("source_glob")) !=
                 ("services/gateway/", "services/host/", source)
+                or seam.get("selection_scope") != "PATH"
                 or contract is None
                 or seam.get("contract_ref") != contract
                 or not all(

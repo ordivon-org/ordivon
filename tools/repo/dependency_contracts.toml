@@ -142,6 +142,7 @@ to_owner = "//services/harness"
 source_glob = "services/gateway/tests/test_pg_real_runtime_owner.py"
 allowed_fragment = "ordivon_harness.agent_plugin"
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
+selection_scope = "PATH"
 contract_ref = "services/harness/rust-migration/consumer-acceptance/real_native_pg_temporal_boundary.md"
 
 [[seams]]
@@ -150,6 +151,7 @@ to_owner = "//services/harness"
 source_glob = "services/gateway/tests/test_pg_real_runtime_owner.py"
 allowed_fragment = "ordivon_harness.plugin_gateway_effect"
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
+selection_scope = "PATH"
 contract_ref = "services/harness/rust-migration/consumer-acceptance/real_native_pg_temporal_boundary.md"
 
 [[seams]]
@@ -158,6 +160,7 @@ to_owner = "//services/harness"
 source_glob = "services/gateway/tests/test_pg_real_runtime_owner.py"
 allowed_fragment = "ordivon_harness.runtime_port"
 kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
+selection_scope = "PATH"
 contract_ref = "services/harness/rust-migration/consumer-acceptance/real_native_pg_temporal_boundary.md"
 
 # Harness consumes only Runtime's SHA-verified public upstream checker.
@@ -621,6 +624,7 @@ to_owner = "//services/host"
 source_glob = "services/gateway/packaging/project_host_reads.py"
 allowed_fragment = "ordivon_host_v2.social_contracts"
 kind = "BUILD_ONLY_TYPED_CONTRACT_PROJECTION"
+selection_scope = "PATH"
 contract_ref = "services/host/src/ordivon_host_v2/social_contracts.py"
 
 [[seams]]
@@ -629,4 +633,5 @@ to_owner = "//services/host"
 source_glob = "services/gateway/packaging/project_host_reads.py"
 allowed_fragment = "ordivon_host_v2.work_contracts"
 kind = "BUILD_ONLY_TYPED_CONTRACT_PROJECTION"
+selection_scope = "PATH"
 contract_ref = "services/host/src/ordivon_host_v2/work_contracts.py"
