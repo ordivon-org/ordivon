@@ -3,11 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import time
+from typing import Literal
 
 from anc_canonical import CanonicalError, JsonValue, validate_digest, validate_json_value
 
 from .gateway_observation import execution_route, gateway_field, validate_job_outcome
-from .mcp_http_client import HarnessMcpClient
+from .mcp_http_client import HarnessMcpClient, McpToolResponseLost
 from .runtime_port import HarnessRuntimeErrorDetail
 
 
@@ -19,13 +20,32 @@ _RUNTIME_TOOLS = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class GatewayRecoveryRead:
+    tool: Literal['capability.describe', 'execution.resolve']
+    capability: str
+    request_id: str | None = None
+
+    def to_dict(self) -> dict[str, JsonValue]:
+        arguments: dict[str, JsonValue] = {'capability': self.capability}
+        if self.request_id is not None:
+            arguments['requestId'] = self.request_id
+        return {'tool': self.tool, 'effect': 'read', 'arguments': arguments}
+
+
 class GatewayExecutionError(RuntimeError):
     def __init__(
         self, message: str = '', *, runtime_error: HarnessRuntimeErrorDetail | None = None,
+        recovery_read: GatewayRecoveryRead | None = None,
     ) -> None:
         super().__init__(message)
         # Diagnostic evidence only. Callers still need the original operation's readback.
         self.runtime_error = runtime_error
+        self.recovery_read = recovery_read
+
+
+class GatewayExecutionRejected(GatewayExecutionError):
+    """A qualified Runtime response reports no commitment for this proposal."""
 
 
 class GatewayExecutionAmbiguous(GatewayExecutionError):
@@ -106,6 +126,32 @@ class GatewayExecutionResult:
     # Preserve the identity that the Gateway verified at submission.
     request_id: str
     capability: str
+    submission_source: Literal['receipt', 'resolved_after_timeout'] = 'receipt'
+
+
+def _submission_read(
+    request: GatewayExecutionRequest, detail: HarnessRuntimeErrorDetail, hint: object,
+) -> GatewayRecoveryRead | None:
+    if (
+        request.capability != 'execution.linux'
+        or detail.commit_state != 'not_committed'
+        or detail.retry_class != 'never'
+        or detail.retryable
+    ):
+        return None
+    if detail.code == 'AUTHORIZATION_DENIED' and detail.field == 'execution.executionProfile':
+        read = GatewayRecoveryRead('capability.describe', request.capability)
+    elif detail.code == 'IDEMPOTENCY_CONFLICT' and detail.field is None:
+        read = GatewayRecoveryRead('execution.resolve', request.capability, request.request_id)
+    else:
+        return None
+    if hint != {
+        'tool': read.tool, 'effect': 'read',
+        'contextSource': 'route_default' if request.context is None else 'explicit',
+        'originalInputs': ['capability'] if read.request_id is None else ['capability', 'requestId'],
+    }:
+        return None
+    return read
 
 
 class GatewayExecutionPort:
@@ -128,27 +174,38 @@ class GatewayExecutionPort:
         self.max_observations = max_observations
         self.poll_interval_seconds = poll_interval_seconds
 
-    def _call(self, name: str, arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    def _call(
+        self, name: str, arguments: dict[str, JsonValue], *,
+        submission: GatewayExecutionRequest | None = None,
+    ) -> dict[str, JsonValue]:
         route = execution_route(arguments.get('capability'), error=GatewayExecutionError)
         is_error, payload = self.client.call_tool(name, arguments)
+        if type(is_error) is not bool or not isinstance(payload, dict):
+            raise GatewayExecutionError('Gateway MCP returned a malformed result')
         if is_error:
             detail = None
             if (
-                isinstance(payload, dict)
-                and payload.get('gatewayOwnerId') == route.target
+                payload.get('gatewayOwnerId') == route.target
                 and payload.get('gatewayOwnerTool') in _RUNTIME_TOOLS.get(name, ())
             ):
                 detail = HarnessRuntimeErrorDetail.from_owner_wire(payload.get('error'))
-            raise GatewayExecutionError(
-                f'Gateway MCP {name} returned an error result', runtime_error=detail,
-            )
+            message = f'Gateway MCP {name} returned an error result'
+            if submission is not None:
+                if detail is not None and detail.commit_state in ('not_started', 'not_committed'):
+                    raise GatewayExecutionRejected(
+                        message, runtime_error=detail,
+                        recovery_read=_submission_read(submission, detail, payload.get('gatewayRecovery')),
+                    )
+                raise GatewayExecutionAmbiguous(message, runtime_error=detail)
+            raise GatewayExecutionError(message, runtime_error=detail)
+        if 'error' in payload:
+            raise GatewayExecutionError('Gateway MCP success contains an error')
         validate_json_value(payload)
         return payload
 
     def _resolve_after_submit_loss(
-        self, request: GatewayExecutionRequest, error: Exception
+        self, request: GatewayExecutionRequest, error: McpToolResponseLost
     ) -> tuple[str, str]:
-        detail = error.runtime_error if isinstance(error, GatewayExecutionError) else None
         try:
             resolution = self._call(
                 'execution.resolve',
@@ -156,13 +213,12 @@ class GatewayExecutionPort:
             )
         except Exception as resolve_error:
             raise GatewayExecutionAmbiguous(
-                f'Gateway submit response lost and resolution failed: {type(resolve_error).__name__}: {resolve_error}',
-                runtime_error=detail,
+                f'Gateway submit response lost and resolution failed: {type(resolve_error).__name__}',
             ) from error
         standing = _required_text(resolution.get('resolution'), 'execution resolution')
         if standing != 'found':
             raise GatewayExecutionAmbiguous(
-                f'Gateway submit response lost; resolution is {standing}; redispatch forbidden', runtime_error=detail,
+                f'Gateway submit response lost; resolution is {standing}; redispatch forbidden',
             ) from error
         if (
             _field(resolution, 'request_id', 'requestId') != request.request_id
@@ -171,7 +227,7 @@ class GatewayExecutionPort:
         ):
             raise GatewayExecutionAmbiguous(
                 'Gateway submit response lost; recovered request/capability/workspace identity '
-                'does not match the original execution; redispatch forbidden', runtime_error=detail,
+                'does not match the original execution; redispatch forbidden',
             ) from error
         operation_ref = _required_text(
             _field(resolution, 'operation_ref', 'operationRef'), 'operationRef'
@@ -188,10 +244,18 @@ class GatewayExecutionPort:
     def execute(self, request: GatewayExecutionRequest) -> GatewayExecutionResult:
         route = execution_route(request.capability)
         try:
-            receipt = self._call('execution.submit', request.submit_arguments())
-        except Exception as error:
+            receipt = self._call('execution.submit', request.submit_arguments(), submission=request)
+        except McpToolResponseLost as error:
             operation_ref, native_id = self._resolve_after_submit_loss(request, error)
+            submission_source = 'resolved_after_timeout'
+        except GatewayExecutionError:
+            raise
+        except Exception as error:
+            raise GatewayExecutionAmbiguous(
+                'Gateway submission failed without a qualified response'
+            ) from error
         else:
+            submission_source = 'receipt'
             operation_ref = _required_text(
                 _field(receipt, 'operation_ref', 'operationRef'), 'operationRef'
             )
@@ -305,6 +369,7 @@ class GatewayExecutionPort:
                     recovery_required=recovery,
                     request_id=request.request_id,
                     capability=request.capability,
+                    submission_source=submission_source,
                 )
             if delivery not in {None, 'reconciliation_required', 'unknown', 'in_progress'}:
                 raise GatewayExecutionError('Gateway observation has invalid delivery disposition')
@@ -401,4 +466,6 @@ __all__ = [
     'GatewayExecutionPort',
     'GatewayExecutionRequest',
     'GatewayExecutionResult',
+    'GatewayExecutionRejected',
+    'GatewayRecoveryRead',
 ]

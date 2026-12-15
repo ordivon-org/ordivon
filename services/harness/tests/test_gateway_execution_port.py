@@ -12,7 +12,9 @@ from ordivon_harness.gateway_execution_port import (
     GatewayExecutionError,
     GatewayExecutionPort,
     GatewayExecutionRequest,
+    GatewayExecutionRejected,
 )
+from ordivon_harness.mcp_http_client import McpToolResponseLost
 
 
 class FakeGateway:
@@ -27,7 +29,7 @@ class FakeGateway:
         if name == 'execution.submit':
             if self.lose_submit:
                 self.lose_submit = False
-                raise RuntimeError('response lost after admission')
+                raise McpToolResponseLost('response lost after admission')
             return False, {
                 'operation_ref': 'ordivon-exec:v1:runtime.windows:job-1',
                 'native_id': 'job-1',
@@ -104,6 +106,7 @@ def test_response_loss_resolves_existing_job_without_second_submit():
     client = FakeGateway(lose_submit=True)
     port = GatewayExecutionPort(client)
     result = port.execute(request())
+    assert result.submission_source == 'resolved_after_timeout'
     assert result.native_id == 'job-1'
     assert result.exit_code == 0
     assert [name for name, _ in client.calls] == [
@@ -115,6 +118,7 @@ def test_stdout_is_read_by_exact_artifact_identity():
     client = FakeGateway()
     port = GatewayExecutionPort(client)
     result = port.execute(request())
+    assert result.submission_source == 'receipt'
     assert port.read_stdout(result) == '{"standing":"bound"}\n'
     assert [name for name, _ in client.calls][-1] == 'artifact.read'
     calls = {name: arguments for name, arguments in client.calls if name in ('execution.get', 'artifact.read')}
@@ -587,7 +591,7 @@ def test_native_wait_rejects_invalid_budget(wait):
         ("not_committed", "never", False),
     ],
 )
-def test_runtime_recovery_evidence_survives_ambiguous_submit(commit, retry, retryable):
+def test_runtime_recovery_evidence_survives_explicit_error(commit, retry, retryable):
     class Rejected(FakeGateway):
         def call_tool(self, name, arguments):
             if name != "execution.submit":
@@ -607,10 +611,11 @@ def test_runtime_recovery_evidence_survives_ambiguous_submit(commit, retry, retr
                 },
             }
 
-    client = Rejected(resolve_state="absent")
-    with pytest.raises(GatewayExecutionAmbiguous) as captured:
+    client = Rejected(resolve_state="found")
+    expected = GatewayExecutionRejected if commit in {"not_started", "not_committed"} else GatewayExecutionAmbiguous
+    with pytest.raises(expected) as captured:
         GatewayExecutionPort(client).execute(request())
-    assert [name for name, _ in client.calls] == ["execution.submit", "execution.resolve"]
+    assert [name for name, _ in client.calls] == ["execution.submit"]
     detail = captured.value.runtime_error
     assert detail is not None
     assert (detail.commit_state, detail.retry_class, detail.retryable, detail.retry_after_ms) == (
@@ -656,11 +661,11 @@ def test_unqualified_owner_error_never_becomes_recovery_evidence(changed):
                 return True, wire
             return super().call_tool(name, arguments)
 
-    client = Rejected(resolve_state="absent")
+    client = Rejected(resolve_state="found")
     with pytest.raises(GatewayExecutionAmbiguous) as captured:
         GatewayExecutionPort(client).execute(request())
     assert captured.value.runtime_error is None
-    assert [name for name, _ in client.calls] == ["execution.submit", "execution.resolve"]
+    assert [name for name, _ in client.calls] == ["execution.submit"]
 
 
 class OutcomeGateway(FakeGateway):
