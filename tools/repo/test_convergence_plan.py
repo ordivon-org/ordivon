@@ -2075,18 +2075,41 @@ class ConvergencePlanTests(unittest.TestCase):
         self.assertEqual(plan["directOwners"], ["//capabilities/media"])
         self.assertEqual(
             plan["verificationOwners"],
-            ["//capabilities/artifact", "//capabilities/media", "//platform/workstation"],
+            ["//capabilities/artifact", "//capabilities/media"],
         )
-        self.assertEqual(plan["taskLocalTestConsumers"], ["//platform/workstation"])
+        self.assertEqual(plan["taskLocalTestConsumers"], [])
         self.assertEqual(plan["scopeIds"], ["owner-component://capabilities/artifact+//capabilities/media"])
         self.assertEqual(plan["verifyTasks"], [
             "//capabilities/artifact:verify", "//capabilities/media:verify",
-            "//platform/workstation:ci", "formal:verify",
+            "formal:verify",
         ])
         self.assertEqual(plan["queueVerifyTasks"], [
             "//capabilities/artifact:queue", "//capabilities/media:verify",
-            "//platform/workstation:ci", "formal:verify",
+            "formal:verify",
         ])
+
+    def test_workstation_reads_only_the_project_package_manager_inputs(self):
+        task = "//platform/workstation:ci"
+        for root in ("domains/game/", "capabilities/media/"):
+            for name in ("package.json", "mise.toml", ".mise.toml"):
+                with self.subTest(path=root + name):
+                    for suffix, count in (("", 1), (".bak", 0)):
+                        plan = MODULE.build_plan(changed_files=[root + name + suffix])
+                        self.assertEqual(plan["queueVerifyTasks"].count(task), count)
+            for name in ("sub/package.json", "docs/notes.md", "new.py"):
+                self.assertNotIn(task, MODULE.build_plan(changed_files=[root + name])["queueVerifyTasks"])
+
+    def test_no_implicit_project_wide_test_consumer_scope(self):
+        policy = MODULE.DEPENDENCY_PATH.read_text()
+        target = 'selection_scope = "PATH"\ncontract_ref = "platform/workstation/README.md"'
+        self.assertIn(target, policy)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "dependencies.toml"
+            for replacement in ('selection_scope = "OWNER"\n', ''):
+                updated = policy.replace(target, replacement + 'contract_ref = "platform/workstation/README.md"', 1)
+                path.write_text(updated)
+                with self.assertRaisesRegex(ValueError, "selection scope"):
+                    MODULE.load_dependency_graph(path=path)
 
     def test_native_migration_impact_is_exact_and_bidirectional(self) -> None:
         migration = (
@@ -2268,7 +2291,14 @@ class ConvergencePlanTests(unittest.TestCase):
                     MODULE.load_dependency_graph(path=candidate)
 
     def test_security_change_expands_to_actual_gateway_harness_web_consumers(self) -> None:
-        plan = MODULE.build_plan(changed_files=["platform/security/README.md"])
+        for adjacent in ("README.md", "services/gateway-authzen.old/policy.rego", "mise.toml.bak"):
+            plan = MODULE.build_plan(changed_files=["platform/security/" + adjacent])
+            self.assertNotIn("gateway:verify", plan["queueVerifyTasks"])
+            self.assertIn("//platform/security:verify", plan["queueVerifyTasks"])
+        for name in ("mise.toml", "services/gateway-authzen/new.rego"):
+            plan = MODULE.build_plan(changed_files=["platform/security/" + name])
+            self.assertEqual(plan["queueVerifyTasks"].count("gateway:verify"), 1)
+        plan = MODULE.build_plan(changed_files=["platform/security/services/gateway-authzen/README.md"])
         self.assertEqual(plan["directOwners"], ["//platform/security"])
         self.assertEqual(
             plan["verificationOwners"],
@@ -3228,7 +3258,7 @@ class PullRequestExecutionRangeTests(unittest.TestCase):
             plan = json.loads((root / "ordivon-convergence-plan.json").read_text())
             self.assertEqual(plan["baseRevision"], parent)
             self.assertEqual(plan["headRevision"], cut)
-            self.assertEqual(plan["queueVerifyTasks"], ["//domains/game:verify", "//platform/workstation:ci"])
+            self.assertEqual(plan["queueVerifyTasks"], ["//domains/game:verify"])
             # Deliberately leave the prior plan in place; fallback must
             # clear it rather than silently reuse a stale exact-range plan.
             (repo / "services/runtime/r5-ci-fixture.txt").write_text("merge-only")

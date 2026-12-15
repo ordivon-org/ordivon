@@ -73,6 +73,10 @@ PATH_CASES = tuple(sorted({
     fragment + ("verification-probe.py" if fragment.endswith("/") else "")
     for fragment in map(provider_fragment, EXACT_SEAMS)
 } | {root + "verification-probe.py" for root in ROOTS.values()}
+  | {root + name for root in ("domains/game/", "capabilities/media/")
+     for name in ("package.json", "mise.toml", ".mise.toml", "mise.toml.bak")}
+  | {"platform/security/services/gateway-authzen/sample.rego",
+     "platform/security/services/gateway-authzen.backup/sample.rego"}
   | {"tools/repo/agent_plugin/test_materialize.py", "packages/composition/uv.lock"}
   | {seam["contract_ref"] for seam in SOURCE_CONTRACTS
      if seam["kind"] == "BUILD_ONLY_TYPED_CONTRACT_PROJECTION"}
@@ -120,11 +124,14 @@ def expected_source_consumers(paths):
             package = Path(fragment).parent
             fragment = package.parent.as_posix() + "/"
             assert fragment == provider_root + "src/"
-        if seam.get("selection_scope", "OWNER") == "OWNER":
-            relevant = any(path.startswith(provider_root) for path in paths)
+        assert seam["selection_scope"] == "PATH"
+        if seam["source_glob"] == "platform/workstation/tests/test_workstation_consequences.py":
+            inputs = {provider_root + name for name in ("package.json", "mise.toml", ".mise.toml")}
+            relevant = bool(inputs.intersection(paths))
         else:
+            location = HERE.parents[1] / fragment
             relevant = any(
-                path == fragment or (fragment.endswith("/") and path.startswith(fragment))
+                path == fragment or (location.is_dir() and location in (HERE.parents[1] / path).parents)
                 for path in paths
             )
         if relevant:
