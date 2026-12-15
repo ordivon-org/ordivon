@@ -12,6 +12,7 @@ from typing import Any
 from mcp_types import CallToolResult, TextContent
 from pydantic import TypeAdapter, ValidationError
 
+from ..logic.host_reference_discovery import reference_hint
 from ..logic.host_tool_contracts import HostMessageBytes
 from ..logic.owner_protocol import OwnerCallError
 
@@ -194,6 +195,15 @@ def owner_error_result(exc: OwnerCallError) -> CallToolResult:
             "origin": "gateway_adapter",
         }
     )
+    hint = reference_hint(exc)
+    if exc.owner_id in ("host", "host.read"):
+        error.pop("discovery", None)
+        if hint is not None and hint.tool is not None:
+            error["discovery"] = hint.discovery()
+        if error.get("code") == "NOT_FOUND":
+            if hint is None:
+                error.pop("suggestedAction", None)
+            error.pop("nextAction", None)
     facts = _host_cursor_facts(exc)
     next_action = _bound_host_cursor_action(exc, facts)
     if exc.tool_name == "topic.resume":
@@ -206,7 +216,8 @@ def owner_error_result(exc: OwnerCallError) -> CallToolResult:
     if exc.tool_name is not None:
         structured["gatewayOwnerTool"] = exc.tool_name
     message = (
-        _host_cursor_recovery_text(facts, next_action)
+        (hint.display() if hint else None)
+        or _host_cursor_recovery_text(facts, next_action)
         or _runtime_artifact_recovery_text(exc)
         or _runtime_admission_recovery_text(exc)
         or str(exc)

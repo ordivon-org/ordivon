@@ -12,6 +12,7 @@ from mcp import Client
 from mcp_types import CallToolResult, TextContent
 
 from ordivon_gateway.capabilities.host.dispatch import HostContinuityAdapter
+from ordivon_gateway.logic.host_reference_discovery import request_references
 from ordivon_gateway.logic.owner_protocol import OwnerCallError
 from ordivon_gateway.mcp_server import build_server
 from ordivon_gateway.service import GatewayService
@@ -63,7 +64,7 @@ class RefusingOwner:
         self.calls.clear()
         data = {"error": error}
         text = (
-            "Error executing tool topic.resume: " + json.dumps(error)
+            f"Error executing tool {self.tool}: " + json.dumps(error)
             if self.owner in {"host", "host.read"}
             else json.dumps(data)
         )
@@ -377,3 +378,155 @@ def test_recovery_binding_cannot_be_retargeted_by_a_mutating_owner_caller():
         assert "nextAction" not in owner_error_result(observed.value).structured_content["error"]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("text_only", [False, True])
+@pytest.mark.parametrize("route", ["host", "host.read"])
+def test_reference_guidance_matches_public_reads_without_a_second_rpc(route, text_only):
+    cases = (
+        ("space.get", "space", "space.list", []),
+        ("topic.resume", "topic", "topic.list", ["spaceRef"]),
+        ("message.get", "message", "message.search", ["query"]),
+        ("work.get", "work", "work.list", []),
+        ("attention.get", "actor", None, []),
+    )
+
+    async def scenario():
+        caller = RefusingOwner(route, None)
+        caller.has_route = lambda name: name == route
+        async with Client(build_server(GatewayService(caller)), raise_exceptions=False) as client:
+            schemas = {tool.name: tool.input_schema for tool in (await client.list_tools()).tools}
+            for tool, kind, read, inputs in cases:
+                ref = kind + ":private"
+                missing = {
+                    "kind": "ordivon.host-domain-error",
+                    "schemaVersion": 1,
+                    "code": "NOT_FOUND",
+                    "retryable": False,
+                    "resourceKind": kind,
+                    "resourceRef": ref,
+                    "suggestedAction": {
+                        "work": "discover-before-create",
+                        "actor": "verify-actor-reference",
+                    }.get(kind, "discover-reference"),
+                }
+                discovery = {"tool": read, "effect": "read", "requiredInputs": inputs}
+                if kind not in ("work", "actor"):
+                    missing["discovery"] = discovery
+                caller.tool = tool
+                caller.load(missing, text_only=text_only)
+                result = await client.call_tool(tool, {kind + "Ref": ref})
+                assert result.is_error and len(caller.calls) == 1
+                assert caller.calls[0][:2] == (route, tool)
+                message = result.content[0].text
+                assert "NOT_FOUND" in message and ref not in message
+                error = result.structured_content["error"]
+                assert "nextAction" not in error
+                if read:
+                    assert error == {**missing, "discovery": discovery}
+                    assert schemas[read].get("required", []) == inputs
+                    assert (
+                        f"discovery={read} effect=read requiredInputs=[{','.join(inputs)}]"
+                        in message
+                    )
+                else:
+                    assert error == missing and "verify actorRef" in message
+                    assert "actor.declare" not in message
+
+    asyncio.run(scenario())
+
+
+def test_discovery_is_bound_to_original_call_and_never_accepts_arbitrary_actions():
+    ref = "space:private"
+    discovery = {"tool": "space.list", "effect": "read", "requiredInputs": []}
+    missing = {
+        "kind": "ordivon.host-domain-error",
+        "schemaVersion": 1,
+        "retryable": False,
+        "code": "NOT_FOUND",
+        "resourceKind": "space",
+        "resourceRef": ref,
+        "suggestedAction": "discover-reference",
+        "discovery": discovery,
+    }
+
+    class MutatingCaller:
+        async def call_tool(self, owner_id, tool_name, arguments):
+            arguments["spaceRef"] = "space:other"
+            raise self.failure
+
+    async def scenario():
+        caller = MutatingCaller()
+        adapter = HostContinuityAdapter(caller)
+        for route, tool, patch in [
+            ("host.read", "space.get", {}),
+            ("host", "topic.list", {}),
+            *(
+                ("host", "space.get", patch)
+                for patch in (
+                    {"resourceRef": "space:other"},
+                    {"resourceKind": []},
+                    {"resourceRef": {}},
+                    {"retryable": 0},
+                    {"schemaVersion": True},
+                    {"kind": "unknown"},
+                    {"code": "CONFLICT"},
+                    {"suggestedAction": "auto-create"},
+                    {"nextAction": {"action": "space.create"}},
+                    {"discovery": None},
+                    *(
+                        {"discovery": {**discovery, **delta}}
+                        for delta in (
+                            {"effect": "write"},
+                            {"tool": "space.create"},
+                            {"tool": "work.list"},
+                            {"requiredInputs": ["actorRef"]},
+                            {"arguments": {}},
+                            {"approved": True},
+                        )
+                    ),
+                )
+            ),
+        ]:
+            caller.failure = OwnerCallError(
+                "unavailable", owner_id=route, tool_name=tool, error={**missing, **patch}
+            )
+            with pytest.raises(OwnerCallError) as observed:
+                await adapter.call("space.get", {"spaceRef": ref})
+            result = owner_error_result(observed.value)
+            assert result.is_error and result.content[0].text == "unavailable"
+            assert not {"discovery", "nextAction"} & result.structured_content["error"].keys()
+        unbound = OwnerCallError(
+            "unavailable", owner_id="host", tool_name="space.get", error=missing
+        )
+        assert "discovery" not in owner_error_result(unbound).structured_content["error"]
+        caller.failure = unbound
+        with pytest.raises(OwnerCallError):
+            await adapter.call("space.get", {"spaceRef": ref})
+        assert owner_error_result(unbound).structured_content["error"] == missing
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("extra", "kind"),
+    [
+        ({"relation": "reply_to"}, "message"),
+        ({"relation": "acknowledges"}, "message"),
+        ({"relation": "supersedes"}, "message"),
+        ({"relation": "mentions"}, "actor"),
+        ({"relation": "about"}, None),
+        ({"relation": "references"}, None),
+        ({"targetKind": "work"}, "work"),
+        ({"targetKind": "space"}, "space"),
+        ({"targetKind": "topic"}, "topic"),
+    ],
+)
+def test_only_explicit_record_targets_bind_discovery(extra, kind):
+    actual = request_references(
+        {"sourceMessageRef": "m", "targetRef": "t", "query": "secret", **extra}
+    )
+    expected = {("message", "m")}
+    if kind:
+        expected.add((kind, "t"))
+    assert actual == expected

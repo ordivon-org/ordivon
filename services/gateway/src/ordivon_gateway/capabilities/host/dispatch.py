@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from ...logic.execution_refs import GatewayError
+from ...logic.host_reference_discovery import request_references
 from ...logic.host_tool_contracts import (
     HOST_READ_SELECTORS,
     HOST_READ_TOOLS,
@@ -53,6 +54,7 @@ class HostContinuityAdapter:
         owner_route = (
             host_read_transport_route(self._caller) if tool_name in HOST_READ_TOOLS else "host"
         )
+        references = request_references(arguments)
         recovery_request = None
         if tool_name == "topic.resume":
             topic = arguments.get("topicRef")
@@ -65,12 +67,9 @@ class HostContinuityAdapter:
         try:
             result = await self._caller.call_tool(owner_route, tool_name, arguments)
         except OwnerCallError as exc:
-            if tool_name == "topic.resume" and (exc.owner_id, exc.tool_name) == (
-                owner_route,
-                tool_name,
-            ):
-                # Bind evidence to the dispatched values, not to a downstream mutable object.
-                exc.topic_resume_request = recovery_request
+            matches = (exc.owner_id, exc.tool_name) == (owner_route, tool_name)
+            exc.host_references = references if matches else frozenset()
+            exc.topic_resume_request = recovery_request if matches else None
             raise
         if not isinstance(result, dict):
             raise GatewayError("Host Social Work owner returned non-object response")

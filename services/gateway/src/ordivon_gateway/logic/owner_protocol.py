@@ -19,6 +19,7 @@ class OwnerCallError(RuntimeError):
         self.tool_name = tool_name
         self.error = dict(error) if error is not None else None
         # Populated only by the actual continuity adapter; never decoded from Owner payload.
+        self.host_references: frozenset[tuple[str, str]] = frozenset()
         self.topic_resume_request: tuple[str, int, int] | None = None
 
 
