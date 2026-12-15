@@ -10,8 +10,13 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+mod process_group;
+use process_group::{terminate, PayloadIdentity};
 
 use super::{
     canonical_directory, lock_attempt_spawn_fence, now_unix_ms, sha256_file,
@@ -838,17 +843,20 @@ fn execute_step(
     } else {
         None
     };
-    if let Some(payload) = &request.payload {
+    let identity = if let Some(payload) = &request.payload {
         command
             .env("HOME", &payload.runtime_view)
             .env("XDG_CACHE_HOME", &payload.cache_view)
             .env("TMPDIR", &payload.runtime_view)
             .env("ORDIVON_PAYLOAD_UID", payload.uid.to_string())
             .env("ORDIVON_PAYLOAD_GID", payload.gid.to_string());
-        configure_payload_drop(&mut command, payload, &cwd)?;
+        let identity = PayloadIdentity::new(payload.uid, payload.gid)?;
+        configure_payload_drop(&mut command, identity, &cwd)?;
+        Some(identity)
     } else {
         command.current_dir(&cwd);
-    }
+        None
+    };
     // Give every step its own process group. A timed-out shell may leave
     // descendants holding stdout/stderr pipes after the direct child exits;
     // killing only the child would then prevent the Runner from committing
@@ -901,20 +909,26 @@ fn execute_step(
     let stderr_path = task_dir.join(STDERR_FILE);
     let stdout_limit = request.stdout_limit_bytes;
     let stderr_limit = request.stderr_limit_bytes;
+    let stdout_eof = Arc::new(AtomicBool::new(false));
+    let eof = Arc::clone(&stdout_eof);
     let stdout_thread = thread::spawn(move || {
         capture_stream_append(
             stdout,
             &stdout_path,
             stdout_limit,
             context.stdout_retained_before,
+            &eof,
         )
     });
+    let stderr_eof = Arc::new(AtomicBool::new(false));
+    let eof = Arc::clone(&stderr_eof);
     let stderr_thread = thread::spawn(move || {
         capture_stream_append(
             stderr,
             &stderr_path,
             stderr_limit,
             context.stderr_retained_before,
+            &eof,
         )
     });
     let step_deadline = Instant::now()
@@ -925,7 +939,7 @@ fn execute_step(
     let mut runtime_drift = None;
     let status = loop {
         if let Err(error) = executable.check() {
-            let _ = terminate_process_group(child.id(), &step.id);
+            terminate(&child, identity, &step.id)?;
             let status = child.wait().map_err(|wait_error| {
                 UniversalExecError::new(
                     UniversalExecErrorCode::ToolFailed,
@@ -942,7 +956,7 @@ fn execute_step(
         }
         if let Some(watch) = context.host_dependency_watch.as_mut() {
             if let Err(error) = watch.check() {
-                let _ = terminate_process_group(child.id(), &step.id);
+                terminate(&child, identity, &step.id)?;
                 let status = child.wait().map_err(|wait_error| {
                     UniversalExecError::new(
                         UniversalExecErrorCode::ToolFailed,
@@ -955,19 +969,26 @@ fn execute_step(
                 break status;
             }
         }
-        if let Some(status) = child.try_wait().map_err(|error| {
-            UniversalExecError::new(
-                UniversalExecErrorCode::ToolFailed,
-                format!("cannot observe step {}: {error}", step.id),
-                None,
-                false,
-            )
-        })? {
-            break status;
+        // A leader may exit with descendants still holding the output pipes.
+        // Keep its PID reserved until the group has finished using both pipes,
+        // otherwise waiting for capture could outlive the step deadline.
+        if (stdout_eof.load(Ordering::Relaxed) || stdout_thread.is_finished())
+            && (stderr_eof.load(Ordering::Relaxed) || stderr_thread.is_finished())
+        {
+            if let Some(status) = child.try_wait().map_err(|error| {
+                UniversalExecError::new(
+                    UniversalExecErrorCode::ToolFailed,
+                    format!("cannot observe step {}: {error}", step.id),
+                    None,
+                    false,
+                )
+            })? {
+                break status;
+            }
         }
         if Instant::now() >= deadline {
             timed_out = true;
-            terminate_process_group(child.id(), &step.id)?;
+            terminate(&child, identity, &step.id)?;
             break child.wait().map_err(|error| {
                 UniversalExecError::new(
                     UniversalExecErrorCode::ToolFailed,
@@ -1010,31 +1031,6 @@ fn execute_step(
     }))
 }
 
-fn terminate_process_group(pid: u32, step_id: &str) -> Result<(), UniversalExecError> {
-    let pgid = i32::try_from(pid).map_err(|_| {
-        UniversalExecError::new(
-            UniversalExecErrorCode::ToolFailed,
-            format!("timed-out step {step_id} has an invalid process identity"),
-            None,
-            false,
-        )
-    })?;
-    let result = unsafe { libc::kill(-pgid, libc::SIGKILL) };
-    if result == 0 {
-        return Ok(());
-    }
-    let error = std::io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
-        return Ok(());
-    }
-    Err(UniversalExecError::new(
-        UniversalExecErrorCode::ToolFailed,
-        format!("cannot terminate process group for timed-out step {step_id}: {error}"),
-        None,
-        false,
-    ))
-}
-
 fn initialize_output_file(path: &Path) -> Result<(), UniversalExecError> {
     OpenOptions::new()
         .create_new(true)
@@ -1056,6 +1052,7 @@ fn capture_stream_append(
     path: &Path,
     limit: u64,
     retained_before: u64,
+    eof: &AtomicBool,
 ) -> Result<(u64, u64), UniversalExecError> {
     let mut file = OpenOptions::new()
         .append(true)
@@ -1098,6 +1095,8 @@ fn capture_stream_append(
         }
         dropped = dropped.saturating_add((read - write_len) as u64);
     }
+    // Persistence is still required before a result, but is not payload runtime.
+    eof.store(true, Ordering::Relaxed);
     file.sync_all().map_err(|error| {
         UniversalExecError::new(
             UniversalExecErrorCode::IoError,
@@ -1651,9 +1650,7 @@ fn validate_request_identity(request: &RunnerRequest) -> Result<(), UniversalExe
         previous_host_dependency_path = Some(&dependency.path);
     }
     if let Some(payload) = &request.payload {
-        if payload.uid == 0 || payload.gid == 0 {
-            return Err(runner_error("payload identity must be non-root"));
-        }
+        PayloadIdentity::new(payload.uid, payload.gid)?;
         for (field, value) in [
             ("payload.workspaceView", &payload.workspace_view),
             ("payload.cwdView", &payload.cwd_view),
@@ -1706,24 +1703,14 @@ fn configure_build_target_presentation(
 
 fn configure_payload_drop(
     command: &mut Command,
-    payload: &super::RunnerPayloadConfig,
+    identity: PayloadIdentity,
     cwd: &Path,
 ) -> Result<(), UniversalExecError> {
     let cwd = std::ffi::CString::new(cwd.as_os_str().as_encoded_bytes())
         .map_err(|_| runner_error("payload cwd contains NUL"))?;
-    let uid = payload.uid;
-    let gid = payload.gid;
     unsafe {
         command.pre_exec(move || {
-            if libc::setgroups(0, std::ptr::null()) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::setgid(gid) != 0 || libc::setuid(uid) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
+            identity.enter()?;
             libc::umask(0o077);
             if libc::chdir(cwd.as_ptr()) != 0 {
                 return Err(std::io::Error::last_os_error());
