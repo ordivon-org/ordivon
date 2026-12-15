@@ -10,6 +10,7 @@ from .collaboration_inputs import (
     MessageKind,
     MessageRelationInput,
     MessageRelationKind,
+    TopicChangeSequence,
 )
 from .collection_pagination import (
     DEFAULT_COLLECTION_MAX_BYTES,
@@ -52,6 +53,7 @@ def register_message_tools(
         messageKind: Literal[
             "note", "question", "proposal", "warning", "finding", "handoff"
         ] = "note",
+        expectedTopicChangeSequence: TopicChangeSequence | None = None,
     ) -> MessageResponse:
         request = {
             "messageRef": messageRef,
@@ -62,6 +64,8 @@ def register_message_tools(
             "recordedAtMs": recordedAtMs,
             "messageKind": messageKind,
         }
+        if expectedTopicChangeSequence is not None:
+            request["expectedTopicChangeSequence"] = expectedTopicChangeSequence
         client_request_id = request_id("message-post", request)
         value = MessageInput(
             message_ref=messageRef,
@@ -71,6 +75,7 @@ def register_message_tools(
             author_actor_ref=authorActorRef,
             body=body,
             recorded_at_ms=recordedAtMs,
+            expected_topic_change_sequence=expectedTopicChangeSequence,
             message_kind=MessageKind(messageKind),
         )
         return social.post_message(value)

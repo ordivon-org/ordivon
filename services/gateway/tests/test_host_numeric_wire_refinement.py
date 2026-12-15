@@ -63,6 +63,18 @@ class WitnessOwner:
                 "body": "test",
             },
         ),
+        (
+            "message.post",
+            "expectedTopicChangeSequence",
+            {
+                "messageRef": "message:fixture",
+                "spaceRef": "space:fixture",
+                "topicRef": "topic:fixture",
+                "authorActorRef": "actor:fixture",
+                "body": "test",
+                "recordedAtMs": 0,
+            },
+        ),
         ("message.search", "beforeSequence", {"query": "test"}),
         ("message.relation.list", "afterChangeSequence", {"messageRef": "message:fixture"}),
         ("work.get", "revision", {"workRef": "work:fixture"}),
@@ -92,7 +104,13 @@ def test_native_sdk_host_numeric_boundary(name, field, base):
                 if name == "work.snapshot.commit"
                 else SAFE
             )
-            minimum = 1 if name.startswith("work.") or name == "message.search" else 0
+            minimum = (
+                1
+                if name.startswith("work.")
+                or name == "message.search"
+                or field == "expectedTopicChangeSequence"
+                else 0
+            )
             for value in (True, False, 1.0, 1.5, "1", minimum - 1, maximum + 1):
                 result = await client.call_tool(name, {**base, field: value})
                 assert result.is_error, (name, value, result)

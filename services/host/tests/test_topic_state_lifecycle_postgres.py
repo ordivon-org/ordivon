@@ -238,8 +238,10 @@ def test_topic_state_compare_and_set_is_strict_and_reversible() -> None:
     assert unchanged["admission"] == "existing"
 
 
-def test_concurrent_message_and_close_have_one_serialized_winner() -> None:
+@pytest.mark.parametrize("guarded", [False, True])
+def test_concurrent_message_and_close_have_one_serialized_winner(guarded: bool) -> None:
     social, actor, space, topic = setup_topic()
+    version = social.resume_topic(topic)["topic"]["topicChangeSequence"] if guarded else None
     barrier = Barrier(2)
 
     def close() -> str:
@@ -267,6 +269,7 @@ def test_concurrent_message_and_close_have_one_serialized_winner() -> None:
                     space_ref=space,
                     topic_ref=topic,
                     author_actor_ref=actor,
+                    expected_topic_change_sequence=version,
                     body="concurrent contender",
                     recorded_at_ms=4,
                 )
@@ -343,5 +346,65 @@ def test_mcp_topic_cycle_distinguishes_new_intent_from_historical_replay() -> No
             assert (await state({**close, "clientRequestId": new_id})) == {
                 **second, "admission": "existing",
             }
+
+    asyncio.run(scenario())
+
+
+def test_mcp_topic_guard_fences_reopen_but_preserves_exact_retries() -> None:
+    import asyncio
+
+    from mcp import Client
+
+    from ordivon_host_v2.canonical_json import canonical_digest
+    from ordivon_host_v2.mcp_server import build_server
+
+    _, actor, space, topic = setup_topic()
+    assert DSN
+
+    async def scenario() -> None:
+        async with Client(build_server(DSN), raise_exceptions=False) as client:
+            async def call(name, **kwargs):
+                reply = await client.call_tool(name, kwargs)
+                assert not reply.is_error, reply.content
+                return reply.structured_content
+
+            async def page():
+                return await call("topic.resume", topicRef=topic)
+
+            initial = (await page())["topic"]["topicChangeSequence"]
+            data = dict(
+                messageRef=f"message:epoch:{uuid4().hex}", topicRef=topic, spaceRef=space,
+                authorActorRef=actor, body="durable fact", recordedAtMs=1, messageKind="finding",
+            )
+            for invalid in [True, float(initial), str(initial), 0, -1, 2**53]:
+                rejected = await client.call_tool(
+                    "message.post", {**data, "expectedTopicChangeSequence": invalid}
+                )
+                assert rejected.is_error
+            original = {**data, "expectedTopicChangeSequence": initial}
+            committed = await call("message.post", **original)
+            assert committed["admission"] == "committed"
+            assert committed["messageDigest"] == canonical_digest(data)
+            assert (await page())["topic"]["topicChangeSequence"] == initial
+            for before, after in [("open", "closed"), ("closed", "open")]:
+                await call(
+                    "topic.state.set", topicRef=topic, actorRef=actor, expectedState=before,
+                    state=after, expectedHighSequence=committed["sequence"],
+                    clientRequestId=str(uuid4()),
+                )
+                assert await call("message.post", **original) == {
+                    **committed, "admission": "existing"
+                }
+            current = (await page())["topic"]["topicChangeSequence"]
+            assert current > initial
+            new = {**original, "messageRef": f"message:epoch:{uuid4().hex}"}
+            assert (await client.call_tool("message.post", new)).is_error
+            # An old receipt cannot be relabelled as an admission in the next epoch.
+            rebound = {**original, "expectedTopicChangeSequence": current}
+            assert (await client.call_tool("message.post", rebound)).is_error
+            assert len((await page())["messages"]) == 1
+            fresh = await call("message.post", **{**new, "expectedTopicChangeSequence": current})
+            assert fresh["admission"] == "committed"
+            assert len((await page())["messages"]) == 2
 
     asyncio.run(scenario())

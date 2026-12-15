@@ -46,7 +46,8 @@ class SocialMessageCommands:
         self._connect = connect
 
     def post_message(self, value: MessageInput) -> dict[str, Any]:
-        request = {"operation": "message.post", **value.model_dump(mode="json")}
+        # Omission preserves both pre-guard request IDs and durable request digests.
+        request = {"operation": "message.post", **value.model_dump(mode="json", exclude_none=True)}
         request_digest = canonical_digest(request)
         message_digest = canonical_digest(
             message_content(
@@ -92,6 +93,12 @@ class SocialMessageCommands:
             )
             if topic["space_ref"] != value.space_ref:
                 raise ConflictError("topic does not belong to the supplied space")
+            # Check the locked lifecycle row, not an earlier read or the message high.
+            expected = value.expected_topic_change_sequence
+            if expected is not None and (
+                type(expected) is not int or topic["change_sequence"] != expected
+            ):
+                raise ConflictError("topic change sequence differs from expected version")
             if topic["state"] != "open":
                 raise ConflictError(f"{topic['state']} topic does not accept new messages")
             row = conn.execute(
@@ -123,6 +130,9 @@ class SocialMessageCommands:
                     raise RuntimeError("message declaration disappeared")
                 if row["message_digest"] != message_digest:
                     raise ConflictError("message_ref already exists with different content")
+                # Do not promote an unguarded or prior-epoch row into a guarded receipt.
+                if expected is not None and row["client_request_id"] != value.client_request_id:
+                    raise ConflictError("message_ref was committed by another request")
                 admission = "existing"
             result = self._post_message_response(row, admission=admission)
             # Do not store a second copy of the (potentially large) Message

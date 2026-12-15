@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
@@ -74,6 +75,10 @@ class TopicInput(BaseModel):
     actor_ref: str = Field(min_length=3, max_length=512)
 
 
+# Topic lifecycle version, not a Topic message cursor or a global high-water mark.
+TopicChangeSequence = Annotated[int, Field(strict=True, ge=1, le=HOST_WIRE_INT_MAX)]
+
+
 class MessageInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -85,6 +90,7 @@ class MessageInput(BaseModel):
     message_kind: MessageKind = MessageKind.NOTE
     body: str = Field(min_length=1, max_length=65536)
     recorded_at_ms: StrictInt = Field(ge=0, le=HOST_WIRE_INT_MAX)
+    expected_topic_change_sequence: TopicChangeSequence | None = None
 
 
 class MessageRelationInput(BaseModel):

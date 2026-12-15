@@ -249,6 +249,22 @@ def test_native_sdk_authorized_host_read_uses_bound_public_identity() -> None:
                 result = await sdk.call_tool("topic.state.set", args)
                 assert not result.is_error, extra
                 assert owner.calls[before:] == [("host", "topic.state.set", args)]
+            message = {
+                "messageRef": "message:demo",
+                "spaceRef": "space:demo",
+                "topicRef": "topic:demo",
+                "authorActorRef": "actor:demo",
+                "body": "exact public message",
+                "recordedAtMs": 42,
+                "messageKind": "note",
+            }
+            guard = "expectedTopicChangeSequence"
+            for extra in ({}, {guard: 1}, {guard: (1 << 53) - 1}, {guard: None}):
+                args = {**message, **extra}
+                before = len(owner.calls)
+                result = await sdk.call_tool("message.post", args)
+                assert not result.is_error, extra
+                assert owner.calls[before:] == [("host", "message.post", args)]
             for extra in ({"unrecognized": "unused"}, {"clientRequestId": "invalid"}):
                 before = len(owner.calls)
                 result = await sdk.call_tool("topic.state.set", {**base, **extra})
