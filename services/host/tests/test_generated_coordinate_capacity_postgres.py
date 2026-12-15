@@ -92,6 +92,7 @@ def test_final_coordinate_is_readable_and_next_write_rolls_back(domain: str) -> 
             payload = json.loads(error.split(": ", 1)[1])
             assert payload["code"] == "RESOURCE_EXHAUSTED"
             assert payload["reason"] == "generated_coordinate_exhausted"
+            assert payload["suggestedAction"] == "migrate-coordinate-wire-version"
             assert payload["retryable"] is False
             with psycopg.connect(dsn) as conn:
                 assert conn.execute("SELECT count(*) FROM messages").fetchone() == (1,)

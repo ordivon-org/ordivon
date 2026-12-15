@@ -7,8 +7,14 @@ import pytest
 from mcp import Client
 from psycopg_pool import PoolClosed, PoolTimeout, TooManyRequests
 
-from ordivon_host_v2.errors import ConflictError, InvalidArgumentError, WorkNotFound
+from ordivon_host_v2.errors import (
+    ActorRefNotFound,
+    ConflictError,
+    InvalidArgumentError,
+    WorkNotFound,
+)
 from ordivon_host_v2.mcp_server import build_server
+from ordivon_host_v2.social_errors import MessageNotFound, SpaceNotFound, TopicNotFound
 from ordivon_host_v2.work_store import WorkStore
 
 
@@ -99,6 +105,48 @@ def test_work_not_found_is_expected_typed_tool_error(monkeypatch) -> None:
                 "retryable": False,
                 "schemaVersion": 1,
                 "suggestedAction": "discover-before-create",
+            }
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("error", "kind", "lookup"),
+    [
+        (ActorRefNotFound, "actor", None),
+        (SpaceNotFound, "space", "space.list"),
+        (TopicNotFound, "topic", "topic.list"),
+        (MessageNotFound, "message", "message.search"),
+    ],
+)
+def test_missing_reference_discovery_matches_mcp_catalog(monkeypatch, error, kind, lookup):
+    ref = f"{kind}:missing"
+
+    def missing(*args, **kwargs):
+        raise error(ref)
+
+    monkeypatch.setattr(WorkStore, "get_work", missing)
+
+    async def scenario() -> None:
+        async with Client(
+            build_server("postgresql://unused.invalid/unused"), raise_exceptions=False
+        ) as client:
+            result = await client.call_tool("work.get", {"workRef": "work:missing"})
+            assert result.is_error
+            payload = _domain_payload(result)
+            assert payload["code"] == "NOT_FOUND" and payload["retryable"] is False
+            assert (payload["resourceKind"], payload["resourceRef"]) == (kind, ref)
+            assert "nextAction" not in payload
+            if lookup is None:
+                assert payload["suggestedAction"] == "verify-actor-reference"
+                assert "discovery" not in payload
+                return
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            assert payload["suggestedAction"] == "discover-reference"
+            assert payload["discovery"] == {
+                "tool": lookup,
+                "effect": "read",
+                "requiredInputs": tools[lookup].input_schema.get("required", []),
             }
 
     asyncio.run(scenario())
