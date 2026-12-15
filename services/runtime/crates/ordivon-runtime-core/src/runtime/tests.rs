@@ -1633,7 +1633,6 @@ fn terminalize_release_attempt_for_test(
 #[test]
 fn deployment_fence_blocks_only_new_admission_and_preserves_exact_replay() {
     use std::fs::OpenOptions;
-    use std::os::fd::AsRawFd;
 
     let sandbox = Sandbox::new("deployment-admission-fence", 5_000);
     let existing_request = request(&sandbox, "request:deployment-fence-existing", 4);
@@ -1643,10 +1642,7 @@ fn deployment_fence_blocks_only_new_admission_and_preserves_exact_replay() {
         .write(true)
         .open(sandbox.registry.config().admission_fence_path())
         .unwrap();
-    assert_eq!(
-        unsafe { libc::flock(fence.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0
-    );
+    fence.try_lock().unwrap();
 
     let replay = sandbox.registry.submit(&existing_request).unwrap();
     let replay_job = match replay {
@@ -1663,11 +1659,15 @@ fn deployment_fence_blocks_only_new_admission_and_preserves_exact_replay() {
     assert_eq!(blocked.code, RuntimeErrorCode::DeploymentInProgress);
     assert!(blocked.retryable);
     assert_eq!(blocked.retry_after_ms, Some(1_000));
+    // A concurrent fork can retain this open file description until exec.
+    let inherited = fence.try_clone().unwrap();
+    fence.unlock().unwrap();
     drop(fence);
     assert!(matches!(
         sandbox.registry.submit(&new_request).unwrap(),
         AdmissionOutcome::Created(_)
     ));
+    drop(inherited);
 }
 
 #[test]

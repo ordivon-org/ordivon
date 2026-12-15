@@ -11,7 +11,7 @@ import tomllib
 from collections import deque
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NamedTuple, TypedDict
 
 import affected_owners
 from pg_issuer_consumer import (
@@ -103,10 +103,21 @@ _GATEWAY_PYTHON_INPUTS = (
 )
 
 
+class _TestInput(NamedTuple):
+    consumer: str
+    provider: str
+    path: str
+
+    def matches(self, changed: str) -> bool:
+        return changed == self.path.rstrip("/") or (
+            self.path.endswith("/") and changed.startswith(self.path)
+        )
+
+
 def load_dependency_graph(
     owners: tuple[affected_owners.VerificationProject, ...] | None = None,
     path: Path = DEPENDENCY_PATH,
-    *, test_only_consumers: list[tuple[str, str, str, str]] | None = None,
+    *, test_only_consumers: list[_TestInput] | None = None,
     migration_consumers: list[tuple[str, str, str, str]] | None = None,
 ) -> dict[str, set[str]]:
     # A standalone graph uses the selector's own projects. A range or scoped
@@ -158,7 +169,7 @@ def load_dependency_graph(
             if declared not in approved_tool_consumers:
                 raise ValueError("unapproved upstream toolchain-only seam")
             if test_only_consumers is not None:
-                test_only_consumers.extend((left, right, tool, "PATH") for tool in _TLA_TOOL_INPUTS)
+                test_only_consumers.extend(_TestInput(left, right, tool) for tool in _TLA_TOOL_INPUTS)
             continue
         if seam.get("kind") == "RESEARCH_SOURCE_PROJECTION":
             # A pinned source-corpus citation is not an executable or runtime
@@ -210,7 +221,7 @@ def load_dependency_graph(
             if test_only_consumers is not None:
                 inputs = (*_GATEWAY_PYTHON_INPUTS, "LICENSE", "rust-migration/consumer-acceptance/")
                 test_only_consumers.extend(
-                    (left, right, provider_root + item, "PATH") for item in inputs
+                    _TestInput(left, right, provider_root + item) for item in inputs
                 )
             continue
         # Preserve the existing Gateway/Harness native consumer graph. These
@@ -260,7 +271,7 @@ def load_dependency_graph(
                 raise ValueError("unapproved original Harness test-only source seam")
             if test_only_consumers is not None:
                 test_only_consumers.append(
-                    (left, right, allowed_paths[fragment], "PATH")
+                    _TestInput(left, right, allowed_paths[fragment])
                 )
             continue
         if seam.get("kind") == "BUILD_ONLY_TYPED_CONTRACT_PROJECTION":
@@ -296,7 +307,7 @@ def load_dependency_graph(
                 # opt-in PG wake producer also runs Host's Alembic migrations.
                 inputs = (*_GATEWAY_PYTHON_INPUTS, "tests/wake_host.py", "alembic.ini", "migrations/")
                 test_only_consumers.extend(
-                    (left, right, provider_root + item, "PATH") for item in inputs
+                    _TestInput(left, right, provider_root + item) for item in inputs
                 )
             continue
         if seam.get("kind") == "NATIVE_MIGRATION_CONSUMER":
@@ -393,13 +404,20 @@ def load_dependency_graph(
                 and fragment in (repo / source).read_text(encoding="utf-8")
             ):
                 raise ValueError("unapproved test-only source contract")
-            # Preserve existing broad Owner test consumers. A new, narrowly
-            # scoped consumer may explicitly request exact-path impact.
-            selection_scope = seam.get("selection_scope", "OWNER")
-            if selection_scope not in {"OWNER", "PATH"}:
+            if seam.get("selection_scope") != "PATH":
                 raise ValueError("unknown test-only consumer selection scope")
             if test_only_consumers is not None:
-                test_only_consumers.append((left, right, fragment, selection_scope))
+                if source == "platform/workstation/tests/test_workstation_consequences.py":
+                    # _project_pnpm_version reads only these files. Include the
+                    # fallback spelling even when it is absent in this cut.
+                    inputs = tuple(
+                        provider_root + name for name in ("package.json", "mise.toml", ".mise.toml")
+                    )
+                else:
+                    # Directory literals may omit the final slash. Match only
+                    # the directory and descendants, excluding sibling prefixes.
+                    inputs = (fragment.rstrip("/") + "/" if (repo / fragment).is_dir() else fragment,)
+                test_only_consumers.extend(_TestInput(left, right, item) for item in inputs)
             continue
         graph[right].add(left)
         if seam.get("kind") not in _READER_SEAMS:
@@ -747,7 +765,7 @@ def build_plan(
     normalized_paths = tuple(affected_owners._normalize(path) for path in paths)
     direct_names = tuple(owner.name for owner in direct)
     cross_cutting = _is_cross_cutting(normalized_paths)
-    test_only_consumers: list[tuple[str, str, str, str]] = []
+    test_only_consumers: list[_TestInput] = []
     migration_consumers: list[tuple[str, str, str, str]] = []
     graph = load_dependency_graph(
         owners=owners, path=dependency_path, test_only_consumers=test_only_consumers,
@@ -766,17 +784,9 @@ def build_plan(
     supplemental = tuple(
         sorted(
             {
-                consumer
-                for consumer, provider, fragment, selection_scope in test_only_consumers
-                if provider in direct_names
-                and (
-                    selection_scope == "OWNER"
-                    or any(
-                        path == fragment
-                        or (fragment.endswith("/") and path.startswith(fragment))
-                        for path in normalized_paths
-                    )
-                )
+                entry.consumer
+                for entry in test_only_consumers
+                if entry.provider in direct_names and any(entry.matches(path) for path in normalized_paths)
             }
         )
     )

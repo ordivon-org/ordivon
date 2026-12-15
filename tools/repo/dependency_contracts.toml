@@ -106,6 +106,7 @@ to_owner = "//domains/game"
 source_glob = "platform/workstation/tests/test_workstation_consequences.py"
 allowed_fragment = "domains/game"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
 contract_ref = "platform/workstation/README.md"
 
 [[seams]]
@@ -114,6 +115,7 @@ to_owner = "//capabilities/media"
 source_glob = "platform/workstation/tests/test_workstation_consequences.py"
 allowed_fragment = "capabilities/media"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
 contract_ref = "platform/workstation/README.md"
 
 [[seams]]
@@ -317,6 +319,7 @@ to_owner = "//domains/finance"
 source_glob = "packages/data/tests/test_odps_projection.py"
 allowed_fragment = "domains/finance/"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
 contract_ref = "packages/data/docs/FORMAL_VERIFICATION.md"
 
 # The first concrete Finance outcome contract consumes an actual Finance CLI
@@ -410,7 +413,7 @@ to_owner = "//platform/security"
 source_glob = "services/gateway/tests/test_host_read_authorization.py"
 allowed_fragment = "platform/security/services/gateway-authzen"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
-selection_scope = "OWNER"
+selection_scope = "PATH"
 contract_ref = "platform/security/services/gateway-authzen/README.md"
 
 # The Gateway's test-owned OPA consumer resolves the Security Owner's
