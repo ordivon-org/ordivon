@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, NotRequired, TypedDict
 
+from .collaboration_inputs import TopicChangeSequence
 from .wire_common import AdmissionWire, TopicContinuation, TopicMessageSequence
 
 
@@ -100,10 +101,14 @@ class TopicPageMessage(_MessageFields, closed=True):
     pass
 
 
+class TopicResumeHeader(TopicHeader):
+    topicChangeSequence: TopicChangeSequence
+
+
 class TopicResumeResponse(TypedDict):
     schemaVersion: int
     kind: Literal["ordivon.host-topic-resume"]
-    topic: TopicHeader
+    topic: TopicResumeHeader
     messages: list[TopicPageMessage]
     hasMore: bool
     nextAfterSequence: TopicMessageSequence

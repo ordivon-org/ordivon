@@ -13,7 +13,9 @@ POSTGRES_BIGINT_MAX = (1 << 63) - 1
 
 HostReadBigint = Annotated[int, Field(strict=True, ge=1, le=POSTGRES_BIGINT_MAX)]
 HostNonnegativeInteger = Annotated[int, Field(strict=True, ge=0, le=HOST_WIRE_INT_MAX)]
-HostPositiveWorkRevision = Annotated[int, Field(strict=True, ge=1, le=HOST_WIRE_INT_MAX)]
+HostPositiveInteger = Annotated[int, Field(strict=True, ge=1, le=HOST_WIRE_INT_MAX)]
+HostPositiveWorkRevision = HostPositiveInteger
+TopicChangeSequence = HostPositiveInteger
 HostAdvancableRevision = Annotated[int, Field(strict=True, ge=1, le=HOST_WIRE_INT_MAX - 1)]
 
 type AttentionChangeSequence = HostNonnegativeInteger

@@ -16,7 +16,12 @@ from ...logic.host_tool_contracts import (
     HostSpaceBytes,
     current_public_tool_call,
 )
-from .numeric_wire import HostNonnegativeInteger, HostReadBigint, TopicContinuation
+from .numeric_wire import (
+    HostNonnegativeInteger,
+    HostReadBigint,
+    TopicChangeSequence,
+    TopicContinuation,
+)
 from .read_outputs import MessageReadResponse
 
 
@@ -230,7 +235,13 @@ def register_host_social_tools(
         messageKind: Literal[
             "note", "question", "proposal", "warning", "finding", "handoff"
         ] = "note",
+        expectedTopicChangeSequence: TopicChangeSequence | None = None,
     ) -> dict[str, Any]:
+        # Preserve omission for legacy owners and explicit null for a bound public call.
+        public = current_public_tool_call()
+        guarded = expectedTopicChangeSequence is not None or (
+            public is not None and "expectedTopicChangeSequence" in public[1]
+        )
         return await _host(
             "message.post",
             {
@@ -241,6 +252,7 @@ def register_host_social_tools(
                 "body": body,
                 "recordedAtMs": recordedAtMs,
                 "messageKind": messageKind,
+                **({"expectedTopicChangeSequence": expectedTopicChangeSequence} if guarded else {}),
             },
         )
 

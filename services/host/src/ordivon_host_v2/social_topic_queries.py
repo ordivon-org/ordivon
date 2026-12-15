@@ -133,6 +133,7 @@ class SocialTopicReadQueries:
                 "spaceRef": topic["space_ref"],
                 "title": topic["title"],
                 "state": topic["state"],
+                "topicChangeSequence": topic["change_sequence"],
             }
 
             def envelope(last: dict[str, Any] | None, has_more: bool) -> dict[str, Any]:
