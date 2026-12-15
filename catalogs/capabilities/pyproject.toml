@@ -8,6 +8,7 @@ dependencies = []
 [dependency-groups]
 dev = [
   "check-jsonschema==0.38.0",
+  "jsonschema==4.26.0",
   "pytest>=9.1.1,<10",
   "psycopg[binary]>=3,<4",
 ]

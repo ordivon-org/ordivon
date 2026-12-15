@@ -96,6 +96,13 @@ _READER_SEAMS = frozenset({
 })
 
 
+# Both native test consumers load Python from a locked project. Include the
+# complete import tree and build inputs, including new and removed modules.
+_GATEWAY_PYTHON_INPUTS = (
+    "src/", "pyproject.toml", "uv.lock", ".python-version", "mise.toml", "README.md",
+)
+
+
 def load_dependency_graph(
     owners: tuple[affected_owners.VerificationProject, ...] | None = None,
     path: Path = DEPENDENCY_PATH,
@@ -169,10 +176,7 @@ def load_dependency_graph(
                 raise ValueError("unapproved source-only research projection seam")
             continue
         # Gateway's disposable PostgreSQL E2E imports Harness *inside a test*.
-        # Those three exact imports select Gateway when Harness changes; they
-        # are not a reciprocal production dependency of ordinary Gateway code.
-        # Reuse the same owner-scoped test-consumer projection, with an exact
-        # source+module+contract witness rather than an Owner-pair wildcard.
+        # Keep the source-import witness and the native PG acceptance fixtures.
         if (
             seam.get("kind") == "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
             and (consumer_root, provider_root) == ("services/gateway/", "services/harness/")
@@ -194,6 +198,7 @@ def load_dependency_graph(
             if (
                 seam.get("source_glob") != source
                 or seam.get("contract_ref") != contract
+                or seam.get("selection_scope") != "PATH"
                 or fragment not in qualified_modules
                 or not file.is_file()
                 or file.is_symlink()
@@ -203,8 +208,9 @@ def load_dependency_graph(
             ):
                 raise ValueError("unapproved Gateway Harness test-only import")
             if test_only_consumers is not None:
-                test_only_consumers.append(
-                    (left, right, "services/harness/", "OWNER")
+                inputs = (*_GATEWAY_PYTHON_INPUTS, "LICENSE", "rust-migration/consumer-acceptance/")
+                test_only_consumers.extend(
+                    (left, right, provider_root + item, "PATH") for item in inputs
                 )
             continue
         # Preserve the existing Gateway/Harness native consumer graph. These
@@ -259,7 +265,7 @@ def load_dependency_graph(
             continue
         if seam.get("kind") == "BUILD_ONLY_TYPED_CONTRACT_PROJECTION":
             # The Gateway verification task regenerates the shipped Host types
-            # and compares the native Host MCP catalog. Host changes therefore
+            # and compares the native Host MCP catalog. Host build inputs
             # select that consumer, but Gateway edits do not require Host's
             # independent product queue. This is not a reciprocal product edge.
             source = "services/gateway/packaging/project_host_reads.py"
@@ -273,6 +279,7 @@ def load_dependency_graph(
             if (
                 (consumer_root, provider_root, seam.get("source_glob")) !=
                 ("services/gateway/", "services/host/", source)
+                or seam.get("selection_scope") != "PATH"
                 or contract is None
                 or seam.get("contract_ref") != contract
                 or not all(
@@ -285,10 +292,12 @@ def load_dependency_graph(
             # owner-boundary gate; the selector binds the literal source paths
             # without repeating its AST scan on every impact query.
             if test_only_consumers is not None:
-                # The independent consumer invokes the whole Host MCP build,
-                # not just the two imported DTO files. Keep provider-side
-                # selection conservative until its complete readset is known.
-                test_only_consumers.append((left, right, contract, "OWNER"))
+                # The native MCP build imports more than the two DTOs. The
+                # opt-in PG wake producer also runs Host's Alembic migrations.
+                inputs = (*_GATEWAY_PYTHON_INPUTS, "tests/wake_host.py", "alembic.ini", "migrations/")
+                test_only_consumers.extend(
+                    (left, right, provider_root + item, "PATH") for item in inputs
+                )
             continue
         if seam.get("kind") == "NATIVE_MIGRATION_CONSUMER":
             # The maintenance playbook consumes one immutable Runtime migration,

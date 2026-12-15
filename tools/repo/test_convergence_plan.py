@@ -1704,7 +1704,7 @@ class ConvergencePlanTests(unittest.TestCase):
 
     def test_self_hosted_impact_rejects_forged_owner_selection_even_with_valid_tasks(self) -> None:
         """Never accept a caller-manufactured reduced queue as canonical impact."""
-        source = "services/runtime/crates/ordivon-runtime-core/src/lib.rs"
+        source = "services/runtime/formal/RuntimeDispatchR1.trace-r1.json"
         plan = MODULE.build_plan(changed_files=[source])
         self.assertEqual(plan["verificationOwners"], ["//packages/composition", "//services/runtime"])
         cut = MODULE._git("rev-parse", "HEAD")
@@ -1834,12 +1834,10 @@ class ConvergencePlanTests(unittest.TestCase):
             changed_files=["services/runtime/crates/ordivon-runtime-core/src/lib.rs"]
         )
         self.assertEqual(plan["directOwners"], ["//services/runtime"])
-        # One test-only Runtime trace consumer must not merge the entire
-        # security/harness/web component into Runtime's business closure.
-        self.assertEqual(plan["verificationOwners"], ["//packages/composition", "//services/runtime"])
-        self.assertEqual(plan["taskLocalTestConsumers"], ["//packages/composition"])
-        self.assertEqual(plan["verifyTasks"], ["//packages/composition:verify", "//services/runtime:verify"])
-        self.assertEqual(plan["queueVerifyTasks"], ["//packages/composition:verify", "//services/runtime:verify"])
+        self.assertEqual(plan["verificationOwners"], ["//services/runtime"])
+        self.assertEqual(plan["taskLocalTestConsumers"], [])
+        self.assertEqual(plan["verifyTasks"], ["//services/runtime:verify"])
+        self.assertEqual(plan["queueVerifyTasks"], ["//services/runtime:verify"])
         self.assertEqual(plan["scopeIds"], ["owner-component://services/runtime"])
         self.assertEqual(plan["queueClass"], "SCOPED")
         self.assertEqual(
@@ -1847,12 +1845,26 @@ class ConvergencePlanTests(unittest.TestCase):
             "NOT_ESTABLISHED_BY_THIS_PROJECTION",
         )
 
+    def test_composition_uses_exact_runtime_trace_and_readback_inputs(self) -> None:
+        for path in (
+            "services/runtime/formal/RuntimeDispatchR1.trace-r1.json",
+            "services/runtime/scripts/pg_readback.py",
+        ):
+            with self.subTest(path=path):
+                selected = MODULE.build_plan(changed_files=[path])
+                self.assertEqual(selected["taskLocalTestConsumers"], ["//packages/composition"])
+                self.assertEqual(selected["queueVerifyTasks"], [
+                    "//packages/composition:verify", "//services/runtime:verify",
+                ])
+                neighbor = MODULE.build_plan(changed_files=[path + ".bak"])
+                self.assertEqual(neighbor["queueVerifyTasks"], ["//services/runtime:verify"])
+
     def test_original_harness_pg_issuer_test_seams_do_not_merge_product_components(self) -> None:
         """Original Run test fixture is a path-scoped consumer, not runtime authority."""
         ordinary = MODULE.build_plan(
             changed_files=["services/runtime/crates/ordivon-runtime-core/src/lib.rs"]
         )
-        self.assertEqual(ordinary["verificationOwners"], ["//packages/composition", "//services/runtime"])
+        self.assertEqual(ordinary["verificationOwners"], ["//services/runtime"])
         fixture = MODULE.build_plan(
             changed_files=["services/harness/tests/original_pg_issuer_native_fixture.py"]
         )
@@ -2171,6 +2183,39 @@ class ConvergencePlanTests(unittest.TestCase):
         )
         self.assertEqual(security["taskLocalTestConsumers"], ["//services/gateway"])
 
+    def test_gateway_selects_native_python_and_disposable_postgres_inputs(self) -> None:
+        for provider in ("services/host/", "services/harness/"):
+            for item in ("README.md", ".python-version", "mise.toml", "pyproject.toml", "uv.lock", "src/new.py"):
+                with self.subTest(path=provider + item):
+                    plan = MODULE.build_plan(changed_files=[provider + item])
+                    self.assertEqual(plan["queueVerifyTasks"].count("gateway:verify"), 1)
+            for item in ("docs/notes.md", "planning/lego-plan-r1.json", "uv.lock.bak", "src-other/x.py"):
+                with self.subTest(path=provider + item):
+                    plan = MODULE.build_plan(changed_files=[provider + item])
+                    self.assertNotIn("gateway:verify", plan["queueVerifyTasks"])
+                    self.assertIn("//" + provider.rstrip("/"), plan["directOwners"])
+        for path in (
+            "services/host/tests/wake_host.py",
+            "services/host/alembic.ini",
+            "services/host/migrations/versions/new.py",
+            "services/harness/rust-migration/consumer-acceptance/real_pg_fenced_gateway_source.py",
+            "services/harness/rust-migration/consumer-acceptance/real_pg_fenced_gateway_receipt.py",
+            "services/harness/rust-migration/consumer-acceptance/real_pg_fenced_gateway_supersede.py",
+            "tools/repo/check_host_gateway_mcp_consumer_surface.py",
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertEqual(plan["queueVerifyTasks"].count("gateway:verify"), 1)
+        for path in (
+            "services/host/tests/wake_host.py.bak",
+            "services/harness/research/experiment.json",
+            "services/harness/evidence/receipt.json",
+            "tools/repo/check_host_gateway_mcp_consumer_surface.py.bak",
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertNotIn("gateway:verify", plan["queueVerifyTasks"])
+
     def test_gateway_build_only_host_projection_is_directed(self) -> None:
         """The standalone Gateway verifies Host native schemas, not Host product state."""
         for path in (
@@ -2435,7 +2480,7 @@ class ConvergencePlanTests(unittest.TestCase):
     def test_formal_source_change_composes_with_real_owner_verification(self) -> None:
         plan = MODULE.build_plan(changed_files=[
             "tools/formal/RecursiveLegoRefinement.lean",
-            "services/runtime/crates/ordivon-runtime-core/src/lib.rs",
+            "services/runtime/formal/RuntimeDispatchR1.trace-r1.json",
         ])
         self.assertEqual(plan["queueClass"], "SCOPED")
         self.assertEqual(plan["verificationOwners"], ["//packages/composition", "//services/runtime"])
@@ -2458,13 +2503,13 @@ class ConvergencePlanTests(unittest.TestCase):
         MODULE.validate_queue_task_selection(
             ["//packages/composition", "//services/runtime"],
             ["//packages/composition:verify", "//services/runtime:verify", "formal:verify"],
-            ["services/runtime/crates/ordivon-runtime-core/src/lib.rs",
+            ["services/runtime/formal/RuntimeDispatchR1.trace-r1.json",
              "tools/formal/Proof.qnt"],
         )
 
     def test_queue_consumer_rejects_omitted_actual_change_impact(self) -> None:
         """Real queue validator must enforce changed-source impact, not just list consistency."""
-        runtime = "services/runtime/crates/ordivon-runtime-core/src/lib.rs"
+        runtime = "services/runtime/formal/RuntimeDispatchR1.trace-r1.json"
         changes = (
             ([runtime], [], []),
             ([runtime], ["//services/runtime"], ["//services/runtime:verify"]),
@@ -2797,14 +2842,15 @@ class ConvergencePlanTests(unittest.TestCase):
         examples = (
             ([], ["formal:verify"], ["tools/formal/Proof.qnt"], True),
             (["//packages/composition", "//services/runtime"], ["//packages/composition:verify", "//services/runtime:verify"],
-             ["services/runtime/crates/ordivon-runtime-core/src/lib.rs"], True),
+             ["services/runtime/formal/RuntimeDispatchR1.trace-r1.json"], True),
             ([], [], ["services/runtime/crates/ordivon-runtime-core/src/lib.rs"], False),
+            (["//services/runtime"], ["//services/runtime:verify"], ["services/runtime/crates/ordivon-runtime-core/src/lib.rs"], True),
             (["//services/runtime"], ["//services/runtime:verify"],
-             ["services/runtime/crates/ordivon-runtime-core/src/lib.rs"], False),
+             ["services/runtime/formal/RuntimeDispatchR1.trace-r1.json"], False),
             ([], [], ["tools/repo/owners.toml"], False),
             (["//packages/composition", "//services/runtime"],
              ["//packages/composition:verify", "//services/runtime:verify", "formal:verify"],
-             ["services/runtime/crates/ordivon-runtime-core/src/lib.rs",
+             ["services/runtime/formal/RuntimeDispatchR1.trace-r1.json",
               "tools/formal/RecursiveLegoRefinement.lean"], True),
             ([], ["formal:verify"], ["docs/architecture/EXAMPLE.md"], False),
             ([], [], ["tools/formal/Proof.qnt"], False),
@@ -2925,7 +2971,7 @@ class ConvergencePlanTests(unittest.TestCase):
         # The retired Next catalog-to-composition shim is gone. No
         # synthetic cross-owner edge should be inherited from that shim.
         self.assertNotIn("//catalogs/authorities", graph["//packages/composition"])
-        runtime = MODULE.build_plan(changed_files=["services/runtime/crates/ordivon-runtime-core/src/lib.rs"])
+        runtime = MODULE.build_plan(changed_files=["services/runtime/formal/RuntimeDispatchR1.trace-r1.json"])
         # The direct test witness is selected without merging the operational
         # composition/harness/security/web owner component into Runtime.
         self.assertEqual(runtime["verificationOwners"], ["//packages/composition", "//services/runtime"])
@@ -3322,6 +3368,10 @@ class ScopedStudyAndCatalogTests(unittest.TestCase):
             "platform/workstation/workstation/playwright_cli_binding.py",
             "services/runtime/crates/ordivon-runtime-core/src/universal/workspace/records.rs",
             "profiles/research/tool-qualification/TOOL_QUALIFICATION_R1.md",
+            "profiles/research/mechanical-components/research-mechanical-component-r1.schema.json",
+            "profiles/research/research-evidence-r2.schema.json",
+            "profiles/research/tool-qualification/tool-qualification-packet-r1.schema.json",
+            "tests/catalogs/test_research_tool_and_mechanical_component_contracts.py",
         ):
             with self.subTest(path=path):
                 self.assertEqual(MODULE.build_plan(changed_files=[path])["queueVerifyTasks"].count(task), 1)
@@ -3333,10 +3383,11 @@ class ScopedStudyAndCatalogTests(unittest.TestCase):
         ci = tasks["repo:ci"]["run"]
         data = tomllib.loads((root.parent / "packages/data/mise.toml").read_text())["tasks"]["verify"]["run"]
         catalog = tasks["capability-catalog:verify"]["run"]
-        for path in ("studies/data-lifecycle/tests", "catalogs/capabilities/tests", "worktrunk-candidate-"):
+        for path in ("studies/data-lifecycle/tests", "catalogs/capabilities/tests", "tests/catalogs/test_research_tool_and_mechanical_component_contracts.py", "worktrunk-candidate-"):
             self.assertNotIn(path, ci)
         self.assertIn("studies/data-lifecycle/tests", data)
         self.assertIn("catalogs/capabilities/tests", catalog)
+        self.assertIn("tests/catalogs/test_research_tool_and_mechanical_component_contracts.py", catalog)
         self.assertIn("check-jsonschema --schemafile", catalog)
         self.assertIn("check_external_candidate_references.py", catalog)
         for path in ("services/host/src/ordivon_host_v2/work_store.py", "services/runtime/README.md"):

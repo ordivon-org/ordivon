@@ -112,6 +112,14 @@ def expected_source_consumers(paths):
     for seam in SOURCE_CONTRACTS:
         fragment = provider_fragment(seam)
         provider_root = ROOTS[seam["to_owner"]]
+        if seam["kind"] == "BUILD_ONLY_TYPED_CONTRACT_PROJECTION":
+            # Gateway runs the native MCP server builder in addition to
+            # projecting the two DTOs. Its imports cover the Host package,
+            # including postgres_bounds.py, also consumed by Skills.
+            assert seam["selection_scope"] == "PATH"
+            package = Path(fragment).parent
+            fragment = package.parent.as_posix() + "/"
+            assert fragment == provider_root + "src/"
         if seam.get("selection_scope", "OWNER") == "OWNER":
             relevant = any(path.startswith(provider_root) for path in paths)
         else:

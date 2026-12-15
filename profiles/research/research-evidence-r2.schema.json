@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordivon.dev/profiles/research/research-evidence-r2.schema.json",
+  "title": "Research evidence R2",
+  "description": "Static evidence only. Validation never grants execution or publication rights.",
+  "oneOf": [
+    {"$ref": "#/$defs/qualification"},
+    {"$ref": "#/$defs/component"}
+  ],
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "refs": {"type": "array", "items": {"$ref": "#/$defs/text"}, "uniqueItems": true},
+    "evidence": {"$ref": "#/$defs/refs", "minItems": 1},
+    "effectBoundary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policyRef", "enforcementPointRef"],
+      "properties": {
+        "policyRef": {"$ref": "#/$defs/text"},
+        "enforcementPointRef": {"$ref": "#/$defs/text"}
+      }
+    },
+    "qualification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packetKind", "schemaVersion", "observationCut", "qualifiedProblemClass",
+        "qualifiedOperation", "canonicalToolId", "effectClass", "standing", "nonClaims"
+      ],
+      "properties": {
+        "packetKind": {"const": "research-tool-qualification-packet"},
+        "schemaVersion": {"const": "r2"},
+        "observationCut": {"$ref": "#/$defs/text"},
+        "qualifiedProblemClass": {"$ref": "#/$defs/text"},
+        "qualifiedOperation": {"$ref": "#/$defs/text"},
+        "canonicalToolId": {"$ref": "#/$defs/text"},
+        "currentnessEvidenceRef": {"$ref": "#/$defs/text"},
+        "versionRef": {"$ref": "#/$defs/text"},
+        "interfaceRef": {"$ref": "#/$defs/text"},
+        "invocationSurface": {"$ref": "#/$defs/text"},
+        "effectClass": {
+          "enum": ["none", "read_only", "local_mutation", "external_mutation",
+                   "publication_submission", "other_separately_authorized"]
+        },
+        "effectBoundary": {"$ref": "#/$defs/effectBoundary"},
+        "evidenceRefs": {"$ref": "#/$defs/evidence"},
+        "positiveControlRefs": {"$ref": "#/$defs/evidence"},
+        "negativeControlRefs": {"$ref": "#/$defs/evidence"},
+        "reuseDecisionRef": {"$ref": "#/$defs/text"},
+        "componentDefinitionRef": {"$ref": "#/$defs/text"},
+        "nonClaims": {"$ref": "#/$defs/evidence"},
+        "standing": {"enum": ["HOLD", "QUALIFIED_IN_SCOPE"]},
+        "holdReasons": {"$ref": "#/$defs/evidence"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"standing": {"const": "HOLD"}}},
+          "then": {"required": ["holdReasons"]},
+          "else": {
+            "properties": {"holdReasons": false},
+            "required": [
+              "currentnessEvidenceRef", "interfaceRef", "invocationSurface",
+              "evidenceRefs", "positiveControlRefs", "negativeControlRefs"
+            ]
+          }
+        },
+        {
+          "if": {"properties": {"effectClass": {"enum": ["none", "read_only"]}}},
+          "then": {"properties": {"effectBoundary": false}},
+          "else": {
+            "if": {"properties": {"standing": {"const": "QUALIFIED_IN_SCOPE"}}},
+            "then": {"required": ["effectBoundary"]}
+          }
+        }
+      ]
+    },
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "componentKind", "schemaVersion", "componentId", "mechanicalKind",
+        "truthRole", "inputRefs", "outputRefs", "nonClaims"
+      ],
+      "properties": {
+        "componentKind": {"const": "research-mechanical-component"},
+        "schemaVersion": {"const": "r2"},
+        "componentId": {"$ref": "#/$defs/text"},
+        "mechanicalKind": {"enum": ["Probe", "Normalize", "Extract", "Verify", "Compare", "Package", "Effect Adapter"]},
+        "truthRole": {"const": "static-mechanical-definition"},
+        "implementationRef": {"$ref": "#/$defs/text"},
+        "inputRefs": {"$ref": "#/$defs/refs"},
+        "outputRefs": {"$ref": "#/$defs/refs"},
+        "dependencyRefs": {"$ref": "#/$defs/refs"},
+        "verifierRefs": {"$ref": "#/$defs/refs"},
+        "effectBoundary": {"$ref": "#/$defs/effectBoundary"},
+        "replaySemantics": {"$ref": "#/$defs/text"},
+        "nonClaims": {"$ref": "#/$defs/evidence"}
+      },
+      "if": {"properties": {"mechanicalKind": {"const": "Effect Adapter"}}},
+      "then": {"required": ["effectBoundary", "replaySemantics"]},
+      "else": {"properties": {"effectBoundary": false}}
+    }
+  }
+}
