@@ -337,6 +337,12 @@ def resolve_verifier_bindings(
     mechanical_resolution = bool(required_ids) and not missing_required
     standing = "VERIFIER_BINDINGS_RESOLVED" if mechanical_resolution else "VERIFIER_BINDINGS_OPEN"
 
+    # Preserve historical projection digests for legacy-only manifests.
+    identity = (
+        "declared verifier"
+        if any("verifierRef" in row for row in obligations.values())
+        else "owner"
+    )
     projection: dict[str, Any] = {
         "schemaVersion": 1,
         "kind": "ordivon.verifier-resolution",
@@ -353,7 +359,7 @@ def resolve_verifier_bindings(
         "domainAcceptanceEstablished": False,
         "claimBoundary": (
             "Resolution means only that every required task-local obligation has an exact "
-            "caller-authored verifier binding whose owner, obligation digest, and support "
+            f"caller-authored verifier binding whose {identity}, obligation digest, and support "
             "scope match. It does not prove verifier availability, execute verification, "
             "grant authority, discharge a gate, or establish domain acceptance."
         ),
