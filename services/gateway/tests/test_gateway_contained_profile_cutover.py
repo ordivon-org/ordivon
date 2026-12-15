@@ -16,6 +16,7 @@ import pytest
 
 from ordivon_gateway.service import GatewayService
 from ordivon_gateway.transport.owner_error_decode import extract_owner_tool_error
+from ordivon_gateway.transport.owner_error_projection import owner_error_result
 from ordivon_gateway.transport.upstream import OwnerCallError
 
 
@@ -37,6 +38,9 @@ class ProfileCutoverOwner:
             ],
         }
         self.denial_override: dict[str, Any] | None = None
+
+    def is_configured(self, owner_id: str) -> bool:
+        return owner_id == "runtime.linux"
 
     async def call_tool(
         self, owner_id: str, tool_name: str, arguments: dict[str, Any]
@@ -121,18 +125,30 @@ def test_old_committed_trusted_job_recovered_before_new_policy_change() -> None:
     assert owner.calls[-1][2] == original_request
 
 
-def test_new_uncommitted_denial_selects_only_qualified_owner_contained_profile() -> None:
+def test_denial_requires_caller_to_select_an_explicit_context() -> None:
     owner = ProfileCutoverOwner(contained_only=True)
-    receipt = asyncio.run(
-        _submit(
-            GatewayService(owner),
-            "new-key",
-            env={"ARTIFACT_SOURCE": "original"},
-            timeout_ms=15000,
-            stdout_limit_bytes=2048,
-            stderr_limit_bytes=1024,
-        )
+    service = GatewayService(owner)
+    options = dict(
+        env={"ARTIFACT_SOURCE": "original"},
+        timeout_ms=15000,
+        stdout_limit_bytes=2048,
+        stderr_limit_bytes=1024,
     )
+    with pytest.raises(OwnerCallError) as denied:
+        asyncio.run(_submit(service, "new-key", **options))
+    assert [tool for _, tool, _ in owner.calls] == ["workspace.exec"]
+    assert not owner.committed
+    result = owner_error_result(denied.value)
+    assert result.structured_content["error"] == denied.value.error
+    assert result.structured_content["gatewayRecovery"] == {
+        "tool": "capability.describe",
+        "contextSource": "route_default",
+        "originalInputs": ["capability"],
+        "effect": "read",
+    }
+    inventory = asyncio.run(service.capability_describe("execution.linux"))
+    assert inventory.capabilities[0].contexts == ["contained_local"]
+    receipt = asyncio.run(_submit(service, "new-key", context="contained_local", **options))
     assert receipt.native_id == "job-original-1"
     assert [tool for _, tool, _ in owner.calls] == [
         "workspace.exec",
@@ -154,22 +170,28 @@ def test_new_uncommitted_denial_selects_only_qualified_owner_contained_profile()
 
 def test_new_contained_job_replays_same_original_key_after_gateway_restart() -> None:
     owner = ProfileCutoverOwner(contained_only=True)
-    first = asyncio.run(_submit(GatewayService(owner), "new-contained-original-key"))
+    key = "new-contained-original-key"
+    first = asyncio.run(_submit(GatewayService(owner), key, context="contained_local"))
     assert first.native_id == "job-original-1"
     first_committed = owner.committed["new-contained-original-key"][0]
     assert first_committed["execution"]["executionProfile"] == "contained_local"
     # No Gateway cache or shadow Job Registry survives this new façade.
-    again = asyncio.run(_submit(GatewayService(owner), "new-contained-original-key"))
+    with pytest.raises(OwnerCallError) as conflict:
+        asyncio.run(_submit(GatewayService(owner), key))
+    result = owner_error_result(conflict.value)
+    assert result.structured_content["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+    assert result.structured_content["gatewayRecovery"] == {
+        "tool": "execution.resolve",
+        "contextSource": "route_default",
+        "originalInputs": ["capability", "requestId"],
+        "effect": "read",
+    }
+    assert key not in result.content[0].text
+    assert key not in json.dumps(result.structured_content["gatewayRecovery"])
+    again = asyncio.run(_submit(GatewayService(owner), key, context="contained_local"))
     assert again.native_id == first.native_id
     assert len(owner.committed) == 1
-    assert [tool for _, tool, _ in owner.calls] == [
-        "workspace.exec",
-        "runtime.describe",
-        "workspace.exec",
-        "workspace.exec",
-        "runtime.describe",
-        "workspace.exec",
-    ]
+    assert [tool for _, tool, _ in owner.calls] == ["workspace.exec"] * 3
     assert owner.calls[-1][2] == first_committed
 
 
@@ -179,6 +201,8 @@ def test_explicit_privileged_context_is_not_automatically_downgraded() -> None:
         asyncio.run(_submit(GatewayService(owner), "new-privileged", context="trusted_local"))
     assert exc.value.error is not None
     assert exc.value.error["code"] == "AUTHORIZATION_DENIED"
+    result = owner_error_result(exc.value)
+    assert result.structured_content["gatewayRecovery"]["contextSource"] == "explicit"
     assert len(owner.calls) == 1
     assert owner.committed == {}
 
@@ -210,8 +234,9 @@ def test_ambiguous_or_other_denial_never_dispatches_second_physical_effect(
         "message": "denied",
         **override,
     }
-    with pytest.raises(OwnerCallError):
+    with pytest.raises(OwnerCallError) as denied:
         asyncio.run(_submit(GatewayService(owner), "no-safe-mutation"))
+    assert "gatewayRecovery" not in owner_error_result(denied.value).structured_content
     assert [tool for _, tool, _ in owner.calls] == ["workspace.exec"]
     assert owner.committed == {}
 
@@ -282,7 +307,7 @@ def test_bad_or_ambiguous_runtime_description_preserves_denial(targets: list[Any
         asyncio.run(_submit(GatewayService(owner), "unqualified-describe"))
     assert exc.value.error is not None
     assert exc.value.error["code"] == "AUTHORIZATION_DENIED"
-    assert [tool for _, tool, _ in owner.calls] == ["workspace.exec", "runtime.describe"]
+    assert [tool for _, tool, _ in owner.calls] == ["workspace.exec"]
     assert owner.committed == {}
 
 
@@ -305,8 +330,6 @@ def test_old_request_with_different_bytes_must_not_be_reinterpreted() -> None:
     assert exc.value.error["code"] == "IDEMPOTENCY_CONFLICT"
     assert [tool for _, tool, _ in owner.calls] == [
         "workspace.exec",
-        "workspace.exec",
-        "runtime.describe",
         "workspace.exec",
     ]
     assert len(owner.committed) == 1
@@ -550,4 +573,34 @@ def test_native_backoff_evidence_is_preserved_but_does_not_authorize_wait(delay)
     with pytest.raises(OwnerCallError):
         asyncio.run(_submit(GatewayService(owner), "evidence-not-authorization"))
     assert len(owner.calls) == 1
+    assert not owner.committed
+
+
+def test_fence_replay_is_independent_of_adapter_and_caller_mutation():
+    references = [{"ref": {"id": "fixed"}}]
+
+    class MutatingAdapter(DeploymentFenceOwner):
+        async def call_tool(self, owner_id, tool_name, arguments):
+            if self.remaining:
+                arguments["execution"]["executionProfile"] = "changed"
+                arguments["execution"]["foreignReferences"][0]["ref"]["id"] = "adapter"
+                assert references[0]["ref"]["id"] == "fixed"
+                references[0]["ref"]["id"] = "caller"
+            return await super().call_tool(owner_id, tool_name, arguments)
+
+    adapter = MutatingAdapter(1)
+    asyncio.run(_submit(GatewayService(adapter), "fixed-key", authority_references=references))
+    assert len(adapter.calls) == 2
+    committed = adapter.committed["fixed-key"][0]["execution"]
+    assert committed["executionProfile"] == "trusted_local"
+    assert committed["foreignReferences"] == [{"ref": {"id": "fixed"}}]
+
+
+def test_fence_then_terminal_denial_stops_without_discovery():
+    owner = DeploymentFenceOwner(1)
+    owner.contained_only = True
+    with pytest.raises(OwnerCallError) as denied:
+        asyncio.run(_submit(GatewayService(owner), "stopped"))
+    assert denied.value.error["code"] == "AUTHORIZATION_DENIED"
+    assert len(owner.calls) == 2 and owner.calls[0] == owner.calls[1]
     assert not owner.committed

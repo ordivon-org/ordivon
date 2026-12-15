@@ -1,8 +1,13 @@
 from __future__ import annotations
 
-from typing import Any, NamedTuple, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 
 from .execution_refs import GatewayError
+
+
+class SubmissionRead(NamedTuple):
+    tool: Literal["capability.describe", "execution.resolve"]
+    explicit_context: bool
 
 
 class OwnerCallError(RuntimeError):
@@ -20,6 +25,7 @@ class OwnerCallError(RuntimeError):
         self.error = dict(error) if error is not None else None
         # Populated only by the actual continuity adapter; never decoded from Owner payload.
         self.host_references: frozenset[tuple[str, str]] = frozenset()
+        self.submission_read: SubmissionRead | None = None
         self.topic_resume_request: tuple[str, int, int] | None = None
 
 

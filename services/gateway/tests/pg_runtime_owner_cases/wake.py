@@ -85,7 +85,7 @@ async def pilot(config, cert, *, receiver=None):
         assert SECRET.encode() not in output and b"receiver.example.invalid" not in output
 
 
-async def verify_wake(gateway, root, source_root, psql):
+async def verify_wake(gateway, root, source_root, psql, *, context: str):
     psql(sqlfile=source_root / "runtime/sql/pg_wake_v1.sql")
     psql(sqlfile=source_root / "runtime/sql/pg_wake_pilot_v1.sql")
 
@@ -93,6 +93,7 @@ async def verify_wake(gateway, root, source_root, psql):
         job = await gateway.execution_submit(
             capability="execution.linux",
             request_id=request,
+            context=context,
             workspace_id="ws-gateway-native",
             executable="/usr/bin/false",
             args=[],
