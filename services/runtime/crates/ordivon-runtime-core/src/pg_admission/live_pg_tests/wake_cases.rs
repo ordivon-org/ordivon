@@ -12,10 +12,7 @@ fn setup() -> (Scratch, PgAdmissionStore, PgTerminalNoArtifacts) {
     let mut scratch = Scratch::new(&dsn);
     scratch.qualify();
     let db = &mut scratch.admin;
-    let migration = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../sql/pg_wake_v1.sql"
-    ));
+    let migration = include_str!("../../../../../sql/pg_wake_v1.sql");
     db.batch_execute(migration).unwrap();
     let mut store = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
     let input = payload("wake", "job-wake", "workspace-wake", 2);

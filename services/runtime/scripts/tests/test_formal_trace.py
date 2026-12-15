@@ -827,6 +827,11 @@ class FormalTraceContractTests(unittest.TestCase):
             sql.parent.mkdir(parents=True)
             rust.write_text("fn original() {}\n", encoding="utf-8")
             sql.write_text("CREATE TABLE original(id INTEGER);\n", encoding="utf-8")
+            wake = root / "sql/pg_wake_v1.sql"
+            wake.parent.mkdir()
+            wake.write_bytes(b"SELECT 1;")
+            (wake.parent / "pg_wake_pilot_v1.sql").write_bytes(wake.read_bytes())
+            (rust.parent / "pg_admission/live_pg_tests").mkdir(parents=True)
             units = root / "packaging/systemd"
             units.mkdir(parents=True)
             names = (
@@ -918,6 +923,31 @@ class FormalTraceContractTests(unittest.TestCase):
                 absolute_receipt = self.module._native_libtest_depfile_receipt(bin_path, sha)
                 self.assertEqual(absolute_receipt["sourcePaths"], receipt["sourcePaths"])
                 self.assertEqual(absolute_receipt["sourceGitBlobsDigest"], receipt["sourceGitBlobsDigest"])
+                # Only the source-relative wake include is an external SQL input.
+                wake_input = (
+                    "crates/ordivon-runtime-core/src/pg_admission/live_pg_tests/"
+                    "../../../../../sql/pg_wake_v1.sql"
+                )
+                wake_rules = abs_depfile.replace(absolute_sql, wake_input)
+                depfile.write_text(wake_rules, encoding="utf-8")
+                wake_receipt = self.module._native_libtest_depfile_receipt(bin_path, sha)
+                self.assertEqual(wake_receipt["sourcePaths"], [
+                    "services/runtime/crates/ordivon-runtime-core/src/lib.rs",
+                    "services/runtime/sql/pg_wake_v1.sql",
+                ])
+                wake.write_bytes(b"SELECT 2;")
+                with self.assertRaisesRegex(ValueError, "physical/Git blob mismatch"):
+                    self.module._native_libtest_depfile_receipt(bin_path, sha)
+                wake.write_bytes(b"SELECT 1;")
+                for invalid in (
+                    wake_input.replace("pg_wake_", "pg_wake_pilot_"),
+                    "crates/ordivon-runtime-core/../../sql/pg_wake_v1.sql",
+                    str(root / "crates/ordivon-runtime-core/../../sql/pg_wake_v1.sql"),
+                    str(wake),
+                ):
+                    with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "outside"):
+                        depfile.write_text(wake_rules.replace(wake_input, invalid), encoding="utf-8")
+                        self.module._native_libtest_depfile_receipt(bin_path, sha)
                 # Real PG rustc emits both a relative include and an
                 # absolute include of the same tracked SQL blob.
                 doubled_inputs = [*native_inputs, absolute_sql]
