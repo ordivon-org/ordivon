@@ -1028,11 +1028,13 @@ class AffectedOwnersTests(unittest.TestCase):
         self.assertIn("//packages/composition:verify", history["queueVerifyTasks"])
         self.assertNotIn("formal:verify", history["queueVerifyTasks"])
 
-    def test_repo_inventory_producer_is_covered_by_unconditional_root_ci(self) -> None:
-        # convergence_plan imports this module; the canonical root suite
-        # already runs test_convergence_plan before affected-owner selection.
-        self.assertEqual(self.names("tools/repo/exhaustive_coverage.py"), [])
-        self.assertEqual(self.queue_tasks("tools/repo/exhaustive_coverage.py"), [])
+    def test_repo_inventory_reference_selects_only_its_catalog_consumer(self) -> None:
+        # The Worktrunk candidate checks that this path still exists, even
+        # though the historical blob itself is read at its original commit.
+        path = "tools/repo/exhaustive_coverage.py"
+        self.assertEqual(self.names(path), ["//catalogs/capabilities"])
+        self.assertEqual(self.queue_tasks(path), ["capability-catalog:verify"])
+        self.assertEqual(self.names(path + ".bak"), [])
         self.assertEqual(self.names("tools/repo/README.md"), [])
         self.assertEqual(self.names("tools/repo/test_source_history_legos.py"), [])
 
