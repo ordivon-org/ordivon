@@ -9291,11 +9291,17 @@ fn fresh_pg_contained_payload_path_matches_native_description() {
 
 // A successful contained tool does not exercise cleanup. The trusted Runner
 // and the payload have different UIDs and the latter may hold both pipes.
-fn check_contained_deadline(endpoint: &str, db: &mut Client, workspace: &str) {
+fn check_contained_deadline(
+    endpoint: &str,
+    db: &mut Client,
+    workspace: &str,
+    request_id: &str,
+    script: &str,
+) {
     let request = json!({
-        "clientRequestId":"pg-contained-deadline",
+        "clientRequestId":request_id,
         "execution":{"workspaceId":workspace,"executable":"/usr/bin/bash",
-            "args":["-c","printf 'uid=%s' \"$UID\"; /usr/bin/sleep 10 & wait"],
+            "args":["-c",script],
             "cwdRelative":".","executionProfile":"contained_local","timeoutMs":600},
         "waitMs":8000,"stdoutTailBytes":128
     });
@@ -9332,7 +9338,7 @@ fn check_contained_deadline(endpoint: &str, db: &mut Client, workspace: &str) {
         &[&job],
     ).unwrap().get(0);
     assert_eq!(released, "released");
-    eprintln!("CONTAINED_DEADLINE_EXCEEDED_UID65534_SAME_JOB_RELEASED");
+    eprintln!("CONTAINED_DEADLINE_EXCEEDED_UID65534_SAME_JOB_RELEASED {request_id}");
 }
 
 /// Real PG18, authenticated MCP and actual systemd Runner. This opt-in
@@ -9837,7 +9843,20 @@ printf '%s' "$(git rev-parse HEAD)"
         json!({"workspaceId":empty_ws,"sourceRepo":repo,"sourceRevision":"HEAD"}),
     );
     assert_ne!(opened_empty["isError"], true, "{opened_empty}");
-    check_contained_deadline(&endpoint, &mut fixture.db, empty_ws);
+    for (request_id, script) in [
+        (
+            "pg-contained-deadline",
+            r#"printf 'uid=%s' "$UID"; /usr/bin/sleep 10 & wait"#,
+        ),
+        // A successful shell exit must not discard the deadline while the
+        // nonroot descendant still owns the capture pipes.
+        (
+            "pg-contained-pipe-deadline",
+            r#"printf 'uid=%s' "$UID"; /usr/bin/sleep 10 & exit 0"#,
+        ),
+    ] {
+        check_contained_deadline(&endpoint, &mut fixture.db, empty_ws, request_id, script);
+    }
     let mut empty = call(
         &endpoint,
         "workspace.exec",
