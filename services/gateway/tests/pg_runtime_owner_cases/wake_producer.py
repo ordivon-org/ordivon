@@ -192,7 +192,10 @@ async def verify_producer(gateway, caller, root, source_root, psql, *, context: 
             assert psql("SELECT revision FROM wake_topics").strip() == str(latest[0])
             assert register(watch, observed, owner_job=job) == "fenced"
             assert not await current()
-        assert psql("SELECT delivery_gate::text FROM wake_outbox").strip() == "projected_generation_changed"
+        assert (
+            psql("SELECT delivery_gate::text FROM wake_outbox").strip()
+            == "projected_generation_changed"
+        )
         assert psql("SELECT count(*) FROM wake_receipts").strip() == "0"
         print("OWNER_CLOSE_REOPEN_AND_OLD_OBSERVATION_FENCED_TRANSPORT_CANNOT_REGISTER")
 
@@ -204,9 +207,7 @@ async def verify_producer(gateway, caller, root, source_root, psql, *, context: 
     assert await recover(fresh) == "bound"
     async with asyncio.timeout(25):
         while not (
-            event := psql(
-                "SELECT event_id FROM wake_outbox WHERE delivery_gate='eligible'"
-            ).strip()
+            event := psql("SELECT event_id FROM wake_outbox WHERE delivery_gate='eligible'").strip()
         ):
             await asyncio.sleep(0.1)
     fresh_job, readback_topic = await readback(fresh)
