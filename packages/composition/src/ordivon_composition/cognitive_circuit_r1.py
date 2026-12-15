@@ -18,7 +18,13 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from .json_evidence import JSON_INPUT_HELP, json_operand, parse_json_args
+from .json_evidence import (
+    JSON_INPUT_HELP,
+    add_schema_command,
+    json_operand,
+    parse_json_args,
+    print_schema,
+)
 from .json_evidence import (
     CircuitContractError as CircuitContractError,
 )
@@ -31,6 +37,7 @@ from .json_evidence import (
 from .json_evidence import (
     canonical_digest as canonical_digest,
 )
+from .verifier_identity import check_verifier
 
 ROOT = Path(__file__).resolve().parent
 MANIFEST_SCHEMA = ROOT / "schemas" / "cognitive-circuit-manifest-v1.schema.json"
@@ -136,8 +143,6 @@ def _validate_manifest_and_order(value: dict[str, Any]) -> list[str]:
             )
         if gate["producerStageId"] == gate["consumerStageId"]:
             raise CircuitContractError(f"gate {gate_id} must cross a stage boundary")
-        if producer["ownerId"] == consumer["ownerId"]:
-            raise CircuitContractError(f"gate {gate_id} must cross an owner boundary in R1")
         if gate["producerStageId"] not in consumer["dependsOn"]:
             raise CircuitContractError(
                 f"gate {gate_id} producer must be a dependency of its consumer stage"
@@ -235,8 +240,7 @@ def _validate_gate_binding(
     gate = gates.get(result["gateId"])
     if gate is None:
         raise CircuitContractError(f"unknown composition gate result: {result['gateId']}")
-    if result["verifierOwnerId"] != gate["verifierOwnerId"]:
-        raise CircuitContractError(f"gate {result['gateId']} verifier owner mismatch")
+    check_verifier(gate, result, f"gate {result['gateId']} verifier")
     if result["supportScope"] != gate["supportScope"]:
         raise CircuitContractError(f"gate {result['gateId']} support scope mismatch")
 
@@ -280,7 +284,7 @@ def evaluate_gate_results(
     if unsatisfied:
         standing = "COMPOSITION_GATES_REPORTED_UNSATISFIED"
     elif not required or missing or unknown or unresolved:
-        # An empty required Gate set contains no verified cross-owner property.
+        # An empty required Gate set contains no verified stage property.
         standing = "COMPOSITION_GATES_OPEN"
     else:
         standing = "COMPOSITION_GATES_REPORTED_SATISFIED"
@@ -298,7 +302,7 @@ def evaluate_gate_results(
         "unknownGateIds": unknown,
         "missingGateIds": missing,
         "unresolvedAssumptions": unresolved,
-        # The caller controls the statuses, verifierOwnerId and evidence refs.
+        # The caller controls the statuses, verifier declarations and evidence refs.
         # Matching manifest metadata is not evidence that an Owner verified it.
         "reportedGateClosure": standing == "COMPOSITION_GATES_REPORTED_SATISFIED",
         "evidenceVerificationStanding": "UNKNOWN",
@@ -339,6 +343,7 @@ def explain_workflow(manifest: dict[str, Any], results: list[dict[str, Any]]) ->
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(epilog=JSON_INPUT_HELP)
     sub = parser.add_subparsers(dest="command", required=True)
+    add_schema_command(sub, manifest=MANIFEST_SCHEMA, result=GATE_SCHEMA)
 
     compile_parser = sub.add_parser("compile")
     compile_parser.add_argument("manifest", type=json_operand)
@@ -355,6 +360,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = parse_json_args(_parser())
+    if args.command == "schema":
+        return print_schema(args)
     if args.command in ("claim-schema", "explain-claim"):
         from .claim_explanation import claim_schema, explain_claim
 

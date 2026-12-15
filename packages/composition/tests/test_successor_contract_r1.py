@@ -351,3 +351,25 @@ def test_unverified_caller_authored_gate_cannot_become_verified_closure() -> Non
     assert projection["standing"] == "SUCCESSOR_GATES_REPORTED_SATISFIED"
     assert projection["mechanicalSuccessorClosure"] is False
     assert projection["promotionAuthorityEstablished"] is False
+
+
+def test_successor_binds_named_verifier_bytes_and_retains_independent_anchors() -> None:
+    contract = valid_contract()
+    gate = contract["gateRequirements"][0]
+    del gate["verifierOwnerId"]
+    ref = {"id": "verifier:heldout", "digest": _digest("transfer")}
+    gate["verifierRef"] = ref
+    result = gate_result(contract)
+    with pytest.raises(CircuitContractError, match="mismatch"):
+        evaluate_successor_gates(contract, [result])
+    del result["verifierOwnerId"]
+    result["verifierRef"] = dict(ref)
+    projected = evaluate_successor_gates(contract, [result])
+    assert projected["declaredGateClosure"] is True
+    assert projected["mechanicalSuccessorClosure"] is False
+    result["verifierRef"]["digest"] = _digest("different")
+    with pytest.raises(CircuitContractError, match="reference mismatch"):
+        evaluate_successor_gates(contract, [result])
+    contract["evaluationGrounding"]["anchors"][0]["ownerId"] = contract["candidateRef"]["id"]
+    with pytest.raises(CircuitContractError, match="owned by candidate"):
+        validate_successor_contract(contract)

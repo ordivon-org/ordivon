@@ -175,7 +175,11 @@ def _binding_set(obligation_set: dict, *, native: bool = False) -> dict:
             {
                 "gateId": obligation["gateId"],
                 "obligationDigest": obligation["obligationDigest"],
-                "verifierOwnerId": obligation["verifierOwnerId"],
+                **(
+                    {"verifierOwnerId": obligation["verifierOwnerId"]}
+                    if "verifierOwnerId" in obligation
+                    else {}
+                ),
                 "verifierRef": {
                     "id": "verifier:producer-native-r1",
                     "digest": _digest("producer-native-verifier"),

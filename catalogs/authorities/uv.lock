@@ -256,7 +256,7 @@ test = [{ name = "pytest", specifier = "==9.2.0" }]
 
 [[package]]
 name = "ordivon-composition"
-version = "0.1.0"
+version = "0.2.0"
 source = { directory = "../../packages/composition" }
 dependencies = [
     { name = "jsonschema" },

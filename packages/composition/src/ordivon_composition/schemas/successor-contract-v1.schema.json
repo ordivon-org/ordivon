@@ -96,13 +96,17 @@
         "additionalProperties": false,
         "required": [
           "id",
-          "verifierOwnerId",
           "supportScope",
           "required",
           "anchorRefIds"
         ],
+        "oneOf": [
+          { "required": ["verifierRef"] },
+          { "required": ["verifierOwnerId"] }
+        ],
         "properties": {
           "id": { "$ref": "#/$defs/identifier" },
+          "verifierRef": { "$ref": "#/$defs/boundRef" },
           "verifierOwnerId": { "$ref": "#/$defs/identifier" },
           "supportScope": { "type": "string", "minLength": 1 },
           "required": { "type": "boolean" },

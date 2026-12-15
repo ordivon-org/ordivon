@@ -187,3 +187,33 @@ def test_binding_resolution_reuses_the_validated_obligation_index(monkeypatch) -
     assert result["executionAuthorityGranted"] is False
     assert result["domainAcceptanceEstablished"] is False
     assert scans == [len(obligations["obligations"])]
+
+
+def test_exact_verifier_binding_survives_compilation_without_an_owner_label() -> None:
+    manifest = _manifest()
+    gate = manifest["gateRequirements"][0]
+    del gate["verifierOwnerId"]
+    ref = {"id": "verifier:producer-native-r1", "digest": _digest("producer-native-verifier")}
+    gate["verifierRef"] = dict(ref)
+    obligations = compile_verification_obligations(manifest)
+    gate["verifierRef"]["id"] = "verifier:mutated"
+    obligation = obligations["obligations"][0]
+    assert obligation["verifierRef"] == ref and "verifierOwnerId" not in obligation
+    bindings = _binding_set(obligations)
+    verified = resolve_verifier_bindings(obligations, bindings)
+    assert "declared verifier" in verified["claimBoundary"]
+    resolved = verified["resolvedBindings"][0]
+    assert resolved["verifierRef"] == ref and "verifierOwnerId" not in resolved
+    assert not verified["executionAuthorityGranted"] and not verified["domainAcceptanceEstablished"]
+    for change in [
+        {"verifierRef": {**ref, "id": "verifier:other"}},
+        {"verifierRef": {**ref, "digest": _digest("other")}},
+        {"verifierOwnerId": "producer"},
+    ]:
+        invalid = copy.deepcopy(bindings)
+        invalid["bindings"][0].update(change)
+        with pytest.raises(CircuitContractError, match="mismatch"):
+            resolve_verifier_bindings(obligations, invalid)
+    del bindings["bindings"][0]["verifierRef"]
+    with pytest.raises(CircuitContractError, match="schema violation"):
+        resolve_verifier_bindings(obligations, bindings)

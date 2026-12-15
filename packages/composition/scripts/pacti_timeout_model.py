@@ -45,6 +45,18 @@ def validate_spec(spec: dict[str, Any]) -> None:
         raise CircuitContractError("nonClaims are required")
 
 
+def _provider_ref(spec: dict[str, Any]) -> dict[str, str]:
+    verifier_identity = {
+        "project": "pacti-org/pacti",
+        "package": "pacti",
+        "version": spec["pactiVersion"],
+    }
+    return {
+        "id": f"provider:pacti:{spec['pactiVersion']}",
+        "digest": canonical_digest(verifier_identity),
+    }
+
+
 def build_manifest(spec: dict[str, Any]) -> dict[str, Any]:
     validate_spec(spec)
     accepted = spec["acceptedCase"]
@@ -68,7 +80,6 @@ def build_manifest(spec: dict[str, Any]) -> dict[str, Any]:
         "stages": [
             {
                 "id": "stage:gateway-timeout-contract",
-                "ownerId": "gateway",
                 "responsibility": "Preserve the caller-granted timeout value.",
                 "dependsOn": [],
                 "methodBindings": [],
@@ -78,7 +89,6 @@ def build_manifest(spec: dict[str, Any]) -> dict[str, Any]:
             },
             {
                 "id": "stage:runtime-timeout-contract",
-                "ownerId": "runtime",
                 "responsibility": "Admit forwarded timeout values within the Runtime bound.",
                 "dependsOn": ["stage:gateway-timeout-contract"],
                 "methodBindings": [],
@@ -112,7 +122,7 @@ def build_manifest(spec: dict[str, Any]) -> dict[str, Any]:
                 "guarantee": (
                     "Gateway contract preserves caller timeout exactly through the seam."
                 ),
-                "verifierOwnerId": "next.formal-shadow",
+                "verifierRef": _provider_ref(spec),
                 "supportScope": spec["supportScope"],
                 "required": True,
             }
@@ -130,11 +140,6 @@ def build_binding_set(
 ) -> dict[str, Any]:
     validate_spec(spec)
     obligation = obligation_set["obligations"][0]
-    verifier_identity = {
-        "project": "pacti-org/pacti",
-        "package": "pacti",
-        "version": spec["pactiVersion"],
-    }
     return {
         "schemaVersion": 1,
         "kind": "ordivon.task-local-verifier-binding-set",
@@ -144,11 +149,7 @@ def build_binding_set(
             {
                 "gateId": obligation["gateId"],
                 "obligationDigest": obligation["obligationDigest"],
-                "verifierOwnerId": obligation["verifierOwnerId"],
-                "verifierRef": {
-                    "id": f"provider:pacti:{spec['pactiVersion']}",
-                    "digest": canonical_digest(verifier_identity),
-                },
+                "verifierRef": _provider_ref(spec),
                 "verifierClass": "contract-algebra",
                 "nativeSpecificationRef": {
                     "id": spec["id"],

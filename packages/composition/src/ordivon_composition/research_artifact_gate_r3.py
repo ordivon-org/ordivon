@@ -24,6 +24,9 @@ from ordivon_composition.cross_domain_binding_r3 import resolve_repo_file, valid
 
 from .cognitive_circuit_r1 import _load_json as _load
 from .verification_obligation_r1 import _immutable_git_manifest
+from .verifier_identity import SourceVerifier
+
+VERIFIER = SourceVerifier("verifier:research-artifact-gate-r3", Path(__file__))
 
 
 def _evidence_ref(prefix: str, value: dict[str, Any]) -> str:
@@ -95,7 +98,7 @@ def build_gate_result(
         "circuitId": manifest["circuitId"],
         "manifestDigest": compiled["manifestDigest"],
         "gateId": gate_id,
-        "verifierOwnerId": gate["verifierOwnerId"],
+        **VERIFIER.result_fields(gate),
         "standing": standing,
         "evidenceRefs": [
             f"r3-binding:{canonical_digest(binding)}",
@@ -147,6 +150,7 @@ def build_source_bound_gate_result(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    VERIFIER.add_argument(parser)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("binding", type=Path)
     parser.add_argument("--repo-root", type=Path, required=True)

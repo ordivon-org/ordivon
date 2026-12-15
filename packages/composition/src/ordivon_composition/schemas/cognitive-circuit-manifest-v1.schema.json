@@ -92,14 +92,13 @@
       "required": [
         "id",
         "capability",
-        "ownerId",
         "sourceKind",
         "truthBoundary"
       ],
       "properties": {
         "id": { "$ref": "#/$defs/identifier" },
         "capability": { "$ref": "#/$defs/identifier" },
-        "ownerId": { "$ref": "#/$defs/identifier" },
+        "ownerId": { "$ref": "#/$defs/identifier", "description": "Optional source metadata. Grants no permission." },
         "sourceKind": {
           "enum": ["gateway-projection", "direct-owner", "external-provider"]
         },
@@ -117,7 +116,6 @@
       "additionalProperties": false,
       "required": [
         "id",
-        "ownerId",
         "responsibility",
         "dependsOn",
         "methodBindings",
@@ -127,7 +125,7 @@
       ],
       "properties": {
         "id": { "$ref": "#/$defs/identifier" },
-        "ownerId": { "$ref": "#/$defs/identifier" },
+        "ownerId": { "$ref": "#/$defs/identifier", "description": "Optional source metadata. Grants no permission." },
         "responsibility": { "type": "string", "minLength": 1 },
         "dependsOn": {
           "type": "array",
@@ -190,9 +188,12 @@
         "consumerStageId",
         "assumption",
         "guarantee",
-        "verifierOwnerId",
         "supportScope",
         "required"
+      ],
+      "oneOf": [
+        { "required": ["verifierRef"] },
+        { "required": ["verifierOwnerId"] }
       ],
       "properties": {
         "id": { "$ref": "#/$defs/identifier" },
@@ -200,6 +201,7 @@
         "consumerStageId": { "$ref": "#/$defs/identifier" },
         "assumption": { "type": "string", "minLength": 1 },
         "guarantee": { "type": "string", "minLength": 1 },
+        "verifierRef": { "$ref": "#/$defs/boundRef" },
         "verifierOwnerId": { "$ref": "#/$defs/identifier" },
         "supportScope": { "type": "string", "minLength": 1 },
         "required": { "type": "boolean" }
