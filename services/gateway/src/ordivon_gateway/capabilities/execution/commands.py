@@ -5,11 +5,10 @@ from copy import deepcopy
 from typing import Any
 
 from ...contracts import (
-    CapabilityRoute,
     ExecutionReceipt,
 )
 from ...logic.capability_projection import project_execution_capability
-from ...logic.execution_refs import GatewayError, parse_execution_ref
+from ...logic.execution_refs import GatewayError
 from ...logic.execution_refs import format_execution_ref as _execution_ref
 from ...logic.owner_protocol import (
     OwnerCallError,
@@ -19,6 +18,7 @@ from ...logic.owner_protocol import (
     _required_bool,
     _required_str,
 )
+from ...logic.routing import Routes, bind_operation, execution_route
 
 
 def _qualified_profile_switch_failure(
@@ -58,9 +58,9 @@ class ExecutionCommandMethods:
     """Gateway owner delegation; authoritative Job and Artifact data stay upstream."""
 
     _caller: OwnerToolCaller
-    _routes: dict[str, CapabilityRoute]
+    _routes: Routes
 
-    def __init__(self, caller: OwnerToolCaller, routes: dict[str, CapabilityRoute]) -> None:
+    def __init__(self, caller: OwnerToolCaller, routes: Routes) -> None:
         self._caller = caller
         self._routes = routes
 
@@ -112,11 +112,7 @@ class ExecutionCommandMethods:
         authority_references: list[dict[str, Any]] | None = None,
         budget: dict[str, Any] | None = None,
     ) -> ExecutionReceipt:
-        route = self._routes.get(capability)
-        if route is None:
-            raise GatewayError(f"unknown capability: {capability}")
-        if route.category != "execution" or route.owner_tool != "workspace.exec":
-            raise GatewayError(f"capability is not executable: {capability}")
+        route = execution_route(self._routes, capability)
         if not request_id or not workspace_id or not executable:
             raise GatewayError("requestId, workspaceId, and executable are required")
 
@@ -129,8 +125,8 @@ class ExecutionCommandMethods:
         }
         if route.owner_id in {"runtime.linux", "runtime.harness"}:
             if isinstance(context, dict):
-                raise GatewayError("execution.linux context must be a provider-defined string")
-            execution["executionProfile"] = context or route.default_context
+                raise GatewayError(f"{capability} context must be a provider-defined string")
+            execution["executionProfile"] = route.default_context if context is None else context
         elif route.owner_id == "runtime.windows":
             execution["executionProfile"] = "trusted_local"
             if context is None:
@@ -253,8 +249,11 @@ class ExecutionCommandMethods:
             delivery_disposition=_owner_optional_disposition(result, "deliveryDisposition"),
         )
 
-    async def execution_cancel(self, operation_ref: str) -> ExecutionReceipt:
-        owner_id, native_id = parse_execution_ref(operation_ref)
+    async def execution_cancel(
+        self, operation_ref: str, *, capability: str | None = None
+    ) -> ExecutionReceipt:
+        route, native_id = bind_operation(self._routes, operation_ref, capability)
+        owner_id = route.owner_id
         result = await self._caller.call_tool(
             owner_id,
             "job.cancel",
@@ -265,12 +264,7 @@ class ExecutionCommandMethods:
             raise GatewayError("Runtime job.cancel returned mismatched job identity")
         return ExecutionReceipt(
             operation_ref=operation_ref,
-            capability=(
-                {
-                    "runtime.windows": "execution.windows",
-                    "runtime.harness": "execution.harness",
-                }.get(owner_id, "execution.linux")
-            ),
+            capability=route.capability,
             owner_id=owner_id,
             native_id=observed_native_id,
             state=_owner_receipt_state(result),

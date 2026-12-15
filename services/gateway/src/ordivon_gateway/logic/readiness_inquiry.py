@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..contracts import (
+    _READ_CAPABILITIES,
     EXECUTION_READS,
     CapabilityDescriptor,
     CapabilityRoute,
@@ -31,14 +32,20 @@ from .runtime_status import (
 )
 
 OwnerObservation = tuple[dict[str, Any] | None, str | None]
-OwnerConfiguration = tuple[bool, str | None]
+OwnerConfiguration = tuple[bool | None, str | None]
+
+
+def _configuration_state(observed: bool | None) -> str:
+    if observed is True:
+        return "supported"
+    return "refuted" if observed is False else "unobserved"
 
 
 def status_witness(
     owner_id: str,
     tool_name: str,
     *,
-    configured: bool,
+    configured: bool | None,
     observation: OwnerObservation,
     server: str | None = None,
 ) -> ReadinessOwnerStatusWitness:
@@ -124,7 +131,7 @@ def _runtime_facts(
         _fact(
             owner_id,
             "gateway.owner_endpoint_qualified",
-            "supported" if gateway_configured else "refuted",
+            _configuration_state(gateway_configured),
             "gateway.configuration",
         )
     )
@@ -134,7 +141,10 @@ def _runtime_facts(
         unresolved.append(f"{owner_id}: natural Owner readiness not observed")
         if config_error:
             unresolved.append(f"{owner_id}: {config_error}")
-        candidates.append(f"{owner_id}: route or Owner credential is not configured at Gateway")
+        if gateway_configured is False:
+            candidates.append(
+                f"{owner_id}: route or transport identity is not configured at Gateway"
+            )
         checks.append(
             _check(
                 "forward",
@@ -482,7 +492,7 @@ def project_readiness_inquiry(
             _fact(
                 "host",
                 "gateway.host_write_endpoint_qualified",
-                "supported" if write_configured else "refuted",
+                _configuration_state(write_configured),
                 "gateway.configuration",
             )
         )
@@ -502,7 +512,7 @@ def project_readiness_inquiry(
             _fact(
                 "host",
                 "gateway.owner_endpoint_qualified",
-                "supported" if configured else "refuted",
+                _configuration_state(configured),
                 "gateway.configuration",
             )
         )
@@ -570,6 +580,13 @@ def project_readiness_inquiry(
         )
         unresolved.append("No Owner-specific readiness observer is implemented")
 
+    # Private aliases can be observed and invoked explicitly. The V1 SDK
+    # proposal schema only transports public execution and artifact bindings.
+    if any(check.operation is not None for check in checks) and (
+        _READ_CAPABILITIES.get(route.owner_id) != route.capability
+    ):
+        checks = [check for check in checks if check.operation is None]
+        unresolved.append("No V1 read proposal schema for this route alias")
     _record_invalid_payload_witness(observations, owner_observations, facts, checks)
 
     # A status-only "ready" must not silently drop an unsatisfied proof

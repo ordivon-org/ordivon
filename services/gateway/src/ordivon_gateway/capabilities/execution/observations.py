@@ -6,7 +6,6 @@ from pydantic import ValidationError
 
 from ...contracts import (
     ArtifactChunk,
-    CapabilityRoute,
     ExecutionInspection,
     ExecutionObservation,
     ExecutionResolution,
@@ -14,7 +13,6 @@ from ...contracts import (
 )
 from ...logic.execution_refs import (
     GatewayError,
-    parse_execution_ref,
     validate_artifact_cursor,
     validate_observation_wait,
 )
@@ -27,26 +25,23 @@ from ...logic.owner_protocol import (
     _required_bool,
     _required_str,
 )
+from ...logic.routing import Routes, bind_operation, execution_route
 
 
 class ExecutionObservationMethods:
     """Gateway owner delegation; authoritative Job and Artifact data stay upstream."""
 
     _caller: OwnerToolCaller
-    _routes: dict[str, CapabilityRoute]
+    _routes: Routes
 
-    def __init__(self, caller: OwnerToolCaller, routes: dict[str, CapabilityRoute]) -> None:
+    def __init__(self, caller: OwnerToolCaller, routes: Routes) -> None:
         self._caller = caller
         self._routes = routes
 
     async def execution_resolve(self, *, capability: str, request_id: str) -> ExecutionResolution:
         if not request_id:
             raise GatewayError("requestId is required")
-        route = self._routes.get(capability)
-        if route is None:
-            raise GatewayError(f"unknown capability: {capability}")
-        if route.category != "execution" or route.owner_tool != "workspace.exec":
-            raise GatewayError(f"capability is not executable: {capability}")
+        route = execution_route(self._routes, capability)
 
         page = await self._caller.call_tool(
             route.owner_id,
@@ -100,17 +95,8 @@ class ExecutionObservationMethods:
         request_id: str | None = None,
         workspace_id: str | None = None,
     ) -> ExecutionInspection:
-        owner_id, native_id = parse_execution_ref(operation_ref)
-        if capability is not None:
-            route = self._routes.get(capability)
-            if not (
-                route
-                and route.owner_id == owner_id
-                and route.category == "execution"
-                and route.owner_tool == "workspace.exec"
-            ):
-                raise GatewayError("inspection capability does not match execution owner")
-
+        route, native_id = bind_operation(self._routes, operation_ref, capability)
+        owner_id = route.owner_id
         # Never substitute job.observe, including on incomplete snapshots or errors.
         data = await self._caller.call_tool(
             owner_id, "job.get", {"schemaVersion": 1, "jobId": native_id, "eventLimit": 1}
@@ -175,9 +161,15 @@ class ExecutionObservationMethods:
             raise rejected("INVALID_INSPECTION_EVIDENCE") from None
 
     async def execution_get(
-        self, operation_ref: str, *, event_limit: int = 10, wait_ms: int = 0
+        self,
+        operation_ref: str,
+        *,
+        capability: str | None = None,
+        event_limit: int = 10,
+        wait_ms: int = 0,
     ) -> ExecutionObservation:
-        owner_id, native_id = parse_execution_ref(operation_ref)
+        route, native_id = bind_operation(self._routes, operation_ref, capability)
+        owner_id = route.owner_id
         # eventLimit is retained on the northbound surface for connector compatibility.
         # Runtime's execution observation authority is job.observe; Gateway does not
         # project the job.get event timeline, so forwarding eventLimit would add no truth.
@@ -312,12 +304,7 @@ class ExecutionObservationMethods:
                     raise GatewayError(f"Runtime owner response {field} mismatched Attempt")
         return ExecutionObservation(
             operation_ref=operation_ref,
-            capability=(
-                {
-                    "runtime.windows": "execution.windows",
-                    "runtime.harness": "execution.harness",
-                }.get(owner_id, "execution.linux")
-            ),
+            capability=route.capability,
             owner_id=owner_id,
             native_id=native_id,
             state=_owner_receipt_state(result),
@@ -346,10 +333,12 @@ class ExecutionObservationMethods:
         operation_ref: str,
         artifact_id: str,
         *,
+        capability: str | None = None,
         offset: int = 0,
         max_bytes: int = 1_048_576,
     ) -> ArtifactChunk:
-        owner_id, native_id = parse_execution_ref(operation_ref)
+        route, native_id = bind_operation(self._routes, operation_ref, capability)
+        owner_id = route.owner_id
         validate_artifact_cursor(offset, max_bytes)
         result = await self._caller.call_tool(
             owner_id,

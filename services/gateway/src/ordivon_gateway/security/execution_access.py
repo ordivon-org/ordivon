@@ -76,7 +76,7 @@ async def qualify_gateway_operation_ref(
     if capability is not None:
         try:
             owner, _ = parse_execution_ref(operation_ref)
-            if gateway.execution_owner(capability) != owner:
+            if gateway.execution_endpoint(capability) != owner:
                 raise GatewayError("execution route mismatch")
         except GatewayError as exc:
             raise ToolError("operationRef cannot be qualified for this principal") from exc

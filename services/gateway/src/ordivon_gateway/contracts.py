@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Annotated, Any, Literal, TypedDict, get_args
 
 from pydantic import (
@@ -23,24 +22,32 @@ from .logic.execution_refs import (
     parse_execution_ref,
     valid_artifact_id,
 )
-
-
-@dataclass(frozen=True)
-class CapabilityRoute:
-    capability: str
-    owner_id: str
-    category: str
-    owner_tool: str | None
-    context_mode: str
-    truth_boundary: str
-    description: str
-    tags: tuple[str, ...] = ()
-    execution_target: str | None = None
-    default_context: str | None = None
+from .logic.routing import CapabilityRoute as CapabilityRoute
+from .logic.routing import default_routes
 
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+_ORIGINAL = ("operationRef", "requestId", "capability")
+
+
+class RoutingOperation(StrictModel):
+    """Machine-readable scope of system.describe for MCP tools/list."""
+
+    model_config = ConfigDict(frozen=True)
+    version: Literal[1] = 1
+    backend: Literal["gateway"] = "gateway"
+    effects: tuple[Literal["read"]] = ("read",)
+    verifiedHttpRequires: tuple[()] = ()
+    ownerIdMeaning: Literal["routing_target"] = "routing_target"
+    configuredMeans: Literal["transport_configured"] = "transport_configured"
+    grantsAuthorization: Literal[False] = False
+    verifiedHttpReattachment: tuple[str, ...] = _ORIGINAL
+    localReattachment: Literal["original_capability_or_unique_route"] = (
+        "original_capability_or_unique_route"
+    )
 
 
 class OwnerDescriptor(StrictModel):
@@ -149,7 +156,6 @@ class ExecutionOperation(StrictModel):
 
 
 # The same immutable contracts feed both tools/list and capability.inquire.
-_ORIGINAL = ("operationRef", "requestId", "capability")
 EXECUTION_READS = {
     "execution.resolve": ExecutionOperation(
         effects=("read",), verifiedHttpRequires=("requestId", "capability")
@@ -164,10 +170,24 @@ EXECUTION_READS = {
 }
 
 
-_READ_CAPABILITIES = {
-    **{owner: owner.replace("runtime.", "execution.") for owner in get_args(RuntimeStatusServer)},
-    "runtime.dynamic": "artifact.runtime",
-}
+def _read_capabilities() -> dict[str, str]:
+    """Project the fixed V1 wire schema from declared routes, never ID spelling."""
+    routes = default_routes()
+    endpoints = (*get_args(RuntimeStatusServer), "runtime.dynamic")
+    result: dict[str, str] = {}
+    for endpoint in endpoints:
+        candidates = [
+            r.capability
+            for r in routes.values()
+            if r.owner_id == endpoint and r.category in {"execution", "artifact"}
+        ]
+        if len(candidates) != 1:
+            raise ValueError(f"V1 requires one read capability for {endpoint}")
+        result[endpoint] = candidates[0]
+    return result
+
+
+_READ_CAPABILITIES = _read_capabilities()
 
 
 def _check_fields(action: str) -> dict[str, Any]:

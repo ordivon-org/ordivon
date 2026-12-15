@@ -1,6 +1,78 @@
 from __future__ import annotations
 
-from ..contracts import CapabilityRoute as CapabilityRoute
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+
+from .execution_refs import GatewayError, parse_execution_ref
+
+
+@dataclass(frozen=True)
+class CapabilityRoute:
+    capability: str
+    owner_id: str
+    category: str
+    owner_tool: str | None
+    context_mode: str
+    truth_boundary: str
+    description: str
+    tags: tuple[str, ...] = ()
+    execution_target: str | None = None
+    default_context: str | None = None
+
+
+type Routes = Mapping[str, CapabilityRoute]
+
+
+def route_snapshot(routes: Routes | None) -> Routes:
+    """Freeze a single source for discovery, dispatch and recovery."""
+    selected = default_routes() if routes is None else dict(routes)
+    if any(
+        not isinstance(route, CapabilityRoute) or key != route.capability
+        for key, route in selected.items()
+    ):
+        raise GatewayError("route identity must match its capability")
+    return MappingProxyType(selected)
+
+
+def _executable(route: CapabilityRoute) -> bool:
+    return route.category == "execution" and route.owner_tool == "workspace.exec"
+
+
+def execution_route(routes: Routes, capability: str) -> CapabilityRoute:
+    route = routes.get(capability)
+    if route is None:
+        raise GatewayError(f"unknown capability: {capability}")
+    if not _executable(route):
+        raise GatewayError(f"capability is not executable: {capability}")
+    return route
+
+
+def bind_operation(
+    routes: Routes, operation_ref: str, capability: str | None
+) -> tuple[CapabilityRoute, str]:
+    """V1 encodes a transport and job ID. Only recover a unique execution route.
+
+    This binds routing identity only. Principal and request qualification stay
+    at ingress and the Runtime retains its independent admission checks.
+    """
+    endpoint, native_id = parse_execution_ref(operation_ref)
+    if capability is not None:
+        route = execution_route(routes, capability)
+        if route.owner_id != endpoint:
+            raise GatewayError("operationRef does not match execution route")
+        return route, native_id
+
+    matches = [
+        route for route in routes.values() if route.owner_id == endpoint and _executable(route)
+    ]
+    if not matches:
+        raise GatewayError("operationRef has no configured execution route")
+    if len(matches) != 1:
+        raise GatewayError(
+            "multiple execution routes match operationRef; supply original capability"
+        )
+    return matches[0], native_id
 
 
 def default_routes() -> dict[str, CapabilityRoute]:

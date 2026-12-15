@@ -11,7 +11,7 @@ import asyncio
 from typing import Any
 
 from ..contracts import status_arguments
-from ..logic.owner_protocol import OwnerToolCaller, _configured
+from ..logic.owner_protocol import OwnerToolCaller, TransportConfiguration, transport_configuration
 
 OwnerStatusResult = tuple[dict[str, Any] | None, str | None]
 
@@ -22,6 +22,13 @@ class OwnerStatusObserver:
         self._timeout_seconds = timeout_seconds
         # Request-scoped Runtime status: not a cache of physical execution facts.
         self.runtime_cache: dict[str, OwnerStatusResult] = {}
+
+        self._configurations: dict[str, TransportConfiguration] = {}
+
+    def configuration(self, endpoint: str) -> TransportConfiguration:
+        if endpoint not in self._configurations:
+            self._configurations[endpoint] = transport_configuration(self._caller, endpoint)
+        return self._configurations[endpoint]
 
     async def observe(
         self, owner_id: str, tool_name: str, arguments: dict[str, Any]
@@ -52,7 +59,7 @@ class OwnerStatusObserver:
         cached = self.runtime_cache.get(owner_id)
         if cached is not None:
             return cached
-        if not _configured(self._caller, owner_id):
+        if not self.configuration(owner_id).configured:
             value: OwnerStatusResult = (None, None)
             self.runtime_cache[owner_id] = value
             return value

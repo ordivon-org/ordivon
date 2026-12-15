@@ -720,7 +720,11 @@ def test_social_work_surface_routes_exact_owner_semantics_without_gateway_reinte
 
 
 def test_continuity_capability_probes_host_status_not_legacy_task_surface() -> None:
-    caller = FakeOwnerCaller()
+    class HostTransport(FakeOwnerCaller):
+        def is_configured(self, endpoint):
+            return endpoint == "host"
+
+    caller = HostTransport()
     caller.responses[("host", "host.status")] = {"schemaVersion": 3, "kind": "ordivon.host-status"}
     projection = asyncio.run(GatewayService(caller).capability_describe("continuity.external"))
     assert projection.capabilities[0].available is True
