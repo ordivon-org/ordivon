@@ -101,7 +101,10 @@ def test_historical_provenance_names_do_not_constrain_current_placement() -> Non
 
 
 @pytest.mark.parametrize(("mapping_id", "task"), [
-    ("control-plugin", "control-plugin:verify"),
+    ("control-plugin", "gateway:verify"),
+    ("gateway-plugin-packaging", "gateway:verify"),
+    ("distribution", "//platform/workstation:ci"),
+    ("preservation", "//capabilities/artifact:verify"),
     ("chaoxing-app-native-owner", "chaoxing-autosign:verify"),
 ])
 def test_deployed_directory_follows_physical_project_and_keeps_root_runner(mapping_id, task):
@@ -110,11 +113,24 @@ def test_deployed_directory_follows_physical_project_and_keeps_root_runner(mappi
     row = next(item for item in load_plan()["mappings"] if item["id"] == mapping_id)
     old, = row["sourcePaths"]
     current, = row["targetPaths"]
-    assert row["owner"] == "//" + current.rstrip("/")
+    assert current.startswith(row["owner"][2:] + "/")
     for path in (old + "removed.py", current + "changed.py"):
         project, = affected_owners.owners_for_paths([path])
-        assert project.name == row["owner"] and project.root == current
-        assert project.task == project.queue_task == task
+        assert project.name == row["owner"] and current.startswith(project.root)
+        assert project.task == task
+        assert project.queue_task == ("//capabilities/artifact:queue" if mapping_id == "preservation" else task)
+
+
+def test_nested_move_cannot_select_an_unrelated_project_or_verifier():
+    from dataclasses import replace
+    from tools.repo import affected_owners
+
+    old = "extensions/ordivon-control-plane/plugin.json"
+    gateway, = affected_owners.owners_for_paths([old])
+    assert gateway.root == "services/gateway/"
+    for mismatched in (replace(gateway, task="other:verify"),
+                       replace(gateway, name="//services/other", root="services/other/")):
+        assert not affected_owners.owners_for_paths([old], owners=(mismatched,))
 
 
 def test_deployed_file_move_does_not_match_a_sibling(monkeypatch):
@@ -169,7 +185,7 @@ def test_renamed_owner_routes_deleted_paths_without_activating_future_placement(
     affected_owners.require_registered_execution_paths(changed)
     for path in changed:
         project, = affected_owners.owners_for_paths([path])
-        assert project.root == current
+        assert current.startswith(project.root)
         assert project.task == project.queue_task == "//domains/finance:verify"
     with pytest.raises(ValueError, match="unregistered owner path"):
         affected_owners.require_registered_execution_paths([target + "README.md"])

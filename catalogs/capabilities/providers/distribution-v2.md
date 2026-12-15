@@ -1,6 +1,6 @@
 # Provider: Distribution v2
 
-- Current repository path: `capabilities/distribution/`
+- Current repository path: `platform/workstation/n8n/distribution/`
 - Historical owner-path observation: `6cf76a49140d8d928dd4bb73904d38fa6819dac2` (not current HEAD)
 - Historical standalone observation revision: 03ccc562160b
 - Role: historical external-effect observation and current provider-native delivery guidance/fixtures
@@ -8,10 +8,10 @@
 
 ## Current owner standing (source-scoped)
 
-- The current `capabilities/distribution/README.md` owns optional provider
+- The current `platform/workstation/n8n/distribution/README.md` owns optional provider
   observations, effect-safety guidance and a source-only R7 intent fixture.
 - Workstation's native n8n acceptance reads
-  `capabilities/distribution/evidence/r7-artifact-development-publication-intent.json`
+  `platform/workstation/n8n/distribution/evidence/r7-artifact-development-publication-intent.json`
   as a negative Artifact input; it does not invoke a Distribution approval,
   admission or reconciliation service.
 - The former Ordivon Distribution-owned approval / EffectAuthority producer and

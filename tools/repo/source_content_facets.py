@@ -320,7 +320,11 @@ def compile_projection(repo: Path, cut: str) -> dict:
     relocation=json.loads(git("show",cut+":docs/architecture/structure-r2-transition-r1.json",repo=repo))
     current_paths={row["path"] for row in rows}
     moves={}
-    for old, new in (pair for row in relocation["mappings"] for pair in deployed_source_moves(row)):
+    # Several historical paths can converge on one package. Apply exact seed
+    # matches before deriving a fallback label from any broader parent.
+    seeded = {zone.get("sourcePrefix") for zone in zones}
+    pairs = (pair for row in relocation["mappings"] for pair in deployed_source_moves(row))
+    for old, new in sorted(pairs, key=lambda pair: pair[0] not in seeded):
         if any(matches_source_path(path, old) for path in current_paths) or not any(
             matches_source_path(path, new) for path in current_paths
         ):

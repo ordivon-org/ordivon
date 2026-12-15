@@ -73,21 +73,6 @@ def _digest(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _authority_verifier_uses_composition(source: Path) -> bool:
-    """Verify the source-only uv dependency without scanning Python providers."""
-    try:
-        manifest = tomllib.loads(source.read_text(encoding="utf-8"))
-        dependencies = manifest["project"]["dependencies"]
-        uv = manifest["tool"]["uv"]
-        return (
-            isinstance(dependencies, list) and "ordivon-composition" in dependencies
-            and uv["package"] is False
-            and uv["sources"]["ordivon-composition"] == {"path": "../../packages/composition"}
-        )
-    except (KeyError, TypeError, tomllib.TOMLDecodeError):
-        return False
-
-
 # A public contract, package or locator is read by its consumer. Changes
 # flow from provider to reader. Unclassified seams retain both directions.
 _READER_SEAMS = frozenset({
@@ -170,21 +155,6 @@ def load_dependency_graph(
                 raise ValueError("unapproved upstream toolchain-only seam")
             if test_only_consumers is not None:
                 test_only_consumers.extend(_TestInput(left, right, tool) for tool in _TLA_TOOL_INPUTS)
-            continue
-        if seam.get("kind") == "RESEARCH_SOURCE_PROJECTION":
-            # A pinned source-corpus citation is not an executable or runtime
-            # consumer edge. This is a narrow semantic projection, not a way
-            # to downgrade a live Owner dependency to read-only. Existing
-            # READ_ONLY_OWNER_PROJECTION runtime consumers retain their graph
-            # edge and mandatory verification closure.
-            if (
-                consumer_root != "catalogs/capabilities/"
-                or seam.get("source_glob") != "catalogs/capabilities/ele/studies.py"
-                or seam.get("contract_ref") != "catalogs/capabilities/ele/README.md"
-                or not isinstance(seam.get("allowed_fragment"), str)
-                or not seam["allowed_fragment"].startswith(provider_root)
-            ):
-                raise ValueError("unapproved source-only research projection seam")
             continue
         # Gateway's disposable PostgreSQL E2E imports Harness *inside a test*.
         # Keep the source-import witness and the native PG acceptance fixtures.
@@ -377,22 +347,7 @@ def load_dependency_graph(
                 target = repo / path
                 return target.exists() and not target.is_symlink()
 
-            # This checker installs one local package. Its TOML
-            # source denotes the whole physical root, never a sibling prefix.
-            if source == "catalogs/authorities/pyproject.toml":
-                if not (
-                    consumer_root == "catalogs/authorities/"
-                    and provider_root == "packages/composition/"
-                    and fragment == provider_root.rstrip("/")
-                    and contract == "catalogs/authorities/scripts/check_authority_catalog_r1.py"
-                    and seam.get("selection_scope") == "PATH"
-                    and exact_regular_file(source) and exact_regular_file(contract)
-                    and scoped_provider_fragment(fragment)
-                    and _authority_verifier_uses_composition(repo / source)
-                ):
-                    raise ValueError("unapproved test-only source contract")
-                fragment = provider_root
-            elif not (
+            if not (
                 exact_regular_file(source)
                 and source.startswith(consumer_root)
                 and "tests" in source[len(consumer_root):].split("/")
@@ -716,6 +671,18 @@ class VerificationSelection(TypedDict):
     queueTask: str
 
 
+def reference_checks(paths: Iterable[str]) -> list[str]:
+    """Verify edited reference material separately from executable project selection."""
+    files = tuple(paths)
+    checks = []
+    if any(p.startswith("catalogs/authorities/") for p in files):
+        checks.append("authority-catalog:verify")
+    if any(p.startswith(("catalogs/capabilities/", "catalogs/knowledge/",
+                         "profiles/research/", "tests/catalogs/")) for p in files):
+        checks.append("capability-catalog:verify")
+    return checks
+
+
 def build_plan(
     *,
     base: str | None = None,
@@ -777,7 +744,15 @@ def build_plan(
         if source in normalized_paths or migration in normalized_paths
         for owner in (consumer, provider)
     }
+    # A referenced test fixture can change without changing its reader's public API.
+    # In a mixed edit, retain the full closure of every non-reference input.
+    product_paths = tuple(p for p in normalized_paths if not p.startswith("catalogs/authorities/"))
     verification_seeds = set(direct_names) | migration_owners
+    if product_paths != normalized_paths:
+        _, products = affected_owners.select_changes(
+            product_paths, repo=repo, revision=revision, owners=owners,
+        )
+        verification_seeds = {p.name for p in products} | migration_owners
     # A test-only edge is not a whole-owner product dependency. Select the
     # consumer only when its exact declared producer file (or declared
     # directory prefix) is changed, never for unrelated provider files.
@@ -796,12 +771,12 @@ def build_plan(
         scope_ids = ("owner-component:ALL",)
         queue_class = "CROSS_CUTTING"
     elif direct_names:
-        verification_names = tuple(sorted(set(connected_closure(verification_seeds, graph)) | set(supplemental)))
+        verification_names = tuple(sorted(set(connected_closure(verification_seeds, graph)) | set(supplemental) | set(direct_names)))
         scope_ids = tuple(
             sorted(
                 {
                     component_id(connected_closure((name,), graph))
-                    for name in verification_seeds
+                    for name in verification_seeds | set(direct_names)
                 }
             )
         )
@@ -879,6 +854,7 @@ def build_plan(
         "headRevision": head_revision,
         "headTree": head_tree,
         "changedPaths": list(paths),
+        "referenceChecks": reference_checks(normalized_paths),
         "directOwners": list(direct_names),
         "verificationOwners": list(verification_names),
         "verificationProjects": selections,

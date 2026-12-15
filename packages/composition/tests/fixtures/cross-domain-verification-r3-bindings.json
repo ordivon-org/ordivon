@@ -7,7 +7,7 @@
     "dogfoodPath": "tests/fixtures/research/publication-carrier-paper3-dogfood-r1.json",
     "expectedScientificTruth": "Study authority",
     "expectedCarrierMechanics": "capabilities/artifact",
-    "expectedDistributionEffect": "capabilities/distribution or venue-native submission surface"
+    "expectedDistributionEffect": "provider or venue-native submission surface"
   },
   "webSecurity": {
     "paths": {

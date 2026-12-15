@@ -12,10 +12,23 @@ from tools.repo.agent_plugin import materialize as MODULE
 
 
 class AgentPluginMaterializationTests(unittest.TestCase):
-    def test_default_plugin_source_is_repository_extension(self) -> None:
-        expected = ROOT / "extensions" / "ordivon-control-plane"
+    def test_default_plugin_source_is_gateway_package(self) -> None:
+        expected = ROOT / "services" / "gateway" / "packaging" / "ordivon-control-plane"
         self.assertEqual(MODULE.DEFAULT_PLUGIN, expected)
         MODULE.validate_plugin_skeleton(MODULE.DEFAULT_PLUGIN)
+
+    def test_gateway_connection_contract(self) -> None:
+        root = MODULE.DEFAULT_PLUGIN
+        names = {p.name for p in root.iterdir()}
+        assert names == {'plugin.json', 'mcp.json'}, names
+        plugin = json.loads((root / 'plugin.json').read_text())
+        mcp = json.loads((root / 'mcp.json').read_text())
+        assert plugin['$schema'] == 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
+        assert plugin['name'] == 'ordivon-control-plane'
+        assert mcp['$schema'] == 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json'
+        assert set(mcp['mcpServers']) == {'ordivon-gateway'}
+        server = mcp['mcpServers']['ordivon-gateway']
+        assert server == {'type': 'streamable-http', 'url': 'https://gateway-mcp.ordivon.com/mcp'}
 
     def _plugin(self, root: Path) -> Path:
         plugin = root / "plugin"

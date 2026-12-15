@@ -10,7 +10,7 @@
     "carrierMechanics": "capabilities/artifact",
     "renderingToolchain": "mature external tools selected per Study",
     "physicalExecution": "services/runtime when exact execution evidence is needed",
-    "distributionEffect": "capabilities/distribution or venue-native submission surface"
+    "distributionEffect": "provider or venue-native submission surface"
   },
   "freezeOrder": [
     "SCIENCE_FREEZE",

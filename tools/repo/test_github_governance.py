@@ -1643,7 +1643,7 @@ exit 0
                 [sys.executable, "tools/repo/affected_owners.py", "--all", "--format", "queue-tasks"],
                 cwd=repo, text=True, timeout=15,
             ).splitlines()
-            for path in ("domains/game", "capabilities/distribution", "domains/finance", "services/runtime"):
+            for path in ("domains/game", "capabilities/media", "domains/finance", "services/runtime"):
                 self.assertEqual(previous.count("//" + path + ":verify"), 1)
                 self.assertNotIn(path.split("/")[1] + ":verify", previous)
             name = root.name
@@ -1954,7 +1954,28 @@ exit 0
                       [line.strip() for line in queue.splitlines()])
         self.assertTrue((harness / "crates/harness-pg/tests/run_isolated_pg18.sh").is_file())
 
-    def test_retired_next_delegates_to_native_catalog_queue(self) -> None:
+    def test_reference_step_runs_only_planned_native_checks(self):
+        import os
+        import yaml
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+        step, = (r for r in workflow["jobs"]["root-preflight"]["steps"]
+                 if r.get("name") == "Validate edited reference collections")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            runner = path / "mise"
+            runner.write_text('#!/bin/sh\necho "$@"\n', encoding="utf-8")
+            runner.chmod(0o755)
+            env = {**os.environ, "RUNNER_TEMP": tmp, "PATH": tmp + os.pathsep + os.environ["PATH"]}
+            checks = ["authority-catalog:verify", "capability-catalog:verify"]
+            for planned in (None, [], checks[:1], checks[1:], checks):
+                if planned is not None:
+                    (path / "ordivon-convergence-plan.json").write_text(json.dumps(
+                        {"referenceChecks": planned}), encoding="utf-8")
+                observed = subprocess.check_output(["bash", "-c", step["run"]], env=env, text=True)
+                expected = checks if planned is None else planned
+                self.assertEqual(observed.splitlines(), ["run " + task for task in expected])
+
+    def test_catalog_checks_do_not_register_projects(self) -> None:
         """Current Owner routing has no standalone Meta/Next source or task."""
 
         import tomllib
@@ -1965,12 +1986,9 @@ exit 0
 
         projects = {p.name: p for p in verification_projects(ROOT)}
         self.assertNotIn("next", projects)
-        self.assert_native_project("catalogs/authorities", "verify", "verify")
+        self.assertNotIn("//catalogs/authorities", projects)
+        self.assertNotIn("//catalogs/capabilities", projects)
         self.assert_native_project("studies/experimental-episodes/episode-store", "verify", "verify")
-        capability = projects["//catalogs/capabilities"]
-        self.assertEqual(capability.root, "catalogs/capabilities/")
-        self.assertEqual(capability.task, "capability-catalog:verify")
-        self.assertEqual(capability.queue_task, capability.task)
         top = tomllib.loads((ROOT / "mise.toml").read_text())
         self.assertNotIn("next:verify", top["tasks"])
         self.assertEqual(
@@ -2008,7 +2026,7 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(selected.returncode, 0, selected.stderr)
-        self.assertEqual(selected.stdout.strip(), "//catalogs/authorities:verify")
+        self.assertEqual(selected.stdout.strip(), "")
         # The Artifact test reads this venue profile, not every reference.
         for path, readers in (
             ("catalogs/authorities/README.md", []),
@@ -2020,7 +2038,7 @@ exit 0
                      "--changed-file", path, "--format", "queue-tasks"],
                     cwd=ROOT, text=True, timeout=20,
                 )
-                self.assertEqual(queue.splitlines(), [*readers, "//catalogs/authorities:verify"])
+                self.assertEqual(queue.splitlines(), readers)
 
     def assert_media_processing_qualification(self, script: str) -> None:
         # The current owner task uses simple standalone command lines. Compare
@@ -2148,28 +2166,16 @@ exit 0
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "//platform/network:ci")
-    def test_distribution_queue_replaces_non_discovered_nested_ci(self) -> None:
-        """GitHub root workflow invokes the Distribution's native current verification."""
+    def test_distribution_fixture_is_verified_in_workstation_ci(self) -> None:
         import tomllib
         import yaml
 
-        legacy = "capabilities/distribution/.github/workflows/ci.yml"
-        self.assertFalse((ROOT / legacy).exists(),
-                         "old nested CI is not an active GitHub Actions workflow")
-        registered = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        self.assertNotIn("capabilities/distribution/", [o["root"] for o in registered.get("owners", [])])
-        root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
-        self.assertEqual(root_tasks["distribution:verify"]["depends"], ["//capabilities/distribution:verify"])
+        legacy = "platform/workstation/n8n/distribution/scripts/test-structure.sh"
         native = tomllib.loads(
-            (ROOT / "capabilities/distribution/mise.toml").read_text()
-        )["tasks"]["verify"]["run"]
-        # Source-only Distribution retains R7/n8n fixture and shell contracts;
-        # retired Python/OPA policy acceptance has no production consumer.
-        self.assertIn("bash scripts/test-structure.sh", native)
+            (ROOT / "platform/workstation/mise.toml").read_text()
+        )["tasks"]["ci"]["run"]
+        self.assertIn("cd n8n/distribution && bash scripts/test-structure.sh", native)
         self.assertIn("shellcheck", native)
-        for retired in ("uv lock --check", "uv sync --locked",
-                        "uv run ruff check .", "scripts/test-all.sh"):
-            self.assertNotIn(retired, native)
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         self.assertIn("merge_group", workflow.get("on", workflow.get(True, {})))
         steps = required_ci_steps(workflow)
@@ -2186,7 +2192,7 @@ exit 0
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(route.returncode, 0, route.stderr)
-        self.assertEqual(route.stdout.strip(), "//capabilities/distribution:verify")
+        self.assertEqual(route.stdout.strip(), "//platform/workstation:ci")
 
     def test_release_policy_uses_pinned_native_cargo_deny_and_exact_rust(self) -> None:
         """A cached archive is untrusted; source identity and exact digest are required."""

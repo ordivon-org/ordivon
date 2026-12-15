@@ -49,7 +49,7 @@
       "reason": "The extraction boundary names its historical source."
     },
     {
-      "path": "capabilities/preservation/SOURCE_BOUNDARY.json",
+      "path": "capabilities/artifact/preservation/SOURCE_BOUNDARY.json",
       "reason": "The extraction boundary names its historical source."
     },
     {

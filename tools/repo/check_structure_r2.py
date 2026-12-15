@@ -197,6 +197,12 @@ def validate_plan(value: dict[str, Any]) -> None:
         for target in target_paths:
             target = _repo_relative_path(target, field=f"{mapping_id}.targetPath")
             target_root = _path_root(target)
+            # A deployed package can move into its existing consumer.
+            project = mapping["owner"]
+            if (mapping.get("standing") == "DEPLOYED" and mode == "move"
+                    and project.startswith("//") and target.startswith(project[2:] + "/")
+                    and target_root in REQUIRED_LEGACY_ROOTS and project[2:].count("/") >= 1):
+                continue
             if target_root in forbidden_set:
                 raise StructureR2Error(
                     f"{mapping_id}: target re-encodes forbidden semantic root {target_root}"

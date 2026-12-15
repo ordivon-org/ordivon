@@ -90,12 +90,12 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
         # Distribution's synthetic R7 n8n consumer uses a JSON intent fixture,
         # not its formerly self-tested Python/OPA decision interpreter.
         retired = tomllib.loads(
-            (ROOT / "capabilities/distribution/mise.toml").read_text(encoding="utf-8")
+            (ROOT / "platform/workstation/mise.toml").read_text(encoding="utf-8")
         )
         self.assertNotIn("opa", retired["tools"])
-        self.assertFalse((ROOT / "capabilities/distribution/policy/distribution.rego").exists())
+        self.assertFalse((ROOT / "platform/workstation/n8n/distribution/policy/distribution.rego").exists())
         self.assertTrue(
-            (ROOT / "capabilities/distribution/evidence/"
+            (ROOT / "platform/workstation/n8n/distribution/evidence/"
              "r7-artifact-development-publication-intent.json").is_file()
         )
 

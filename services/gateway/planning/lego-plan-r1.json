@@ -21,7 +21,7 @@
       "src/ordivon_gateway/security/authorization_targets.py",
       "src/ordivon_gateway/security/access_auth.py"
     ],
-    "consumerLeadExternalSource": "extensions/ordivon-control-plane/mcp.json"
+    "consumerLeadExternalSource": "services/gateway/packaging/ordivon-control-plane/mcp.json"
   },
   "nodes": [
     {
@@ -56,14 +56,14 @@
         "src/ordivon_gateway/mcp_server.py",
         "src/ordivon_gateway/service.py",
         "tests/test_gateway_service.py",
-        "extensions/ordivon-control-plane/mcp.json",
+        "services/gateway/packaging/ordivon-control-plane/mcp.json",
         "src/ordivon_gateway/capabilities/discovery.py",
         "tests/test_execution_explicit_composition.py",
         "src/ordivon_gateway/capabilities/execution/commands.py",
         "src/ordivon_gateway/capabilities/execution/observations.py"
       ],
       "consumerEvidence": [
-        "extensions/ordivon-control-plane/mcp.json",
+        "services/gateway/packaging/ordivon-control-plane/mcp.json",
         "src/ordivon_gateway/mcp_server.py"
       ],
       "dependencies": [],

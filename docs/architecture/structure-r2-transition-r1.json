@@ -206,16 +206,17 @@
     {
       "id": "distribution",
       "mode": "move",
-      "owner": "distribution",
+      "owner": "//platform/workstation",
       "semanticTypeClaim": "none",
       "sourcePaths": [
         "capabilities/distribution/"
       ],
+      "standing": "DEPLOYED",
       "targetPaths": [
-        "packages/distribution/"
+        "platform/workstation/n8n/distribution/"
       ],
       "verifyTasks": [
-        "distribution:verify"
+        "//platform/workstation:ci"
       ],
       "wave": "S6"
     },
@@ -238,16 +239,17 @@
     {
       "id": "preservation",
       "mode": "move",
-      "owner": "preservation",
+      "owner": "//capabilities/artifact",
       "semanticTypeClaim": "none",
       "sourcePaths": [
         "capabilities/preservation/"
       ],
+      "standing": "DEPLOYED",
       "targetPaths": [
-        "packages/preservation/"
+        "capabilities/artifact/preservation/"
       ],
       "verifyTasks": [
-        "preservation:verify"
+        "//capabilities/artifact:verify"
       ],
       "wave": "S6"
     },
@@ -324,21 +326,38 @@
       "wave": "S2B"
     },
     {
-      "disposition": "Portable Agent Plugins 1.0 package bytes are repository-level extension source; Next remains the release/materialization consumer and owns no Plugin semantics.",
+      "disposition": "Gateway packages the MCP connection. Materialization preserves the portable plugin identity.",
       "id": "control-plugin",
       "mode": "move",
-      "owner": "//extensions/ordivon-control-plane",
+      "owner": "//services/gateway",
       "semanticTypeClaim": "none",
       "sourcePaths": [
         "meta/next/plugins/ordivon-control-plane/"
       ],
       "standing": "DEPLOYED",
       "targetPaths": [
-        "extensions/ordivon-control-plane/"
+        "services/gateway/packaging/ordivon-control-plane/"
       ],
       "verifyTasks": [
-        "control-plugin:verify",
-        "repo:ci"
+        "gateway:verify"
+      ],
+      "wave": "S2A"
+    },
+    {
+      "disposition": "Gateway packages the MCP connection. Materialization preserves the portable plugin identity.",
+      "id": "gateway-plugin-packaging",
+      "mode": "move",
+      "owner": "//services/gateway",
+      "semanticTypeClaim": "none",
+      "sourcePaths": [
+        "extensions/ordivon-control-plane/"
+      ],
+      "standing": "DEPLOYED",
+      "targetPaths": [
+        "services/gateway/packaging/ordivon-control-plane/"
+      ],
+      "verifyTasks": [
+        "gateway:verify"
       ],
       "wave": "S2A"
     },

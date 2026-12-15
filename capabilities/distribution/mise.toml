@@ -1,9 +1,0 @@
-[tools]
-shellcheck = "0.11.0"
-
-[tasks.verify]
-run = """
-set -euo pipefail
-bash scripts/test-structure.sh
-git ls-files -z -- '*.sh' | xargs -0 -r shellcheck
-"""

@@ -28,8 +28,15 @@ TASKS_BY_OWNER: dict[str, str] = {}
 # Root runners declare the project directory and canonical task together.
 # Root aliases never add a queue obligation.
 ROOT_TASKS = tomllib.loads((HERE.parents[1] / "mise.toml").read_text())["tasks"]
+SOURCE_REGIONS = {
+    path
+    for region in tomllib.loads((HERE / "owners.toml").read_text())["source_regions"]
+    for path in region["paths"]
+}
 for key, row in ROOT_TASKS.items():
     if key.partition(":")[2] == "verify" and isinstance(row, dict) and "dir" in row and "run" in row:
+        if row["dir"] + "/" in SOURCE_REGIONS:
+            continue
         project = "//" + row["dir"]
         assert project not in ROOTS, project
         ROOTS[project] = row["dir"] + "/"

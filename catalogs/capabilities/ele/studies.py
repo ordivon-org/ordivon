@@ -48,11 +48,11 @@ SOURCES = (
     ),
     (
         "preservation_comparison",
-        "capabilities/preservation/docs/creative-preservation-external-composition-r1.md",
+        "capabilities/artifact/preservation/docs/creative-preservation-external-composition-r1.md",
     ),
     (
         "preservation_comparison",
-        "capabilities/preservation/docs/creative-preservation-standards-migration-r8.md",
+        "capabilities/artifact/preservation/docs/creative-preservation-standards-migration-r8.md",
     ),
     (
         "finance_qualification",

@@ -93,8 +93,6 @@ def is_active_path(path: str) -> bool:
     candidate = Path(path)
     if candidate.suffix not in ACTIVE_EXTENSIONS:
         return False
-    if path == "catalogs/authorities/pyproject.toml":
-        return True
     if any(path.startswith(prefix) for prefix in IGNORED_PREFIXES):
         return False
     if any(component in IGNORED_COMPONENTS for component in candidate.parts):

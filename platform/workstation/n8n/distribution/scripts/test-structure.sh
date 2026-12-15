@@ -12,7 +12,7 @@ retired_surfaces=(
 )
 repo="$(git rev-parse --show-toplevel)"
 for retired in "${retired_surfaces[@]}"; do
-  if matches="$(git -C "$repo" grep -n -F -e "$retired" -- .github capabilities/distribution/scripts ':!capabilities/distribution/scripts/test-structure.sh')"; then
+  if matches="$(git -C "$repo" grep -n -F -e "$retired" -- .github platform/workstation/n8n/distribution/scripts ':!platform/workstation/n8n/distribution/scripts/test-structure.sh')"; then
     echo "FAIL retired Distribution surface remains executable: $retired" >&2
     printf '%s\n' "$matches" >&2
     exit 1

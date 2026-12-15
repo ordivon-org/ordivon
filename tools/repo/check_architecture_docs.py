@@ -31,7 +31,7 @@ else:
 ROOT = Path(__file__).resolve().parents[2]
 CURRENT = ROOT / "docs" / "architecture" / "CURRENT_ARCHITECTURE.md"
 DEPLOYED = ROOT / "docs" / "architecture" / "deployed-architecture-r1.json"
-PLUGIN = ROOT / "extensions" / "ordivon-control-plane" / "mcp.json"
+PLUGIN = ROOT / "services" / "gateway" / "packaging" / "ordivon-control-plane" / "mcp.json"
 GATEWAY_SURFACE_MANIFEST = ROOT / "services" / "gateway" / "mcp-surface.json"
 HOST_NORTHBOUND_ACCEPTANCE = ROOT / "docs" / "architecture" / "gateway-swf-northbound-acceptance-20260924.json"
 METHOD_ROUTER = ROOT / ".agents" / "skills" / "method-router" / "SKILL.md"
@@ -1266,6 +1266,13 @@ def validate_formal_issue_census(
     if not isinstance(issues, list) or not issues:
         raise ArchitectureDocsError("issue census must contain typed issues")
     known_owners = _verification_roots(root)
+    # Dated issues can still point to a collection after its verifier retires.
+    manifest = _source_bound_file(root, "tools/repo/owners.toml", "source regions")
+    regions = tomllib.loads(manifest.read_text(encoding="utf-8")).get("source_regions", [])
+    known_owners.update(
+        path.rstrip("/") for region in regions for path in region["paths"]
+        if path.startswith("catalogs/") and path.endswith("/")
+    )
     # A dated issue census names the source Owner at its original SourceCut.
     # Reuse the already validated Structure R2 relocation map rather than
     # rewriting historical evidence or inventing a second owner alias registry.
