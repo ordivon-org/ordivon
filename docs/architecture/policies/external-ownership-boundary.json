@@ -1,13 +1,11 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "external-ownership-boundary",
   "date": "2026-09-20",
-  "status": "CURRENT_ARCHITECTURE_POLICY",
-  "architecturalCore": "EMPTY",
-  "acceptedIrreduciblePrimitives": [],
-  "residualCandidates": [],
-  "defaultAdmissionRule": "EXTERNAL_OWNER_OR_DELETE",
-  "externalOwners": [
+  "status": "HISTORICAL",
+  "scope": "retired-agent-service",
+  "executionEffect": "NONE",
+  "externalReferences": [
     {
       "name": "A2A",
       "role": "agent discovery/interaction/task protocol",
@@ -94,24 +92,7 @@
       "canonicalReference": "https://www.rfc-editor.org/rfc/rfc9728.html"
     }
   ],
-  "legacyTypeCeilings": {
-    "agentServiceTopLevelClasses": [],
-    "semantics": "Agent Service source is retired. The ceiling is empty: deletion is complete and reintroduction requires a new externally owned non-authoritative integration justification rather than restoration of the old subsystem."
-  },
-  "approvedPostBaselineTypes": [],
-  "postBaselineTypeRule": {
-    "allowedRoles": [
-      "ADAPTER",
-      "CLIENT",
-      "ERROR",
-      "PROJECTION",
-      "READER",
-      "VERIFIER"
-    ],
-    "authoritative": false,
-    "requiresCanonicalExternalOwner": true
-  },
-  "mandatoryDeletionGates": [
+  "retirementScenarios": [
     "crash-after-admission",
     "crash-during-execution",
     "response-loss-after-real-effect",
@@ -418,7 +399,6 @@
     "canaryUnitInstalled": false,
     "canaryActive": false,
     "port8894Listening": false,
-    "crossRepositoryNamedConsumers": 0,
-    "replacementRule": "Use Host, Harness, Runtime, Distribution, provider-native IAM/effect APIs, MCP/A2A and mature workflow/orchestration owners directly; do not reconstruct Agent Service."
+    "crossRepositoryNamedConsumers": 0
   }
 }
