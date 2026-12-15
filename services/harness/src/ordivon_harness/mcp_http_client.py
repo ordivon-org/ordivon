@@ -31,6 +31,10 @@ def _read_private_bearer(path: Path) -> str:
     return token
 
 
+class McpToolResponseLost(TimeoutError):
+    """The SDK timed out awaiting tools/call after catalog validation."""
+
+
 class HarnessMcpClient(Protocol):
     def list_tools(self) -> tuple[dict[str, JsonValue], ...]: ...
 
@@ -202,6 +206,10 @@ class OfficialMcpClient:
         validate_catalog: Callable[[tuple[dict[str, JsonValue], ...]], None] | None = None,
     ) -> tuple[bool, dict[str, JsonValue]]:
         Client, create_mcp_http_client, streamable_http_client = self._sdk()
+        from mcp import MCPError
+        from mcp_types import REQUEST_TIMEOUT
+
+        lost = False
         async with create_mcp_http_client(headers=self._request_headers(), auth=self.auth) as http_client:
             transport = streamable_http_client(self.component.url, http_client=http_client)
             async with Client(
@@ -225,7 +233,16 @@ class OfficialMcpClient:
                         # Propagate the original decision after SDK task-group cleanup.
                         rejected = exc
                 if listed and rejected is None:
-                    result = await client.call_tool(name, arguments)
+                    try:
+                        result = await client.call_tool(name, arguments)
+                    except MCPError as exc:
+                        if exc.code != REQUEST_TIMEOUT:
+                            raise
+                        lost = True
+                    except TimeoutError:
+                        lost = True
+        if lost:
+            raise McpToolResponseLost("MCP tools/call response timed out")
         if rejected is not None:
             raise rejected
         if not listed:
@@ -261,6 +278,7 @@ class OfficialMcpClient:
 
 __all__ = [
     "HarnessMcpClient",
+    "McpToolResponseLost",
     "LoopbackMcpEndpoint",
     "LoopbackClaimFinalizerEndpoint",
     "McpHttpEndpoint",
