@@ -2104,8 +2104,8 @@ exit 0
         )
         self.assertEqual(selected.returncode, 0, selected.stderr)
         self.assertEqual(selected.stdout.splitlines(), ["//capabilities/media:verify"])
-        # The retired workflow is still a Media source. The CI queue also
-        # includes its product and test consumers.
+        # The retired workflow still affects Media and its product consumer.
+        # Workstation reads the package manager manifests only.
         queue = subprocess.check_output(
             [
                 sys.executable, str(ROOT / "tools/repo/convergence_plan.py"),
@@ -2116,7 +2116,6 @@ exit 0
         )
         self.assertEqual(queue.splitlines(), [
             "//capabilities/artifact:queue", "//capabilities/media:verify",
-            "//platform/workstation:ci",
         ])
 
     def test_network_shellcheck_uses_mature_root_queue_not_nested_action(self) -> None:
