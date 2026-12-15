@@ -240,7 +240,7 @@ class ExactGitCrossFormatReferenceTests(unittest.TestCase):
         result = M.exact_git_reference_hints(
             ROOT, self.cut,
             ["nonexistent/no-such-source.json",
-             "extensions/ordivon-control-plane/plugin.json"],
+             "services/gateway/packaging/ordivon-control-plane/plugin.json"],
         )
         self.assertEqual(result["queries"][0]["standing"],
                          "NOT_IN_EXACT_GIT_SOURCE")

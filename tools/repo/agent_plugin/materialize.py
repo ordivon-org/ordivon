@@ -12,7 +12,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ROOT = REPO_ROOT
-DEFAULT_PLUGIN = REPO_ROOT / "extensions" / "ordivon-control-plane"
+DEFAULT_PLUGIN = REPO_ROOT / "services" / "gateway" / "packaging" / "ordivon-control-plane"
 DEFAULT_SKILLS = REPO_ROOT / ".agents" / "skills"
 # Native package consumers and direct CLI both reuse the same source identity.
 if __package__:

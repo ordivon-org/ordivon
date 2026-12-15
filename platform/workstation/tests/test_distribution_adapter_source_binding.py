@@ -4,21 +4,19 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "accept-n8n-distribution-adapter-smoke.sh"
 
 
-def test_distribution_adapter_smoke_defaults_to_monorepo_distribution_owner() -> None:
+def test_distribution_adapter_smoke_defaults_to_local_fixture() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
-    assert 'MONOREPO_ROOT=$(cd "$ROOT/../.." && pwd)' in text
     assert (
-        'DIST_INTENT=${DIST_INTENT:-$MONOREPO_ROOT/capabilities/distribution/evidence/'
+        'DIST_INTENT=${DIST_INTENT:-$ROOT/n8n/distribution/evidence/'
         'r7-artifact-development-publication-intent.json}'
     ) in text
     assert "/root/projects/ordivon-distribution-v2" not in text
 
 
 def test_default_distribution_intent_exists_in_monorepo_tree() -> None:
-    monorepo_root = ROOT.parents[1]
     intent = (
-        monorepo_root
-        / "capabilities"
+        ROOT
+        / "n8n"
         / "distribution"
         / "evidence"
         / "r7-artifact-development-publication-intent.json"
@@ -32,8 +30,8 @@ def test_r7_actual_workstation_event_preserves_blocked_no_effect() -> None:
     script = ROOT / "scripts" / "invoke-n8n-distribution-adapter-smoke.py"
     event_for = runpy.run_path(str(script))["event_for"]
     intent = (
-        ROOT.parents[1]
-        / "capabilities"
+        ROOT
+        / "n8n"
         / "distribution"
         / "evidence"
         / "r7-artifact-development-publication-intent.json"

@@ -279,7 +279,7 @@ class LiveRecursiveCellsTests(unittest.TestCase):
         ).strip()
         inventory = M.classification(ROOT, sha)
         queries = [
-            "extensions/ordivon-control-plane/plugin.json",
+            "services/gateway/packaging/ordivon-control-plane/plugin.json",
             "catalogs/authorities/records/iso/",
             "tools/formal/LatentInputReachability.lean",
             "/etc/ordivon/secret",
@@ -298,7 +298,7 @@ class LiveRecursiveCellsTests(unittest.TestCase):
         ])
         plugin = out["lookups"][0]
         self.assertEqual(plugin["carrierType"], "plugin.json")
-        self.assertEqual(plugin["sourceCell"]["sourceZone"], "ROOT://extensions/ordivon-control-plane")
+        self.assertEqual(plugin["sourceCell"]["sourceZone"], "ROOT://services/gateway")
         self.assertEqual(plugin["semanticStanding"], "UNKNOWN")
         self.assertIsNone(out["lookups"][2]["sourceIdentity"])
 

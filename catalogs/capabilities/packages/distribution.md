@@ -3,7 +3,7 @@
 Last census: 2026-09-13
 Standing: **READY_FOR_REAL_WORK**
 
-Current source owner: `capabilities/distribution/`
+Current source owner: `platform/workstation/n8n/distribution/`
 
 ## Outcome scope
 
@@ -29,7 +29,7 @@ classification defined in `packages/README.md`: provider-native delivery
 can be started for a real task. It is **not** an assertion that Ordivon has a
 currently installed general-purpose distribution/approval service.
 
-The current `capabilities/distribution/` Owner retains optional external
+The current `platform/workstation/n8n/distribution/` Owner retains optional external
 provider observations, effect-safety guidance and one Workstation-consumed
 negative R7 publication-intent fixture. Its previous internal approval /
 EffectAuthority producer, bound-input admission and reconciliation code

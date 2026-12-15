@@ -56,7 +56,7 @@ def test_agent_native_unknown_path_does_not_upgrade_no_consumer() -> None:
     # autonomous runtime or control-plane authority.
     plugin = module.inspect_source_path(
         source_revision=revision,
-        source_path="extensions/ordivon-control-plane/plugin.json",
+        source_path="services/gateway/packaging/ordivon-control-plane/plugin.json",
         root=ROOT,
     )
     assert plugin["sourceIdentity"].startswith("100644:blob:")
@@ -97,7 +97,7 @@ def test_agent_native_portable_plugin_manifest_is_a_native_contract_carrier() ->
     ).strip()
     manifest = module.inspect_source_path(
         source_revision=cut,
-        source_path="extensions/ordivon-control-plane/plugin.json",
+        source_path="services/gateway/packaging/ordivon-control-plane/plugin.json",
         root=ROOT,
     )
     assert manifest["nativeContractCarrier"] == {
@@ -110,7 +110,7 @@ def test_agent_native_portable_plugin_manifest_is_a_native_contract_carrier() ->
     assert manifest["consumerProofStanding"] == "UNKNOWN"
     declared = module.inspect_source_path(
         source_revision=cut,
-        source_path="extensions/ordivon-control-plane/mcp.json",
+        source_path="services/gateway/packaging/ordivon-control-plane/mcp.json",
         root=ROOT,
     )
     assert declared["nativeContractCarrier"]["schemaUri"] == (
@@ -121,7 +121,7 @@ def test_agent_native_portable_plugin_manifest_is_a_native_contract_carrier() ->
     ]
     assert "declaredLegoAnchors" not in declared
     assert declared["proofReuseAdmissible"] is False
-    assert sorted(p.name for p in (ROOT / "extensions/ordivon-control-plane").iterdir()) == [
+    assert sorted(p.name for p in (ROOT / "services/gateway/packaging/ordivon-control-plane").iterdir()) == [
         "mcp.json", "plugin.json"
     ]
 
@@ -142,7 +142,7 @@ def test_agent_native_json_schema_source_query_never_infers_consumers() -> None:
     assert plain["gitEntryStanding"] == "REGULAR_BLOB"
     missing = module.inspect_source_path(
         source_revision=cut,
-        source_path="extensions/ordivon-control-plane/missing.json",
+        source_path="services/gateway/packaging/ordivon-control-plane/missing.json",
         root=ROOT,
     )
     assert missing["nativeContractCarrier"] is None
@@ -154,15 +154,15 @@ def test_agent_native_json_schema_source_query_never_infers_consumers() -> None:
 def test_native_schema_hint_refuses_symlink_and_gitlink_bytes() -> None:
     """A Git tracked symlink is not the regular JSON implementation it targets."""
     assert module._project_native_json_schema_source(
-        ROOT, "extensions/ordivon-control-plane/plugin.json",
+        ROOT, "services/gateway/packaging/ordivon-control-plane/plugin.json",
         "120000:blob:" + "0" * 40,
     ) is None
     assert module._project_native_json_schema_source(
-        ROOT, "extensions/ordivon-control-plane/plugin.json",
+        ROOT, "services/gateway/packaging/ordivon-control-plane/plugin.json",
         "160000:commit:" + "0" * 40,
     ) is None
     assert module._project_native_json_schema_source(
-        ROOT, "extensions/ordivon-control-plane/plugin.json",
+        ROOT, "services/gateway/packaging/ordivon-control-plane/plugin.json",
         None,
     ) is None
     import subprocess
@@ -314,8 +314,8 @@ def test_native_batch_source_paths_matches_single_consumer(monkeypatch, capsys):
     paths = [
         "services/gateway/src/ordivon_gateway/logic/routing.py",
         "services/host/README.md",
-        "extensions/ordivon-control-plane/plugin.json",
-        "extensions/ordivon-control-plane/mcp.json",
+        "services/gateway/packaging/ordivon-control-plane/plugin.json",
+        "services/gateway/packaging/ordivon-control-plane/mcp.json",
         "tools/repo/source_history_legos.py",
         "services/gateway/src/unseen_dynamic_consumer.py",
     ]

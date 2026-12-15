@@ -43,8 +43,8 @@ before admission, report that admission failure; it is not a PATH observation.
 A missing captured MCP action is a separate client/server/authorization question,
 not a local executable failure.
 
-For semantic tool selection, use [Capability Catalog](../../catalogs/capabilities/README.md)
-and the natural Owner's native entrypoint. Skills search/resolve/read supplies
+Use the native entrypoint for the task. The [reference collection](../../catalogs/capabilities/README.md)
+can supply past examples. Skills search/resolve/read supplies
 **advisory procedures**; it does not install a CLI, establish connected MCP
 availability, confer provider authority, or satisfy domain acceptance.
 Use live MCP tool definitions, actual CLI help and `mise tasks ls` for

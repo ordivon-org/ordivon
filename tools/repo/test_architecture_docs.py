@@ -2360,17 +2360,12 @@ def test_git01_three_uv_owner_nonmerge_effects_use_current_verified_consumers() 
         assert proof["branchDeletionAllowed"] is False
         assert proof["patchRelation"] == "PATCH_DISTINCT_UNQUALIFIED"
         assert record["consumer"].strip() and record["remoteWitness"].strip()
-        mise = tomllib.loads((ROOT / owner / "mise.toml").read_text(encoding="utf-8"))
         if owner == "capabilities/distribution":
-            # The GIT-01 record is a historical SourceCut verdict, not a mandate
-            # to keep uv installed after its Python/OPA source consumer retired.
-            assert "uv" not in mise["tools"]
-            assert "bash scripts/test-structure.sh" in mise["tasks"]["verify"]["run"]
-            assert (
-                ROOT / owner / "evidence/r7-artifact-development-publication-intent.json"
-            ).is_file()
-        else:
-            assert "uv" in mise["tools"]
+            # Historical evidence identifies the old project. Verify the live consumer.
+            assert (ROOT / "platform/workstation/n8n/distribution/evidence/r7-artifact-development-publication-intent.json").is_file()
+            continue
+        mise = tomllib.loads((ROOT / owner / "mise.toml").read_text(encoding="utf-8"))
+        assert "uv" in mise["tools"]
         assert task in mise["tasks"]
     module.validate_formal_issue_census(census, plans)
 

@@ -266,6 +266,21 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Validate edited reference collections
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/ordivon-convergence-plan.json" <<'PY'
+          import json, pathlib, subprocess, sys
+
+          plan = pathlib.Path(sys.argv[1])
+          checks = ("authority-catalog:verify", "capability-catalog:verify")
+          selected = json.loads(plan.read_text())["referenceChecks"] if plan.exists() else checks
+          for check in checks:
+              if check in selected:
+                  subprocess.run(["mise", "run", check], check=True)
+          PY
+
       - name: Verify changed core Formal source
         if: steps.affected.outputs.formal == 'true'
         shell: bash

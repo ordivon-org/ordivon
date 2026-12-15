@@ -117,8 +117,8 @@ sources = [
   "../../capabilities/artifact/docs/ARTIFACT_CAPABILITY_DECOMPOSITION_WAVE_A*.md",
   "../../capabilities/artifact/docs/ARTIFACT_REDECOMPOSITION_R1.md",
   "../../capabilities/media/research/expression/*.md",
-  "../../capabilities/preservation/docs/creative-preservation-external-composition-r1.md",
-  "../../capabilities/preservation/docs/creative-preservation-standards-migration-r8.md",
+  "../../capabilities/artifact/preservation/docs/creative-preservation-external-composition-r1.md",
+  "../../capabilities/artifact/preservation/docs/creative-preservation-standards-migration-r8.md",
   "../../catalogs/knowledge/evidence/acceptance/*.json",
   "../../catalogs/knowledge/evidence/analysis/*.json",
   "../../catalogs/knowledge/graphs/*.json",
@@ -174,38 +174,6 @@ depends = ["//packages/data:verify"]
 [tasks."data:formal:verify"]
 depends = ["//packages/data:verify:formal"]
 
-[tasks."control-plugin:verify"]
-sources = [
-  "./**/*",
-  "../../tools/repo/agent_plugin/test_materialize.py",
-  "../../tools/repo/agent_plugin/materialize.py",
-  "../../tools/repo/agent_plugin/source.py",
-]
-outputs = []
-cache = { enabled = false }
-dir = "extensions/ordivon-control-plane"
-run = """
-set -euo pipefail
-repo_root="$(git rev-parse --show-toplevel)"
-cd "$repo_root"
-python3 -m unittest discover -s tools/repo/agent_plugin -p test_materialize.py
-python3 - <<'PY'
-import json
-from pathlib import Path
-root = Path('extensions') / 'ordivon-control-plane'
-names = {p.name for p in root.iterdir()}
-assert names == {'plugin.json', 'mcp.json'}, names
-plugin = json.loads((root / 'plugin.json').read_text())
-mcp = json.loads((root / 'mcp.json').read_text())
-assert plugin['$schema'] == 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
-assert plugin['name'] == 'ordivon-control-plane'
-assert mcp['$schema'] == 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json'
-assert set(mcp['mcpServers']) == {'ordivon-gateway'}
-server = mcp['mcpServers']['ordivon-gateway']
-assert server == {'type': 'streamable-http', 'url': 'https://gateway-mcp.ordivon.com/mcp'}
-PY
-"""
-
 [tasks."runtime:verify"]
 depends = ["//services/runtime:verify"]
 
@@ -239,9 +207,6 @@ depends = ["//capabilities/artifact:verify"]
 [tasks."artifact:queue"]
 depends = ["//capabilities/artifact:queue"]
 
-[tasks."distribution:verify"]
-depends = ["//capabilities/distribution:verify"]
-
 [tasks."media:verify"]
 depends = ["//capabilities/media:verify"]
 
@@ -266,6 +231,9 @@ depends = ["//services/harness:queue"]
 sources = [
   "./**/*",
   "../../tools/repo/check_host_gateway_mcp_consumer_surface.py",
+  "../../tools/repo/agent_plugin/test_materialize.py",
+  "../../tools/repo/agent_plugin/materialize.py",
+  "../../tools/repo/agent_plugin/source.py",
 ]
 outputs = []
 cache = { enabled = false }
@@ -279,6 +247,7 @@ uv run ruff format --check .
 uv run python -m pytest -q
 uv run python formal/check_routing_conformance.py
 uv run python formal/check_owner_status_contract.py
+(cd ../.. && python3 -m unittest tools.repo.agent_plugin.test_materialize)
 """
 
 
@@ -380,19 +349,6 @@ python3 -m unittest discover -s tests -p "test_*.py"
 
 [tasks."web:verify"]
 depends = ["//apps/web:verify"]
-
-[tasks."preservation:verify"]
-sources = [
-  "./**/*",
-]
-outputs = []
-cache = { enabled = false }
-dir = "capabilities/preservation"
-run = """
-set -euo pipefail
-uv run --with pyyaml==6.0.3 python scripts/test_verify_source.py
-uv run --with pyyaml==6.0.3 python scripts/verify_source.py
-"""
 
 [tasks."formal:verify"]
 depends = ["//tools/formal:verify"]

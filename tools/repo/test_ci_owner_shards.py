@@ -269,7 +269,9 @@ class ShardQueueTests(unittest.TestCase):
             (["//platform/workstation:ci", "//platform/network:ci", "//capabilities/artifact:queue"],
              ["platform/workstation", "platform/network", "capabilities/artifact"]),
             (["//catalogs/authorities:verify", "//studies/experimental-episodes/episode-store:verify"],
-             ["catalogs/authorities", "studies/experimental-episodes/episode-store"]),
+             None),
+            (["//studies/experimental-episodes/episode-store:verify"],
+             ["studies/experimental-episodes/episode-store"]),
             (["//services/harness:verify"], None),
             (["//platform/workstation:verify"], None),
             (["harness:queue", "//services/harness:queue"], None),
@@ -638,9 +640,10 @@ class ShardQueueTests(unittest.TestCase):
                     if target in current and alias not in current}
         self.assertTrue({"game:verify", "media:verify", "web:verify", "security:verify",
                          "runtime:verify", "finance:verify", "data:verify",
-                         "composition:verify", "skills:verify", "authority-catalog:verify",
+                         "composition:verify", "skills:verify",
                          "experimental-episodes:verify", "host:queue", "harness:queue",
                          "artifact:queue", "network:ci", "workstation:ci"} <= migrated.keys())
+        self.assertNotIn("authority-catalog:verify", migrated)
         for alias, target in migrated.items():
             with self.subTest(alias=alias):
                 seconds = ci_owner_shards.HISTORICAL_SECONDS.get(alias, ci_owner_shards.DEFAULT_SECONDS)

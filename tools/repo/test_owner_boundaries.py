@@ -441,14 +441,14 @@ class OwnerBoundaryTests(unittest.TestCase):
         )
         self.assertFalse(MODULE._allowed(finding, SEAMS))
 
-    def test_authority_project_dependency_is_checked_independently_of_records(self) -> None:
-        manifest = "catalogs/authorities/pyproject.toml"
-        self.assertTrue(MODULE.is_active_path(manifest))
-        edge, = MODULE.findings_for_text(manifest, (MODULE.ROOT / manifest).read_text(), OWNERS)
-        self.assertEqual((edge.from_owner, edge.to_owner), ("//catalogs/authorities", "//packages/composition"))
-        self.assertTrue(MODULE._allowed(edge, SEAMS))
-        other = self.finding(manifest, 'other = {path="../../packages/data"}')
-        self.assertFalse(MODULE._allowed(other, SEAMS))
+    def test_reference_validation_uses_the_local_composition_package(self):
+        import tomllib
+        manifest = MODULE.ROOT / "catalogs/authorities/pyproject.toml"
+        config = tomllib.loads(manifest.read_text())
+        self.assertIn("ordivon-composition", config["project"]["dependencies"])
+        self.assertEqual(config["tool"]["uv"]["sources"]["ordivon-composition"],
+                         {"path": "../../packages/composition"})
+        self.assertFalse(any(edge.from_owner.startswith("//catalogs/") for edge in SEAMS))
 
     def test_external_authority_records_are_navigation_not_runtime_edges(self) -> None:
         self.assertFalse(MODULE.is_active_path(

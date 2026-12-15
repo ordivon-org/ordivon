@@ -86,22 +86,6 @@ contract_ref = "capabilities/media/docs/creative-capability-core.md"
 
 [[seams]]
 from_owner = "//platform/workstation"
-to_owner = "//capabilities/distribution"
-source_glob = "platform/workstation/scripts/accept-n8n-distribution-adapter-smoke.sh"
-allowed_fragment = "capabilities/distribution/evidence/"
-kind = "ACCEPTANCE_EVIDENCE_BINDING"
-contract_ref = "platform/workstation/docs/N8N_DISTRIBUTION_ADAPTER_SMOKE.md"
-
-[[seams]]
-from_owner = "//platform/workstation"
-to_owner = "//capabilities/distribution"
-source_glob = "platform/workstation/tests/test_distribution_adapter_source_binding.py"
-allowed_fragment = "capabilities/distribution/evidence/"
-kind = "TEST_ONLY_EVIDENCE_BINDING"
-contract_ref = "platform/workstation/docs/N8N_DISTRIBUTION_ADAPTER_SMOKE.md"
-
-[[seams]]
-from_owner = "//platform/workstation"
 to_owner = "//domains/game"
 source_glob = "platform/workstation/tests/test_workstation_consequences.py"
 allowed_fragment = "domains/game"
@@ -195,66 +179,6 @@ kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "services/runtime/formal/RuntimeDispatchR1.trace-r1.json"
 
-
-[[seams]]
-from_owner = "//capabilities/artifact"
-to_owner = "//catalogs/authorities"
-source_glob = "capabilities/artifact/tests/test_artifact_publication_carrier_r1.py"
-allowed_fragment = "catalogs/authorities/venues/fse-2027-research-r1.json"
-kind = "TEST_ONLY_SOURCE_CONTRACT"
-selection_scope = "PATH"
-contract_ref = "capabilities/artifact/tests/test_artifact_publication_carrier_r1.py"
-
-# ELE imports dated studies through named read-only source projections only.
-# Authority, execution, admission and Domain acceptance stay in the originating Owners.
-
-[[seams]]
-from_owner = "//catalogs/capabilities"
-to_owner = "//capabilities/artifact"
-source_glob = "catalogs/capabilities/ele/studies.py"
-allowed_fragment = "capabilities/artifact/docs/"
-kind = "RESEARCH_SOURCE_PROJECTION"
-contract_ref = "catalogs/capabilities/ele/README.md"
-
-[[seams]]
-from_owner = "//catalogs/capabilities"
-to_owner = "//capabilities/preservation"
-source_glob = "catalogs/capabilities/ele/studies.py"
-allowed_fragment = "capabilities/preservation/docs/"
-kind = "RESEARCH_SOURCE_PROJECTION"
-contract_ref = "catalogs/capabilities/ele/README.md"
-
-[[seams]]
-from_owner = "//catalogs/capabilities"
-to_owner = "//domains/finance"
-source_glob = "catalogs/capabilities/ele/studies.py"
-allowed_fragment = "domains/finance/docs/"
-kind = "RESEARCH_SOURCE_PROJECTION"
-contract_ref = "catalogs/capabilities/ele/README.md"
-
-[[seams]]
-from_owner = "//catalogs/capabilities"
-to_owner = "//platform/network"
-source_glob = "catalogs/capabilities/ele/studies.py"
-allowed_fragment = "platform/network/docs/"
-kind = "RESEARCH_SOURCE_PROJECTION"
-contract_ref = "catalogs/capabilities/ele/README.md"
-
-[[seams]]
-from_owner = "//catalogs/capabilities"
-to_owner = "//services/harness"
-source_glob = "catalogs/capabilities/ele/studies.py"
-allowed_fragment = "services/harness/docs/"
-kind = "RESEARCH_SOURCE_PROJECTION"
-contract_ref = "catalogs/capabilities/ele/README.md"
-
-[[seams]]
-from_owner = "//catalogs/capabilities"
-to_owner = "//capabilities/media"
-source_glob = "catalogs/capabilities/ele/studies.py"
-allowed_fragment = "capabilities/media/research/"
-kind = "RESEARCH_SOURCE_PROJECTION"
-contract_ref = "catalogs/capabilities/ele/README.md"
 
 [[seams]]
 from_owner = "//domains/finance"
@@ -603,15 +527,6 @@ allowed_fragment = "services/gateway/systemd/ordivon-gateway.service"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "platform/network/formal/control_plane_independence.py"
-
-[[seams]]
-from_owner = "//catalogs/authorities"
-to_owner = "//packages/composition"
-source_glob = "catalogs/authorities/pyproject.toml"
-allowed_fragment = "packages/composition"
-kind = "TEST_ONLY_SOURCE_CONTRACT"
-selection_scope = "PATH"
-contract_ref = "catalogs/authorities/scripts/check_authority_catalog_r1.py"
 
 [[seams]]
 from_owner = "//platform/workstation"

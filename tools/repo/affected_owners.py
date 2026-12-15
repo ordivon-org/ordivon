@@ -218,6 +218,14 @@ def _relocations(
                     aliases.append((old, project))
                 continue
             owner = by_root.get(new)
+            if owner is None and old.endswith("/") and new.endswith("/"):
+                project = by_project.get(former) if isinstance(former, str) else None
+                tasks = row.get("verifyTasks")
+                if (project and new.startswith(project.root) and isinstance(tasks, list)
+                        and project.task in tasks and _normalize(new) + "/" == new
+                        and _normalize(old) + "/" == old and moved(old, new)):
+                    aliases.append((old, project))
+                continue
             if owner is None or not old.endswith("/"):
                 continue
             if owner.name != former:

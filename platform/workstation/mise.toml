@@ -28,6 +28,7 @@ env -u ORDIVON_PICT_EXECUTABLE uv run python -m pytest -m 'not workstation_host'
   actual=$(node node_modules/@playwright/cli/playwright-cli.js --version)
   test "$actual" = "$expected"
 )
+(cd n8n/distribution && bash scripts/test-structure.sh)
 git ls-files -z -- '*.sh' | xargs -0 -r shellcheck
 """
 

@@ -40,23 +40,18 @@ Before consequential action, identify the minimum facts needed to route correctl
 
 These are task facts, not fields in a universal Ordivon Work schema.
 
-## 3. Resolve external authorities before inventing method
+## 3. Select applicable standards
 
-When a mature authority/practice may apply:
-
-1. query the Authority Catalog with `catalogs/authorities/scripts/authority_catalog.py find`;
-2. inspect the exact record with `show`;
-3. check the official source when freshness/scope matters;
-4. bind/exclude/defer it in the current task only;
-5. keep currentness separate from compliance, verification and acceptance.
-
-The Catalog is discovery metadata, not an applicability engine.
+Use the relevant standard or established practice for the specific task.
+Check the issuer when freshness or scope matters. For optional local references,
+use `catalogs/authorities/scripts/authority_catalog.py find` and `show`.
+Verify the resulting work against the requirements that actually apply.
 
 Do not copy licensed standards into local instructions.
 
-## 4. Route each responsibility to its natural owner
+## 4. Choose a method for each task
 
-| Need | Natural owner / mature candidate |
+| Need | Candidate |
 | --- | --- |
 | bounded quality/delivery planning | ISO 10005 when a quality plan adds value |
 | project-shaped management | ISO 21502; use only the practices needed by the real project |

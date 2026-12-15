@@ -554,7 +554,6 @@ class AffectedOwnersTests(unittest.TestCase):
     def test_native_projects_select_their_own_verifier_and_queue_task(self) -> None:
         for root, relative in (
             ("apps/web", "src/app.ts"),
-            ("capabilities/distribution", "mise.toml"),
             ("capabilities/media", "src/ordivon_studio/agent_surface.py"),
             ("domains/finance", "mise.toml"),
             ("domains/game", "mise.toml"),
@@ -586,7 +585,6 @@ class AffectedOwnersTests(unittest.TestCase):
         projects = MODULE.verification_projects()
         self.assertEqual([p.name for p in projects], ["//" + p.root.rstrip("/") for p in projects])
         for former, root in (
-            ("meta/next/plugins/ordivon-control-plane/", "extensions/ordivon-control-plane/"),
             ("meta/next/experiments/chaoxing-autosign-mvp/", "apps/chaoxing-autosign/"),
         ):
             current, = (p for p in projects if p.root == root)
@@ -844,15 +842,14 @@ class AffectedOwnersTests(unittest.TestCase):
 
     def test_existing_consumer_task_contract_matrix(self) -> None:
         for path, task, queue in (
-            ("catalogs/authorities/README.md", "//catalogs/authorities:verify", "//catalogs/authorities:verify"),
             ("studies/experimental-episodes/episode-store/mise.toml",
              "//studies/experimental-episodes/episode-store:verify", None),
             ("services/host/README.md", "//services/host:verify", "//services/host:queue"),
             ("services/harness/README.md", "//services/harness:verify", "//services/harness:queue"),
             ("services/gateway/src/ordivon_gateway/service.py", "gateway:verify", "gateway:verify"),
             ("capabilities/artifact/README.md", "//capabilities/artifact:verify", "//capabilities/artifact:queue"),
-            ("extensions/ordivon-control-plane/plugin.json", "control-plugin:verify", None),
-            ("capabilities/preservation/SOURCE_BOUNDARY.json", "preservation:verify", None),
+            ("services/gateway/packaging/ordivon-control-plane/plugin.json", "gateway:verify", None),
+            ("capabilities/artifact/preservation/SOURCE_BOUNDARY.json", "//capabilities/artifact:verify", "//capabilities/artifact:queue"),
             ("platform/network/config/sing-box/direct.json", "//platform/network:ci", None),
             ("platform/workstation/tests/test_service_profiles.py", "//platform/workstation:ci", None),
         ):
@@ -883,20 +880,11 @@ class AffectedOwnersTests(unittest.TestCase):
         )
         self.assertEqual(self.names("docs/agent-skills-example.md"), [])
 
-    def test_knowledge_catalog_selects_the_actual_study_reader(self) -> None:
-        for path in (
-            "lessons/temporal-durable-execution-kernel.md",
-            "graphs/ordivon-agent-birth-r1.json",
-            "evidence/analysis/removed.json",
-            "evidence/acceptance/added.json",
-        ):
-            with self.subTest(path=path):
-                source = "catalogs/knowledge/" + path
-                self.assertEqual(self.names(source), ["//catalogs/capabilities"])
-                self.assertEqual(self.queue_tasks(source), ["capability-catalog:verify"])
-                self.assertEqual(self.names(source + ".bak"), [])
-        self.assertEqual(self.names("catalogs/knowledge/README.md"), [])
-        self.assertEqual(self.names("catalogs/unknown.md"), [])
+    def test_reference_sources_do_not_register_executable_projects(self):
+        for path in ("catalogs/authorities/README.md", "catalogs/capabilities/ele/studies.py",
+                     "catalogs/knowledge/graphs/sample.json"):
+            self.assertEqual(self.names(path), [])
+            self.assertEqual(self.queue_tasks(path), [])
 
     def test_runtime_release_workflow_selects_actual_runtime_verifier(self) -> None:
         # Tagged release workflow builds Runtime binary, SBOM and attestations.
@@ -961,7 +949,7 @@ class AffectedOwnersTests(unittest.TestCase):
         plugin = "tools/repo/agent_plugin/"
         for file in ("test_materialize.py", "materialize.py", "source.py"):
             with self.subTest(file=file):
-                self.assertEqual(self.queue_tasks(plugin + file), ["control-plugin:verify"])
+                self.assertEqual(self.queue_tasks(plugin + file), ["gateway:verify"])
         for other in ("test_source.py", "test_materialize_other.py", "README.md",
                       "source.py.bak", "notes/materialize.py"):
             with self.subTest(other=other):
@@ -971,7 +959,7 @@ class AffectedOwnersTests(unittest.TestCase):
         for file in ("pyproject.toml", "uv.lock"):
             with self.subTest(file=file):
                 self.assertCountEqual(self.queue_tasks(composition + file),
-                                      ["//packages/composition:verify", "capability-catalog:verify"])
+                                      ["//packages/composition:verify"])
         for other in (
             "mise.toml", "uv.lock.bak", "docs/pyproject.toml", "tests/test_reasoning.py",
             "README.md", "src/ordivon_composition/__init__.py",
@@ -985,9 +973,9 @@ class AffectedOwnersTests(unittest.TestCase):
         source = "tools/repo/source_history_legos.py"
         # ELE reads Git batch sizes and bodies; it never invokes the history producer.
         reader = "tools/repo/source_content_facets.py"
-        self.assertCountEqual(self.names(reader), ["//packages/composition", "//catalogs/capabilities"])
+        self.assertCountEqual(self.names(reader), ["//packages/composition"])
         self.assertCountEqual(
-            self.queue_tasks(reader), ["//packages/composition:verify", "capability-catalog:verify"],
+            self.queue_tasks(reader), ["//packages/composition:verify"],
         )
         self.assertEqual(self.queue_tasks(reader + ".bak"), [])
         self.assertEqual(self.queue_tasks("tools/repo/test_source_content_facets.py"), [])
@@ -1018,26 +1006,20 @@ class AffectedOwnersTests(unittest.TestCase):
         composition = selected(
             "packages/composition/src/ordivon_composition/verification_obligation_r1.py"
         )
-        # Authority installs the physical package. It does not consume the
-        # external source-history producer that Composition itself invokes.
-        authority = "//catalogs/authorities"
         self.assertEqual(history["scopeIds"], composition["scopeIds"])
         self.assertEqual(history["taskLocalTestConsumers"], [])
-        self.assertEqual(composition["taskLocalTestConsumers"], [authority])
-        self.assertNotIn(authority, history["verificationOwners"])
-        self.assertEqual(composition["verificationOwners"],
-                         sorted([authority, *history["verificationOwners"]]))
-        self.assertEqual(composition["queueVerifyTasks"],
-                         sorted([authority + ":verify", *history["queueVerifyTasks"]]))
+        self.assertEqual(composition["taskLocalTestConsumers"], [])
+        self.assertEqual(history["verificationOwners"], composition["verificationOwners"])
+        self.assertEqual(history["queueVerifyTasks"], composition["queueVerifyTasks"])
         self.assertIn("//packages/composition:verify", history["queueVerifyTasks"])
         self.assertNotIn("formal:verify", history["queueVerifyTasks"])
 
-    def test_repo_inventory_reference_selects_only_its_catalog_consumer(self) -> None:
+    def test_research_references_do_not_force_catalog_checks(self) -> None:
         # The Worktrunk candidate checks that this path still exists, even
         # though the historical blob itself is read at its original commit.
         path = "tools/repo/exhaustive_coverage.py"
-        self.assertEqual(self.names(path), ["//catalogs/capabilities"])
-        self.assertEqual(self.queue_tasks(path), ["capability-catalog:verify"])
+        self.assertEqual(self.names(path), [])
+        self.assertEqual(self.queue_tasks(path), [])
         self.assertEqual(self.names(path + ".bak"), [])
         self.assertEqual(self.names("tools/repo/README.md"), [])
         self.assertEqual(self.names("tools/repo/test_source_history_legos.py"), [])
@@ -1178,8 +1160,8 @@ class AffectedOwnersTests(unittest.TestCase):
             ("composition", "packages/composition/", "tools/repo/source_history_legos.py"),
             ("data", "packages/data/", "studies/data-lifecycle/tests/test_probe.py"),
             ("skills", "extensions/chatgpt-skills-mcp/", ".agents/skills/probe/SKILL.md"),
-            ("control-plugin", "extensions/ordivon-control-plane/", "tools/repo/agent_plugin/source.py"),
-            ("capability-catalog", "catalogs/capabilities/", "packages/composition/uv.lock"),
+            ("control-plugin", "services/gateway/", "tools/repo/agent_plugin/source.py"),
+            ("venue", "capabilities/artifact/", "catalogs/authorities/venues/fse-2027-research-r1.json"),
         ):
             with self.subTest(old=old):
                 other = MODULE.Owner(old, "apps/other/", old + ":verify", old + ":verify")

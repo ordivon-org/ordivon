@@ -60,3 +60,7 @@ paths = ["tests/catalogs/"]
 [[source_regions]]
 name = "research-test-fixtures"
 paths = ["tests/fixtures/research/"]
+
+[[source_regions]]
+name = "external-references"
+paths = ["catalogs/authorities/", "catalogs/capabilities/"]
