@@ -101,6 +101,8 @@ class FocusedVerificationContractTests(unittest.TestCase):
                 receipt, = self.receipts(result)
                 self.assertEqual(receipt["executedByBinary"], {LIB: [case]})
                 self.assertIn(f"qualified cargo-nextest {expected}", result.stdout)
+                if profile == "legacy":
+                    self.assertIn("reused installed cargo-nextest", result.stdout)
                 self.assertIn(f"Runtime focused feature: {feature}", result.stdout)
 
     def test_batch_reuses_one_archive_but_runs_distinct_consumers(self):

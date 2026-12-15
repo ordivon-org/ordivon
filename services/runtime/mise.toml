@@ -168,7 +168,6 @@ fi
 echo "Runtime focused feature: $feature"
 # A declared pin alone is not execution evidence: missing mise once
 # resolved an older PATH cargo-nextest while a focused test still passed.
-mise install http:cargo-nextest
 expected_nextest=$(python3 - <<'PY_NEXTTEST_VERSION'
 import tomllib
 from pathlib import Path
@@ -176,6 +175,17 @@ with Path("mise.toml").open("rb") as source:
     print(tomllib.load(source)["tools"]["http:cargo-nextest"]["version"])
 PY_NEXTTEST_VERSION
 )
+nextest_tool="http:cargo-nextest@$expected_nextest"
+if pinned_nextest=$(mise which --tool "$nextest_tool" cargo-nextest 2>/dev/null); then
+  echo "reused installed cargo-nextest"
+else
+  mise install http:cargo-nextest
+  pinned_nextest=$(mise which --tool "$nextest_tool" cargo-nextest)
+fi
+if [[ ! "$(mise which cargo-nextest)" -ef "$pinned_nextest" ]]; then
+  echo "Nextest executable differs from the configured mise installation" >&2
+  exit 1
+fi
 actual_nextest=$(mise exec -- cargo nextest --version | awk 'NR==1 { print $2 }')
 if [[ "$actual_nextest" != "$expected_nextest" ]]; then
   echo "Nextest tool identity drift: required=$expected_nextest observed=$actual_nextest" >&2
