@@ -27,6 +27,14 @@ POSTGRESQL_RUNTIME_ARTIFACT_INDEX = "services/runtime/crates/ordivon-runtime-cor
 POSTGRESQL_RUNTIME_ACTIVITY_GENERATION = "services/runtime/crates/ordivon-runtime-core/sql/pg_workspace_activity_generation_r1.sql"
 POSTGRESQL_RUNTIME_CLAIMS = "services/runtime/crates/ordivon-runtime-core/sql/pg_workspace_claim_r1.sql"
 POSTGRESQL_RUNTIME_RESOURCE_SCHEDULER = "services/runtime/sql/pg_resource_scheduler_v1.sql"
+POSTGRESQL_RUNTIME_WAKE = "services/runtime/sql/pg_wake_v1.sql"
+POSTGRESQL_RUNTIME_WAKE_PILOT = "services/runtime/sql/pg_wake_pilot_v1.sql"
+POSTGRESQL_RUNTIME_DDL = frozenset({
+    POSTGRESQL_RUNTIME_EPOCH, POSTGRESQL_RUNTIME_ARTIFACT_INDEX,
+    POSTGRESQL_RUNTIME_ACTIVITY_GENERATION, POSTGRESQL_RUNTIME_CLAIMS,
+    POSTGRESQL_RUNTIME_RESOURCE_SCHEDULER, POSTGRESQL_RUNTIME_WAKE,
+    POSTGRESQL_RUNTIME_WAKE_PILOT,
+})
 POSTGRESQL_ELE_STUDY_SCHEMA = "catalogs/capabilities/ele/schema.sql"
 
 # Exact full-host inventories can traverse thousands of installed Python/npm
@@ -263,7 +271,7 @@ def classify(path: str) -> str | None:
         return "sqlite"
     if path.startswith(SQLITE_STORAGE) and path.endswith("_storage.sql"):
         return "sqlite"
-    if path in {POSTGRESQL_FILE, POSTGRESQL_RUNTIME_EPOCH, POSTGRESQL_RUNTIME_ARTIFACT_INDEX, POSTGRESQL_RUNTIME_ACTIVITY_GENERATION, POSTGRESQL_RUNTIME_CLAIMS, POSTGRESQL_RUNTIME_RESOURCE_SCHEDULER, POSTGRESQL_ELE_STUDY_SCHEMA}:
+    if path in POSTGRESQL_RUNTIME_DDL or path in {POSTGRESQL_FILE, POSTGRESQL_ELE_STUDY_SCHEMA}:
         return "postgresql"
     return None
 
@@ -504,6 +512,51 @@ def pg_runtime_ddl_structure_issues(name: str, parsed: object) -> list[str]:
             issues.append(
                 f"PostgreSQL Runtime Claim additive DDL statement structure changed: {name}"
             )
+    elif name in (POSTGRESQL_RUNTIME_WAKE, POSTGRESQL_RUNTIME_WAKE_PILOT):
+        # PostgreSQL represents both GRANT and REVOKE with GrantStmt. Only
+        # revoking PUBLIC access to the functions just created is intended.
+        nodes = [row.stmt for row in parsed]
+        pilot = name == POSTGRESQL_RUNTIME_WAKE_PILOT
+        functions = (
+            ("wake_pilot_claim", "wake_pilot_current", "wake_pilot_finish", "wake_pilot_register")
+            if pilot else
+            ("wake_immutable", "wake_observe", "wake_bind", "wake_claim",
+             "wake_accept", "wake_pause", "wake_settle")
+        )
+        body = (
+            ("CreateFunctionStmt",) * 3 + ("GrantStmt", "CreateFunctionStmt", "GrantStmt")
+            if pilot else
+            ("CreateStmt", "CreateStmt", "IndexStmt", "CreateStmt", "CreateStmt",
+             "CreateFunctionStmt", "CreateTrigStmt", "CreateTrigStmt",
+             "CreateFunctionStmt", "CreateFunctionStmt", "ViewStmt")
+            + ("CreateFunctionStmt",) * 4 + ("GrantStmt",)
+        )
+        expected = ("TransactionStmt", "DoStmt", *body, "TransactionStmt")
+        if tuple(type(node).__name__ for node in nodes) != expected:
+            return [f"PostgreSQL Runtime wake operation shape changed: {name}"]
+        created = [node for node in nodes if type(node).__name__ == "CreateFunctionStmt"]
+        revokes = [node for node in nodes if type(node).__name__ == "GrantStmt"]
+        names = [(fn,) for fn in functions]
+        if (
+            nodes[0].kind != 0 or nodes[-1].kind != 2
+            or any(fn.replace or fn.is_procedure for fn in created)
+            or [tuple(n.sval for n in fn.funcname) for fn in created] != names
+            or any(r.is_grant or r.objtype.name != "OBJECT_FUNCTION" or r.grant_option
+                   or r.targtype.name != "ACL_TARGET_OBJECT"
+                   or [g.roletype.name for g in r.grantees] != ["ROLESPEC_PUBLIC"]
+                   or (r.privileges and [p.priv_name for p in r.privileges] != ["execute"])
+                   for r in revokes)
+            or [tuple(n.sval for n in obj.objname) for r in revokes for obj in r.objects] != names
+        ):
+            issues.append(f"PostgreSQL Runtime wake function or transaction changed: {name}")
+        if not pilot and (
+            [(n.relation.schemaname, n.relation.relname) for n in nodes if hasattr(n, "relation")]
+            != [(None, rel) for rel in ("wake_topics", "wake_watch", "wake_watch",
+                                       "wake_delivery", "wake_receipts", "wake_watch", "wake_receipts")]
+            or nodes[12].view.schemaname or nodes[12].view.relname != "wake_outbox"
+            or nodes[12].replace
+        ):
+            issues.append(f"PostgreSQL Runtime wake relation changed: {name}")
     elif name == POSTGRESQL_RUNTIME_RESOURCE_SCHEDULER:
         # Resource allocation schema is a schema-owner migration,
         # never a GRANT/DROP or unscoped public-table side effect.
@@ -646,7 +699,7 @@ def check(root: Path, *, sqlite_executable: str = "sqlite3") -> tuple[list[str],
             issues.append("PostgreSQL AST parser version is not pinned to exact 8.6")
         for name in grouped["postgresql"]:
             parsed = parse_sql((root / name).read_text(encoding="utf-8"))
-            if name in (POSTGRESQL_RUNTIME_EPOCH, POSTGRESQL_RUNTIME_ARTIFACT_INDEX, POSTGRESQL_RUNTIME_ACTIVITY_GENERATION, POSTGRESQL_RUNTIME_CLAIMS, POSTGRESQL_RUNTIME_RESOURCE_SCHEDULER):
+            if name in POSTGRESQL_RUNTIME_DDL:
                 issues.extend(pg_runtime_ddl_structure_issues(name, parsed))
             elif name == POSTGRESQL_ELE_STUDY_SCHEMA:
                 # This PG-only Catalog read model is a schema, four
