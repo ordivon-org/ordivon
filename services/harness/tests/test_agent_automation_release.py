@@ -30,6 +30,10 @@ class ReleaseTests(unittest.TestCase):
         self._admission_patchers = [
             patch.object(r.os, "geteuid", return_value=0),
             patch.object(r, "ADMISSION_ROOT", root),
+            patch.object(r, "RELEASE_ROOT", root / "releases"),
+            patch.object(r, "CURRENT", root / "current"),
+            patch.object(r, "CONFIG", root / "config.json"),
+            patch.object(r, "SYSTEMD", root / "units"),
             patch.object(r, "ADMISSION_LOCK", root / "release.lock"),
             patch.object(r, "ADMISSION_CLOSED", root / "closed.json"),
             patch.object(r, "require_operator_carrier_available", return_value=None),
@@ -459,9 +463,26 @@ class ReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(r.ReleaseError, "not a list"):
                     r.running_workflows()
 
+    def test_release_writers_require_explicit_destinations(self):
+        import inspect
+
+        for writer, destination in (
+            (r.materialize, "release_root"),
+            (r.prepare_materialization_ledger_migration, "state_root"),
+            (r.prepare_materialization_state_migration, "state_root"),
+        ):
+            with self.subTest(writer=writer.__name__):
+                parameter = inspect.signature(writer).parameters[destination]
+                self.assertIs(parameter.default, inspect.Parameter.empty)
+
     def test_quiescence_observation_failure_restores_admission_before_any_switch(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
+            fixtures = (r.CONFIG, r.SYSTEMD / r.MCP_UNIT, r.SYSTEMD / r.WORKER_UNIT)
+            for path in fixtures:
+                self.assertTrue(path.is_relative_to(Path(self._admission_td.name)))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(path.name.encode())
             candidate = root / "candidate"
             candidate.mkdir()
             calls = []
@@ -469,6 +490,11 @@ class ReleaseTests(unittest.TestCase):
             def fake_run(argv, **kwargs):
                 calls.append(tuple(str(x) for x in argv))
                 return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+            def fail_observation():
+                for path in fixtures:
+                    path.write_bytes(b"changed")
+                raise r.ReleaseError("temporal observation unavailable")
 
             with (
                 patch.object(r, "exact_commit", return_value="c" * 40),
@@ -488,13 +514,15 @@ class ReleaseTests(unittest.TestCase):
                 patch.object(
                     r,
                     "running_workflows",
-                    side_effect=r.ReleaseError("temporal observation unavailable"),
+                    side_effect=fail_observation,
                 ),
                 patch.object(r, "run", side_effect=fake_run),
                 patch.object(r, "atomic_link") as switch,
             ):
                 with self.assertRaisesRegex(r.ReleaseError, "temporal observation unavailable"):
                     r.activate(root, "HEAD")
+            for path in fixtures:
+                self.assertEqual(path.read_bytes(), path.name.encode())
             switch.assert_not_called()
             flat = [" ".join(x) for x in calls]
             self.assertTrue(any(f"stop {r.MCP_UNIT}" in x for x in flat))

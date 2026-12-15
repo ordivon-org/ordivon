@@ -171,7 +171,7 @@ def run(
     )
 
 
-def _materialization_ledger_paths(state_root: Path = ADMISSION_ROOT) -> tuple[Path, Path]:
+def _materialization_ledger_paths(state_root: Path) -> tuple[Path, Path]:
     root = Path(state_root)
     if not root.is_absolute():
         raise ReleaseError("Agent Automation state root must be absolute for ledger migration")
@@ -230,7 +230,7 @@ def _fsync_directory(path: Path) -> None:
         os.close(fd)
 
 
-def prepare_materialization_ledger_migration(state_root: Path = ADMISSION_ROOT) -> dict:
+def prepare_materialization_ledger_migration(state_root: Path) -> dict:
     legacy, current = _materialization_ledger_paths(state_root)
     legacy_exists = legacy.is_file()
     current_exists = current.is_file()
@@ -351,7 +351,7 @@ def finalize_materialization_ledger_migration(receipt: dict) -> dict:
     return {**receipt, "standing": "FINALIZED"}
 
 
-def _materialization_state_paths(state_root: Path = ADMISSION_ROOT) -> tuple[Path, Path]:
+def _materialization_state_paths(state_root: Path) -> tuple[Path, Path]:
     root = Path(state_root)
     if not root.is_absolute():
         raise ReleaseError("Agent Automation state root must be absolute for state migration")
@@ -386,7 +386,7 @@ def _state_tree_snapshot(path: Path) -> dict:
     }
 
 
-def prepare_materialization_state_migration(state_root: Path = ADMISSION_ROOT) -> dict:
+def prepare_materialization_state_migration(state_root: Path) -> dict:
     legacy, current = _materialization_state_paths(state_root)
     legacy_exists = legacy.is_dir() and not legacy.is_symlink()
     current_exists = current.is_dir() and not current.is_symlink()
@@ -567,7 +567,7 @@ def marker(path: Path) -> dict | None:
     return v if isinstance(v, dict) else None
 
 
-def materialize(repo: Path, commit: str, release_root: Path = RELEASE_ROOT) -> dict:
+def materialize(repo: Path, commit: str, release_root: Path) -> dict:
     repo = git_top_level(Path(repo))
     subtree = release_source_subtree(repo, commit)
     raw = archive_bytes(repo, commit, source_subtree=subtree)
@@ -1266,7 +1266,7 @@ def activate(repo: Path, revision: str) -> dict:
     if os.geteuid() != 0:
         raise ReleaseError("root authority required")
     commit = exact_commit(repo, revision)
-    rel = materialize(repo, commit)
+    rel = materialize(repo, commit, RELEASE_ROOT)
     release = Path(rel["path"])
     require_operator_carrier_available()
     require_mcp_runtime_importable(release)
@@ -1315,8 +1315,8 @@ def activate(repo: Path, revision: str) -> dict:
                 release, commit
             )
             run(["/usr/bin/systemctl", "stop", WORKER_UNIT], timeout=30)
-            ledger_migration = prepare_materialization_ledger_migration()
-            state_migration = prepare_materialization_state_migration()
+            ledger_migration = prepare_materialization_ledger_migration(ADMISSION_ROOT)
+            state_migration = prepare_materialization_state_migration(ADMISSION_ROOT)
             atomic_link(release, CURRENT)
             switched = True
             worker_source = release / "systemd" / WORKER_UNIT
@@ -1408,7 +1408,7 @@ def main() -> int:
             plan(a.repo, a.revision, verify_live_surface=a.verify_live_surface)
             if a.plan
             else (
-                materialize(a.repo, exact_commit(a.repo, a.revision))
+                materialize(a.repo, exact_commit(a.repo, a.revision), RELEASE_ROOT)
                 if a.materialize
                 else activate(a.repo, a.revision)
             )
