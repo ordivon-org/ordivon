@@ -398,3 +398,108 @@ def test_timeouts_and_private_permissions(tmp_path):
             assert await deliver_claim(bridge, ROW) == "no_subscription"
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+def test_subscription_phases_are_closed_and_observation_is_not_an_effect(
+    tmp_path, mode, caplog, monkeypatch
+):
+    from ordivon_gateway.transport import mcp_events
+
+    class ProbeReceiver(Receiver):
+        challenge_status = 200
+
+        async def __call__(self, url, body, headers):
+            status, reply = await super().__call__(url, body, headers)
+            if json.loads(body).get("type") == "verification":
+                status = self.challenge_status
+            return status, reply
+
+    def operations():
+        return [
+            entry.args
+            for entry in caplog.records
+            if entry.msg == "mcp_events operation=%s outcome=%s"
+        ]
+
+    async def check():
+        receiver = ProbeReceiver()
+        policy = SourceAuthZenStub()
+        bridge = build(tmp_path, Fernet.generate_key(), receiver)
+        caplog.set_level(20, logger="ordivon_gateway.transport.mcp_events.subscription")
+        async with connect(tmp_path, mode, policy, events=bridge) as (rpc, caps):
+            assert "events" in caps
+
+            other = SUB | {
+                "delivery": {**SUB["delivery"], "url": "https://fixture-not-allowed.invalid/"}
+            }
+            n = len(policy.calls)
+            with pytest.raises(MCPError) as rejected:
+                await rpc("events/subscribe", **other)
+            assert rejected.value.code == -32602
+            assert len(policy.calls) == n and not receiver.calls
+            assert operations()[-2:] == [
+                ("subscribe", "received"),
+                ("subscribe", "callback_rejected"),
+            ]
+
+            n = len(policy.calls)
+            receiver.challenge_status = 403
+            with pytest.raises(MCPError) as non_2xx:
+                await rpc("events/subscribe", **SUB)
+            assert non_2xx.value.code == -32015
+            assert non_2xx.value.error.data["reason"] == "challenge_failed"
+            assert len(policy.calls) == n + 1
+            assert operations()[-4:] == [
+                ("subscribe", "received"),
+                ("subscribe", "authorized"),
+                ("challenge", "attempted"),
+                ("challenge", "non_2xx"),
+            ]
+
+            receiver.challenge_status = 200
+            receiver.challenge_ok = False
+            with pytest.raises(MCPError) as echo:
+                await rpc("events/subscribe", **SUB)
+            assert echo.value.code == non_2xx.value.code
+            assert echo.value.error.data == non_2xx.value.error.data
+            assert operations()[-1] == ("challenge", "echo_mismatch")
+            assert not (tmp_path / "subscriptions.bin").exists()
+
+            receiver.challenge_ok = True
+            result = await rpc("events/subscribe", **SUB)
+            assert operations()[-2:] == [("challenge", "verified"), ("persist", "committed")]
+            assert result["cursor"] is None and (tmp_path / "subscriptions.bin").is_file()
+
+            original_info = mcp_events._subscription_log.info
+
+            def faulty_sink(fmt, *args, **kwargs):
+                if fmt == "mcp_events operation=%s outcome=%s":
+                    raise RuntimeError("synthetic log sink failure")
+                return original_info(fmt, *args, **kwargs)
+
+            n = len(policy.calls)
+            m = len(operations())
+            with monkeypatch.context() as local:
+                local.setattr(mcp_events._subscription_log, "info", faulty_sink)
+                assert await rpc("events/unsubscribe", **UNSUB) == {}
+            assert len(operations()) == m
+            assert len(policy.calls) == n + 1
+            assert not (tmp_path / "subscriptions.bin").exists()
+            assert await rpc("events/unsubscribe", **UNSUB) == {}
+            assert operations()[-3:] == [
+                ("unsubscribe", "received"),
+                ("unsubscribe", "authorized"),
+                ("unsubscribe", "not_present"),
+            ]
+
+            records = [
+                rec.getMessage()
+                for rec in caplog.records
+                if rec.msg == "mcp_events operation=%s outcome=%s"
+            ]
+            assert len(records) == len(operations())
+            for record in records:
+                assert URL not in record and SECRET not in record and result["id"] not in record
+
+    asyncio.run(check())
