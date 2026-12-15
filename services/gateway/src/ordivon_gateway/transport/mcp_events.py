@@ -1,0 +1,395 @@
+"""Opt-in, single-consumer MCP Events pilot; Runtime/Host own business state."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import tempfile
+import time
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+import httpcore2
+from cryptography.fernet import Fernet
+from mcp import MCPError
+from mcp.server.context import CallNext, ServerRequestContext
+from pydantic import BaseModel, ConfigDict, Field
+
+from ..security import CapabilityAuthorizer, EventPermission, IngressIdentity
+from .webhook import callback_host, post_https, signed_headers, signing_key
+
+TOPIC = "topic:gateway:attention"
+NAME = "ordivon.attention_required"
+Post = Callable[[str, bytes, dict[str, str]], Awaitable[tuple[int, bytes]]]
+
+
+class Closed(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+
+
+class Filter(Closed):
+    topicId: Literal[TOPIC]
+
+
+class Data(Filter):
+    runtimeId: str = Field(pattern="^[A-Za-z0-9_.:-]{1,128}$")
+    jobId: str = Field(pattern="^[A-Za-z0-9_.:-]{1,128}$")
+    eventSequence: int = Field(ge=1, le=2**53 - 1)
+    revision: int = Field(ge=1, le=2**53 - 1)
+    status: Literal["failed", "timed_out", "lost", "orphaned"]
+
+
+class Event(Data):
+    eventId: str
+    timestamp: str
+
+    def encode(self) -> bytes:
+        if self.eventId != f"runtime/{self.runtimeId}/{self.jobId}/{self.eventSequence}":
+            raise ValueError("noncanonical event identity")
+        occurrence = datetime.fromisoformat(self.timestamp)
+        if occurrence.tzinfo is None:
+            raise ValueError("timezone required")
+        return _encoded(
+            {
+                "name": NAME,
+                "eventId": self.eventId,
+                "cursor": None,
+                "timestamp": _utc(occurrence),
+                "data": self.model_dump(exclude={"eventId", "timestamp"}),
+            }
+        )
+
+
+class Callback(Closed):
+    mode: Literal["webhook"]
+    url: str = Field(repr=False, max_length=2048)
+
+
+class SignedCallback(Callback):
+    secret: str = Field(repr=False, max_length=96)
+
+
+class Unsubscribe(Closed):
+    name: Literal[NAME]
+    arguments: Filter
+    delivery: Callback
+
+
+class Subscribe(Unsubscribe):
+    delivery: SignedCallback
+    ttlMs: int | None = Field(default=None, gt=0)
+    cursor: None = None
+
+
+class Subscription(Closed):
+    id: str
+    principal: str
+    issuer: str
+    url: str = Field(repr=False)
+    secret: str = Field(repr=False)
+    expires: float
+    verified: float
+    old_secret: str | None = Field(default=None, repr=False)
+    rotate_until: float = 0
+    accepted: dict[str, str] = Field(default_factory=dict)
+
+
+def _utc(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _encoded(data: dict) -> bytes:
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _sub_id(identity: IngressIdentity, url: str) -> str:
+    value = _encoded(
+        {
+            "principal": identity.principal,
+            "issuer": identity.issuer,
+            "name": NAME,
+            "arguments": {"topicId": TOPIC},
+            "url": url,
+        }
+    )
+    return "sub_" + hashlib.sha256(value).hexdigest()
+
+
+def _endpoint_error(reason: str) -> MCPError:
+    return MCPError(-32015, "CallbackEndpointError", {"reason": reason})
+
+
+class EventBridge:
+    """One single-writer store per pilot, using a caller-managed encryption key."""
+
+    def __init__(
+        self,
+        file: Path,
+        key: bytes,
+        callback_host: str,
+        post: Post = post_https,
+        *,
+        database: tuple[str, int, str, str] | None = None,
+        ingress: IngressIdentity | None = None,
+    ):
+        if file.parent.stat().st_mode & 0o077:
+            raise ValueError("private subscription directory required")
+        self.ingress = ingress
+        self._database = database
+        self._path = file
+        self._cipher = Fernet(key)
+        self._host = callback_host
+        self._post = post
+        self._lock = asyncio.Lock()
+        self._pep = None
+
+    @asynccontextmanager
+    async def running(self):
+        if self._database is None:
+            yield
+            return
+        from .wake_transport import worker
+
+        async with worker(self, self._database, self._path.parent):
+            yield
+
+    async def subscribed(self) -> bool:
+        async with self._lock:
+            return self._load() is not None
+
+    def bind(self, authorizer: CapabilityAuthorizer):
+        if self._pep is not None:
+            raise ValueError("pilot already bound")
+        self._pep = EventPermission(authorizer, NAME, TOPIC, self._host)
+        return self
+
+    def _save(self, sub: Subscription | None) -> None:
+        if sub is None:
+            self._path.unlink(missing_ok=True)
+        else:
+            with tempfile.NamedTemporaryFile(dir=self._path.parent, delete=False) as stream:
+                stream.write(self._cipher.encrypt(sub.model_dump_json().encode()))
+                stream.flush()
+                os.fsync(stream.fileno())
+                stream.close()
+                os.replace(stream.name, self._path)
+        directory = os.open(self._path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+    def _load(self) -> Subscription | None:
+        try:
+            data = self._path.read_bytes()
+        except FileNotFoundError:
+            return None
+        sub = Subscription.model_validate_json(self._cipher.decrypt(data))
+        owner = IngressIdentity(sub.principal, sub.issuer)
+        if (
+            sub.id != _sub_id(owner, sub.url)
+            or callback_host(sub.url) != self._host
+            or (self.ingress is not None and self.ingress != owner)
+        ):
+            raise ValueError("subscription binding mismatch")
+        if sub.expires <= time.time():
+            self._save(None)
+            return None
+        if sub.old_secret and time.time() >= sub.rotate_until:
+            sub.old_secret = None
+            self._save(sub)
+        return sub
+
+    async def _allowed(
+        self, owner: IngressIdentity, method: str, sub_id: str | None = None
+    ) -> bool:
+        if self._pep is None or (self.ingress is not None and owner != self.ingress):
+            return False
+        return await self._pep.allows(owner, method, sub_id)
+
+    async def __call__(self, ctx: ServerRequestContext, call_next: CallNext):
+        method = ctx.method
+        if method in ("initialize", "server/discover"):
+            result = await call_next(ctx)
+            if EventPermission.identity(ctx, self.ingress) is not None:
+                result["capabilities"]["events"] = {}
+            return result
+        if (
+            method not in ("events/list", "events/subscribe", "events/unsubscribe")
+            or ctx.request_id is None
+        ):
+            return await call_next(ctx)
+        owner = EventPermission.identity(ctx, self.ingress)
+        if owner is None:
+            raise MCPError(-32003, "Verified ingress required")
+        params = dict(ctx.params or {})
+        params.pop("_meta", None)
+        if method == "events/list":
+            if params not in ({}, {"cursor": None}):
+                raise MCPError(-32602, "Invalid cursor")
+            if not await self._allowed(owner, method):
+                return {"events": []}
+            return {
+                "events": [
+                    {
+                        "name": NAME,
+                        "delivery": ["webhook"],
+                        "description": "A terminal Runtime exception on the isolated Ordivon test Topic.",
+                        "inputSchema": Filter.model_json_schema(),
+                        "payloadSchema": Data.model_json_schema(),
+                    }
+                ]
+            }
+        try:
+            spec = (Subscribe if method == "events/subscribe" else Unsubscribe).model_validate(
+                params
+            )
+            if callback_host(spec.delivery.url) != self._host:
+                raise ValueError("unapproved receiver")
+            if isinstance(spec, Subscribe):
+                signing_key(spec.delivery.secret)
+        except ValueError:
+            raise MCPError(-32602, "Invalid event parameters") from None
+        sub_id = _sub_id(owner, spec.delivery.url)
+        async with self._lock:
+            if not await self._allowed(owner, method, sub_id):
+                raise MCPError(-32003, "Subscription denied")
+            current = self._load()
+            if isinstance(spec, Subscribe):
+                if current and current.id != sub_id:
+                    raise MCPError(-32003, "Subscription denied")
+                return await self._subscribe(owner, sub_id, spec, current)
+            if current and current.id == sub_id:
+                self._save(None)
+            return {}
+
+    async def _subscribe(
+        self, owner: IngressIdentity, sub_id: str, spec: Subscribe, current: Subscription | None
+    ):
+        key = spec.delivery.secret
+        verified = current.verified if current else 0
+        if time.time() >= verified + 300:
+            challenge = secrets.token_urlsafe(32)
+            body = _encoded({"type": "verification", "challenge": challenge})
+            headers = signed_headers(
+                sub_id, "msg_verification_" + secrets.token_hex(16), body, [key]
+            )
+            try:
+                async with asyncio.timeout(5):
+                    status, raw = await self._post(spec.delivery.url, body, headers)
+                if not 200 <= status < 300 or len(raw) > 4096:
+                    raise ValueError
+                echo = json.loads(raw)
+                if (
+                    not isinstance(echo, dict)
+                    or not isinstance(echo.get("challenge"), str)
+                    or not hmac.compare_digest(echo["challenge"].encode(), challenge.encode())
+                ):
+                    raise ValueError
+            except TimeoutError, httpcore2.TimeoutException:
+                raise _endpoint_error("timeout") from None
+            except OSError, ValueError, httpcore2.NetworkError, httpcore2.ProtocolError:
+                raise _endpoint_error("challenge_failed") from None
+            verified = time.time()
+        now = time.time()
+        expires = now + min(spec.ttlMs or 3600000, 3600000) / 1000
+        sub = current or Subscription(
+            id=sub_id,
+            principal=owner.principal,
+            issuer=owner.issuer,
+            url=spec.delivery.url,
+            secret=key,
+            expires=expires,
+            verified=verified,
+        )
+        if sub.secret != key:
+            sub.old_secret, sub.secret, sub.rotate_until = sub.secret, key, now + 60
+        sub.verified, sub.expires = verified, expires
+        self._save(sub)
+        return {
+            "id": sub_id,
+            "refreshBefore": _utc(datetime.fromtimestamp(expires, UTC)),
+            "cursor": None,
+            "truncated": False,
+        }
+
+    async def deliver(
+        self, event: Mapping[str, Any], current: Callable[[], Awaitable[bool]] | None = None
+    ) -> dict[str, str]:
+        """Report transport only. At-least-once after a crash; no business acknowledgement."""
+        message = Event.model_validate(event)
+        body = message.encode()
+        digest = hashlib.sha256(body).hexdigest()
+        first = None
+        for delay in (0, 1, 2):
+            if delay:
+                await asyncio.sleep(delay)
+            async with self._lock:
+                sub = self._load()
+                if not sub or (first and sub.id != first):
+                    return {first: "expired"} if first else {}
+                first = sub.id
+                if not await self._allowed(
+                    IngressIdentity(sub.principal, sub.issuer), "events/deliver", sub.id
+                ):
+                    return {sub.id: "denied"}
+                if current is not None and not await current():
+                    return {sub.id: "fenced"}
+                if sub.expires <= time.time():
+                    return {sub.id: "expired"}
+                if previous := sub.accepted.get(message.eventId):
+                    return {sub.id: "duplicate" if previous == digest else "conflict"}
+                keys = [sub.secret]
+                if sub.old_secret and time.time() < sub.rotate_until:
+                    keys.append(sub.old_secret)
+                headers = signed_headers(sub.id, message.eventId, body, keys)
+                try:
+                    async with asyncio.timeout(5):
+                        code, _ = await self._post(sub.url, body, headers)
+                except TimeoutError, httpcore2.TimeoutException:
+                    reason = "timeout"
+                except OSError, httpcore2.NetworkError, httpcore2.ProtocolError:
+                    reason = "network"
+                except ValueError:
+                    return {sub.id: "denied"}
+                else:
+                    if 200 <= code < 300:
+                        sub.accepted[message.eventId] = digest
+                        self._save(sub)
+                        return {sub.id: "accepted"}
+                    reason = f"http_{code}"
+                    if code == 410:
+                        self._save(None)
+                    if code not in (408, 429) and not 500 <= code < 600:
+                        return {sub.id: reason}
+        return {first: reason}
+
+
+async def deliver_claim(
+    bridge: EventBridge,
+    row: Mapping[str, Any],
+    current: Callable[[], Awaitable[bool]] | None = None,
+) -> str:
+    """Closed projection: no lease token, command, log or user text crosses the wire."""
+    stamp = row["timestamp"]
+    result = await bridge.deliver(
+        {
+            "eventId": row["event_id"],
+            "runtimeId": row["runtime_id"],
+            "jobId": row["job_id"],
+            "eventSequence": row["event_sequence"],
+            "topicId": row["topic_id"],
+            "revision": row["revision"],
+            "status": row["status"],
+            "timestamp": stamp.isoformat() if isinstance(stamp, datetime) else stamp,
+        },
+        current,
+    )
+    return next(iter(result.values()), "no_subscription")

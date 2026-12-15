@@ -7,7 +7,13 @@ implementation. Behavior is intentionally unchanged by the extraction.
 
 from __future__ import annotations
 
+import hmac
 import os
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
@@ -22,7 +28,7 @@ from .authzen_authorizer import AuthZenPrincipalAuthorizer
 from .capability_authz import CapabilityAuthorizer, GatewayCapabilityAuthorizationMiddleware
 from .execution_access import require_http_execution_identity
 from .http_ingress_guard import GatewayHTTPIngressGuard
-from .ingress_identity import tool_context_state
+from .ingress_identity import IngressIdentity, tool_context_state
 from .owner_identity import _read_private_secret_file
 from .trusted_operator import TrustedCloudflareOperator
 
@@ -135,6 +141,7 @@ def protect_http_app(
     access_verifier: CloudflareAccessVerifier | None,
     path: str,
     local_bearer_token_file: str | None,
+    event_pilot: bool = False,
 ) -> object:
     if access_verifier is not None or local_bearer_token_file is not None:
         return CloudflareAccessMiddleware(
@@ -142,5 +149,140 @@ def protect_http_app(
             access_verifier,
             protected_path_prefix=path,
             local_bearer_token_file=local_bearer_token_file,
+            event_pilot=event_pilot,
         )
     return app
+
+
+@dataclass(frozen=True)
+class EventPilot:
+    file: Path
+    key: bytes = field(repr=False)
+    host: str
+    bearer: str | None
+    database: tuple[str, int, str, str] | None
+    ingress: IngressIdentity | None = None
+
+
+def event_pilot_from_env() -> EventPilot | None:
+    """Keep the bearer-only pilot distinct from an explicitly pinned CF ingress."""
+    pilot = _bool_env("ORDIVON_GATEWAY_EVENTS_PILOT")
+    shared = _bool_env("ORDIVON_GATEWAY_EVENTS_ON_INGRESS")
+    if pilot and shared:
+        raise RuntimeError("Choose one event ingress")
+    if not (pilot or shared):
+        return None
+
+    def setting(name: str) -> str:
+        return os.environ.get(f"ORDIVON_GATEWAY_{name}", "").strip()
+
+    directory = Path(setting("EVENTS_PILOT_DIR"))
+    key = setting("EVENTS_PILOT_KEY_FILE")
+    host = setting("EVENTS_PILOT_CALLBACK_HOST")
+    pdp = urlsplit(setting("AUTHZEN_EVALUATION_ENDPOINT"))
+    ingress = Path(setting("EVENTS_PILOT_BEARER_FILE"))
+    pg = None
+    socket, port, db, schema = (
+        setting("EVENTS_PILOT_PG_" + name) for name in ("SOCKET", "PORT", "DATABASE", "SCHEMA")
+    )
+    if any((socket, port, db, schema)):
+        if (
+            not re.fullmatch(r"/[A-Za-z0-9_./-]+", socket)
+            or not Path(socket).is_dir()
+            or not re.fullmatch(r"[0-9]{1,5}", port)
+            or not 1 <= int(port) <= 65535
+            or not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", db)
+            or not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", schema)
+            or schema in ("public", "information_schema")
+            or schema.startswith("pg_")
+            or any(name.startswith("PG") for name in os.environ)
+        ):
+            raise RuntimeError(
+                "Pilot requires explicit socket, port, database and private schema; no PG environment"
+            )
+        pg = (socket, int(port), db, schema)
+
+    if (
+        not sys.platform.startswith("linux")
+        or setting("TRANSPORT") != "streamable-http"
+        or setting("HOST") != "127.0.0.1"
+        or not setting("AUTHZEN_BEARER_TOKEN_FILE")
+        or pdp.scheme != "https"
+        or pdp.hostname != "127.0.0.1"
+        or pdp.username is not None
+        or pdp.password is not None
+        or not directory.is_absolute()
+        or not directory.is_dir()
+        or directory.is_symlink()
+        or directory.stat().st_uid != os.geteuid()
+        or directory.stat().st_mode & 0o077
+        or not key
+        or not (
+            re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.invalid", host)
+            or (pg is not None and host == "connectors.api.openai.com")
+        )
+    ):
+        raise RuntimeError(
+            "Events need loopback HTTP, local HTTPS PDP, private directory and approved receiver"
+        )
+    secret = _read_private_secret_file(key, "Gateway Events pilot key")
+    policy_path = Path(setting("AUTHZEN_BEARER_TOKEN_FILE"))
+    policy = _read_private_secret_file(str(policy_path), "Gateway AuthZEN bearer token")
+    file = directory / "subscriptions.bin"
+    if (
+        not secret.isascii()
+        or not policy.isascii()
+        or hmac.compare_digest(secret, policy)
+        or file in (Path(key), policy_path)
+    ):
+        raise RuntimeError("Event state and policy require separate credentials")
+    if shared:
+        principal = setting("EVENTS_CF_PRINCIPAL")
+        issuer = setting("CF_ACCESS_ISSUER").rstrip("/")
+        if (
+            not setting("PUBLIC_ORIGIN")
+            or not _bool_env("ORDIVON_GATEWAY_TRUST_CF_ACCESS")
+            or not issuer.startswith("https://")
+            or not setting("CF_ACCESS_AUDIENCE")
+            or not re.fullmatch(r"principal:cf-access:[0-9a-f]{64}", principal)
+            or setting("EVENTS_PILOT_BEARER_FILE")
+            or host != "connectors.api.openai.com"
+            or pg is None
+        ):
+            raise RuntimeError("Shared Events require a pinned Cloudflare identity and private PG")
+        if local := setting("LOCAL_BEARER_TOKEN_FILE"):
+            if Path(local) == file or hmac.compare_digest(
+                secret.encode(), _read_private_secret_file(local, "local service bearer").encode()
+            ):
+                raise RuntimeError("Event state must be separate from local ingress")
+        return EventPilot(
+            file, secret.encode("ascii"), host, None, pg, IngressIdentity(principal, issuer)
+        )
+
+    if (
+        setting("EVENTS_CF_PRINCIPAL")
+        or setting("PUBLIC_ORIGIN")
+        or _bool_env("ORDIVON_GATEWAY_TRUST_CF_ACCESS")
+        or setting("LOCAL_BEARER_TOKEN_FILE")
+        or ingress.parent != directory
+        or not ingress.is_file()
+        or ingress.is_symlink()
+        or ingress.stat().st_mode & 0o077
+        or ingress.stat().st_uid != os.geteuid()
+        or ingress.name == "subscriptions.bin"
+        or ingress == Path(key)
+        or ingress == Path(setting("AUTHZEN_BEARER_TOKEN_FILE"))
+    ):
+        raise RuntimeError("Events pilot requires a dedicated private bearer and no public origin")
+    bearer = _read_private_secret_file(str(ingress), "Gateway Events pilot bearer")
+    if (
+        len(bearer) < 32
+        or not bearer.isascii()
+        or any(ch.isspace() for ch in bearer)
+        or hmac.compare_digest(bearer, policy)
+        or hmac.compare_digest(bearer, secret)
+    ):
+        raise RuntimeError(
+            "Pilot ingress, verification, state and policy require separate credentials"
+        )
+    return EventPilot(file, secret.encode("ascii"), host, str(ingress), pg)

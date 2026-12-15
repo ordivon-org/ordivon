@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from importlib.metadata import version as package_version
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import uvicorn
 from mcp.server import MCPServer
@@ -47,6 +47,7 @@ from .security import (
     CapabilityAuthorizer,
     GatewayAuditMiddleware,
     TrustedCloudflareOperator,
+    event_pilot_from_env,
     install_tool_security,
     require_release_access,
 )
@@ -83,6 +84,10 @@ ArtifactOffset = Annotated[StrictInt, Field(json_schema_extra={"minimum": 0})]
 ArtifactSize = Annotated[
     StrictInt, Field(json_schema_extra={"minimum": 1, "maximum": MAX_ARTIFACT_BYTES})
 ]
+
+
+if TYPE_CHECKING:
+    from .transport.mcp_events import EventBridge
 
 
 async def _owner_boundary(call) -> Any:
@@ -360,23 +365,26 @@ def build_server(
     protect_artifact_reads: bool = False,
     require_http_execution_identity: bool = False,
     trusted_operator: TrustedCloudflareOperator | None = None,
+    events: EventBridge | None = None,
 ) -> MCPServer:
     gateway = service or GatewayService(McpOwnerCaller.from_env())
 
     @asynccontextmanager
     async def gateway_lifespan(_server):
         try:
-            yield {}
+            async with events.running() if events is not None else nullcontext():
+                yield {}
         finally:
             close = getattr(gateway, "aclose", None)
             if callable(close):
                 await close()
 
+    events_only = events is not None and events.ingress is None
     server = MCPServer(
         "ordivon-gateway",
         version=package_version("ordivon-gateway"),
         lifespan=gateway_lifespan,
-        tools=_bound_tools(gateway, require_http_execution_identity),
+        tools=[] if events_only else _bound_tools(gateway, require_http_execution_identity),
     )
     server.middleware.append(GatewayAuditMiddleware())
     install_tool_security(
@@ -386,6 +394,13 @@ def build_server(
         require_http_execution_identity=require_http_execution_identity,
         trusted_operator=trusted_operator,
     )
+
+    if events is not None:
+        if not require_http_execution_identity or capability_authorizer is None:
+            raise ValueError("MCP Events requires verified HTTP and delegated authorization")
+        server.middleware.append(events.bind(capability_authorizer))
+        if events_only:
+            return server
 
     @server.tool(
         name="system.describe",
@@ -471,13 +486,22 @@ def _reject_retired_worker_database_config() -> None:
 def main() -> None:
     _reject_retired_worker_database_config()
     transport = os.environ.get("ORDIVON_GATEWAY_TRANSPORT", "stdio")
-    gateway = GatewayService(McpOwnerCaller.from_env())
+    events = None
+    if config := event_pilot_from_env():
+        from .transport.mcp_events import EventBridge
+
+        events = EventBridge(
+            config.file, config.key, config.host, database=config.database, ingress=config.ingress
+        )
+    pilot = config is not None and config.ingress is None
+    gateway = GatewayService(McpOwnerCaller({}) if pilot else McpOwnerCaller.from_env())
     server = build_server(
         gateway,
         capability_authorizer=_capability_authorizer_from_env(),
         protect_artifact_reads=(transport == "streamable-http"),
         require_http_execution_identity=(transport == "streamable-http"),
         trusted_operator=_trusted_operator_from_env(),
+        events=events,
     )
     if transport == "stdio":
         server.run()
@@ -495,7 +519,9 @@ def main() -> None:
 
     public_origin = os.environ.get("ORDIVON_GATEWAY_PUBLIC_ORIGIN")
     access_verifier = _access_verifier_from_env()
-    local_bearer_token_file = os.environ.get("ORDIVON_GATEWAY_LOCAL_BEARER_TOKEN_FILE")
+    local_bearer_token_file = (
+        config.bearer if pilot else os.environ.get("ORDIVON_GATEWAY_LOCAL_BEARER_TOKEN_FILE")
+    )
     if local_bearer_token_file is not None:
         local_bearer_token_file = local_bearer_token_file.strip() or None
     app = build_http_app(
@@ -505,6 +531,7 @@ def main() -> None:
         public_origin=public_origin,
         access_verifier=access_verifier,
         local_bearer_token_file=local_bearer_token_file,
+        event_pilot=pilot,
     )
     uvicorn.run(app, host=host, port=port, log_level="info")
 

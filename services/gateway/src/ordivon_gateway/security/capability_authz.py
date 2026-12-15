@@ -15,7 +15,7 @@ from .authorization_targets import (
     CapabilityAuthorizationTargetError,
     resolve_authorization_target,
 )
-from .ingress_identity import identity_from_state, request_state
+from .ingress_identity import IngressIdentity, identity_from_state, request_state
 from .trusted_operator import TrustedCloudflareOperator
 
 
@@ -133,6 +133,31 @@ class GatewayCapabilityAuthorizationMiddleware:
         # native owner checks and the canonical request target still apply.
         if self._trusted_operator is not None and self._trusted_operator.allows(state):
             return await _forward_bound_public_tool(ctx, call_next, tool_name, arguments)
+        rejection = await self.authorize_target(
+            principal=principal,
+            issuer=issuer,
+            capability=capability,
+            resource=resource,
+            tool_name=tool_name,
+            arguments=arguments,
+            state=state,
+        )
+        if rejection is not None:
+            return rejection
+        return await _forward_bound_public_tool(ctx, call_next, tool_name, arguments)
+
+    async def authorize_target(
+        self,
+        *,
+        principal: str,
+        issuer: str,
+        capability: str,
+        resource: dict[str, Any],
+        tool_name: str,
+        arguments: Mapping[str, Any],
+        state: Mapping[str, Any],
+    ) -> CallToolResult | None:
+        """Validate delegated Security evidence; a permit confers only this exact target."""
         if self._authorizer is None:
             return _error(
                 "CAPABILITY_AUTHZ_UNAVAILABLE",
@@ -214,7 +239,7 @@ class GatewayCapabilityAuthorizationMiddleware:
                         "Interactive Principal ALLOW omitted valid AuthZEN evidence.",
                         capability=capability,
                     )
-            return await _forward_bound_public_tool(ctx, call_next, tool_name, arguments)
+            return None
         if outcome == "STEP_UP":
             return _error(
                 "CAPABILITY_AUTHZ_STEP_UP_REQUIRED",
@@ -232,3 +257,47 @@ class GatewayCapabilityAuthorizationMiddleware:
             "Security capability authorization returned an unknown outcome.",
             capability=capability,
         )
+
+
+class EventPermission:
+    """Use the delegated PEP even for an operator: background sends have no live session."""
+
+    def __init__(
+        self, authorizer: CapabilityAuthorizer, name: str, topic_id: str, callback_host: str
+    ):
+        self._pep = GatewayCapabilityAuthorizationMiddleware(authorizer)
+        self._name = name
+        self._topic = topic_id
+        self._host = callback_host
+
+    @staticmethod
+    def identity(
+        ctx: ServerRequestContext, ingress: IngressIdentity | None = None
+    ) -> IngressIdentity | None:
+        state = request_state(ctx)
+        owner = identity_from_state(state)
+        if ingress is not None and (
+            owner != ingress
+            or state.get("ordivon_access_verified_by_gateway") != "cloudflare_access_jwt"
+        ):
+            return None
+        return owner
+
+    async def allows(self, owner: IngressIdentity, method: str, sub_id: str | None) -> bool:
+        attrs = {
+            "name": self._name,
+            "topicId": self._topic,
+            "subscriptionId": sub_id,
+            "operation": method,
+            "callbackHost": self._host,
+        }
+        rejection = await self._pep.authorize_target(
+            principal=owner.principal,
+            issuer=owner.issuer,
+            capability="gateway.attention-events",
+            resource={"type": "ordivon.attention-events", "id": self._topic, "properties": attrs},
+            tool_name=method,
+            arguments=attrs,
+            state={},
+        )
+        return rejection is None

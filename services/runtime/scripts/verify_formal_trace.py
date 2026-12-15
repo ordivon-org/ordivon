@@ -738,7 +738,16 @@ def _native_libtest_depfile_receipt(executable: Path, source_head: str) -> dict[
             "packaging/systemd/ordivon-runtime-pg-release-dispatch.service",
         }
         if (
-            not (relative.startswith("crates/") or relative in packaged_dispatcher_units)
+            not (
+                relative.startswith("crates/")
+                or relative in packaged_dispatcher_units
+                # Match the exact source-relative include_str! spelling, not
+                # arbitrary aliases of the shared Runtime wake migration.
+                or name == (
+                    "crates/ordivon-runtime-core/src/pg_admission/live_pg_tests/"
+                    "../../../../../sql/pg_wake_v1.sql"
+                )
+            )
             or not absolute.is_file()
             or absolute.is_symlink()
         ):

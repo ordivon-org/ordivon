@@ -231,6 +231,29 @@ async def verify_ordinary_adapter(
     reason="requires explicit disposable native PostgreSQL/PG Runtime integration opt-in",
 )
 def test_actual_gateway_to_native_pg_mcp_job_and_artifact() -> None:
+    with_owner(wake=False)
+
+
+@pytest.mark.skipif(
+    not os.getenv("ORDIVON_GATEWAY_PG_E2E_BINARY"),
+    reason="requires explicit isolated PG18 + Runtime binary",
+)
+def test_native_wake_transport() -> None:
+    with_owner(wake=True)
+
+
+@pytest.mark.skipif(
+    not (
+        os.getenv("ORDIVON_GATEWAY_PG_E2E_BINARY")
+        and os.getenv("ORDIVON_GATEWAY_PG_E2E_HOST_PYTHON")
+    ),
+    reason="requires isolated PG18, Runtime binary and locked Host Python",
+)
+def test_native_wake_producer() -> None:
+    with_owner(wake=True, producer=True)
+
+
+def with_owner(*, wake: bool, producer: bool = False) -> None:
     binary = Path(os.environ["ORDIVON_GATEWAY_PG_E2E_BINARY"]).resolve(strict=True)
     assert binary.is_file()
     source_root = Path(__file__).resolve().parents[2]
@@ -244,7 +267,9 @@ def test_actual_gateway_to_native_pg_mcp_job_and_artifact() -> None:
     assert runner.is_file()
 
     root = Path(tempfile.mkdtemp(prefix="ordivon-gateway-pg-e2e-", dir="/var/tmp"))
-    root.chmod(0o777)
+    root.chmod(0o700 if wake else 0o777)
+    if wake and os.geteuid() == 0:
+        os.chown(root, 65534, 65534)
     pg_started = False
     server = None
 
@@ -635,6 +660,16 @@ def test_actual_gateway_to_native_pg_mcp_job_and_artifact() -> None:
                 },
             )
             assert workspace["workspaceId"] == "ws-gateway-native"
+            if producer:
+                from pg_runtime_owner_cases.wake_producer import verify_producer
+
+                await verify_producer(gateway, caller, root, source_root, psql)
+                return
+            if wake:
+                from pg_runtime_owner_cases.wake import verify_wake
+
+                await verify_wake(gateway, root, source_root, psql)
+                return
             if contained_cutover:
                 await verify_contained_profile(gateway, discovered, psql)
                 return

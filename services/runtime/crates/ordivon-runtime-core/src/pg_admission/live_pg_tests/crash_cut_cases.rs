@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 // A session lock held by the fixture blocks the deferred trigger at COMMIT.
 // The second advisory key is the actual fixture backend PID, not a fixed
 // cross-test lock. Only the writer PID created by this test is terminated.
-fn interrupt_commit<T: Send>(
+pub(super) fn interrupt_commit<T: Send>(
     scratch: &mut Scratch,
     dsn: &str,
     event: &str,

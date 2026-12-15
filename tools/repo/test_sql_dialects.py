@@ -253,6 +253,9 @@ class SQLDialectBoundaryTests(unittest.TestCase):
         self.assertEqual(classify(POSTGRESQL_RUNTIME_ARTIFACT_INDEX), "postgresql")
         self.assertEqual(classify("services/runtime/crates/ordivon-runtime-core/sql/pg_workspace_claim_r1.sql"), "postgresql")
         self.assertEqual(classify("services/runtime/sql/pg_resource_scheduler_v1.sql"), "postgresql")
+        self.assertEqual(classify("services/runtime/sql/pg_wake_v1.sql"), "postgresql")
+        self.assertEqual(classify("services/runtime/sql/pg_wake_pilot_v1.sql"), "postgresql")
+        self.assertIsNone(classify("services/runtime/sql/pg_wake_unreviewed.sql"))
         self.assertEqual(classify("catalogs/capabilities/ele/schema.sql"), "postgresql")
 
     @staticmethod
@@ -329,6 +332,32 @@ class SQLDialectBoundaryTests(unittest.TestCase):
         }.items():
             with self.subTest(case=case):
                 self.assertTrue(pg_runtime_ddl_structure_issues(name, mutant))
+
+    def test_pg_wake_native_ast(self):
+        try:
+            from pglast import parse_sql
+        except ImportError:
+            self.skipTest("pinned PostgreSQL parser is exercised by repo:sql:verify")
+        for suffix in ("v1", "pilot_v1"):
+            path = f"services/runtime/sql/pg_wake_{suffix}.sql"
+            sql = (ROOT / path).read_text(encoding="utf-8")
+            parsed = parse_sql(sql)
+            self.assertEqual(pg_runtime_ddl_structure_issues(path, parsed), [])
+            for case, changed in {
+                "incomplete": parsed[:-1],
+                "rollback": parsed[:-1] + parse_sql("ROLLBACK"),
+                "extra": parsed[:-1] + parse_sql("SELECT 1") + parsed[-1:],
+                "grant": parse_sql(sql.replace("REVOKE ", "GRANT ").replace(" FROM PUBLIC", " TO PUBLIC")),
+                "wrong grantee": parse_sql(sql.replace("FROM PUBLIC", "FROM CURRENT_USER")),
+                "schema wide": parsed[:-2] + parse_sql(
+                    "REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC"
+                ) + parsed[-1:],
+                "different function": parse_sql(sql.replace("wake_claim(", "another(")
+                                                 if suffix == "v1" else sql.replace("wake_pilot_claim(", "another(")),
+                "replace": parse_sql(sql.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1)),
+            }.items():
+                with self.subTest(path=path, case=case):
+                    self.assertTrue(pg_runtime_ddl_structure_issues(path, changed))
 
     def test_pg_runtime_artifact_index_online_ast_rejects_mutations(self):
         row = self._pg_ast_statement
