@@ -29,6 +29,7 @@ from .contracts import (
     ReadQuery,
     ReadReceiptQuery,
     ReadSelection,
+    ReleaseOperation,
     RoutingOperation,
     RuntimeReleaseAdmission,
     RuntimeReleaseProjection,
@@ -438,7 +439,14 @@ def build_server(
         not execution authority. No other Owner or operation can be selected."""
         return await _owner_boundary(gateway.skills_call(operation, arguments))
 
-    @server.tool(name="runtime.release.apply")
+    release_apply = ReleaseOperation(effects=("execute",))
+    release_read = ReleaseOperation(effects=release_apply.readback.effects)
+
+    @server.tool(
+        name=release_apply.readback.originalTool,
+        annotations=ToolAnnotations(read_only_hint=False),
+        meta={"org.ordivon/operation": release_apply.model_dump(mode="json")},
+    )
     async def runtime_release_apply(
         requestId: str,
         workspaceId: str,
@@ -447,11 +455,15 @@ def build_server(
         expectedToolCount: int,
         ctx: Context = None,
     ) -> RuntimeReleaseAdmission:
+        """Request a Linux Runtime release. Save the original requestId before calling.
+        After response loss use runtime.release.get with that requestId and the same
+        Gateway identity. Never substitute the native clientRequestId or resubmit to poll.
+        """
         # Release admission policy belongs to Security; Runtime still owns the effect.
         require_release_access(
             ctx, require_http_execution_identity, capability_authorizer, trusted_operator
         )
-        scoped = _verified_execution_request_id(requestId, "runtime.release.linux", ctx)
+        scoped = _verified_execution_request_id(requestId, release_apply.capability, ctx)
         return await _owner_boundary(
             gateway.runtime_release_apply(
                 request_id=scoped,
@@ -462,12 +474,18 @@ def build_server(
             )
         )
 
-    @server.tool(name="runtime.release.get")
+    @server.tool(
+        name=release_read.readback.tool,
+        annotations=ToolAnnotations(read_only_hint=True),
+        meta={"org.ordivon/operation": release_read.model_dump(mode="json")},
+    )
     async def runtime_release_get(requestId: str, ctx: Context = None) -> RuntimeReleaseProjection:
-        # The same original principal-scoped key must be used after response
-        # loss; no new release request, retry or operational preflight here.
+        """Read a Gateway release using the original runtime.release.apply requestId
+        and the same Gateway identity. For a direct Runtime release use its native
+        release.get. The native clientRequestId is not a Gateway lookup key.
+        """
         _require_http_execution_identity(ctx)
-        scoped = _verified_execution_request_id(requestId, "runtime.release.linux", ctx)
+        scoped = _verified_execution_request_id(requestId, release_read.capability, ctx)
         return await _owner_boundary(gateway.runtime_release_get(request_id=scoped))
 
     register_host_tools(server, gateway, _owner_boundary, _owner_error_result)
