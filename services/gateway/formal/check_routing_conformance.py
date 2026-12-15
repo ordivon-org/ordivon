@@ -121,12 +121,53 @@ def explore() -> dict[str, int]:
         else:
             raise AssertionError(f"malformed reference admitted: {malformed!r}")
 
-    assert rejected > 0 and admitted > 0
+    # Each executable capability is present or absent, with an optional
+    # second name for Linux. Release shares that endpoint but never counts
+    # as an execution route. Test every original capability and omission.
+    public = ("execution.linux", "execution.windows", "execution.harness")
+    endpoints = ("runtime.linux", "runtime.windows", "runtime.harness")
+    alias = replace(linux, capability="execution.study")
+    choices_by_name = [
+        (default[name], endpoint) for name, endpoint in zip(public, endpoints, strict=True)
+    ]
+    choices_by_name.append((alias, "runtime.linux"))
+    recovered = refused = 0
+    for bits in product((False, True), repeat=len(choices_by_name)):
+        proposal = {"runtime.release.linux": default["runtime.release.linux"]}
+        expected_endpoints = {}
+        for enabled, (route, endpoint) in zip(bits, choices_by_name, strict=True):
+            if enabled:
+                proposal[route.capability] = route
+                expected_endpoints[route.capability] = endpoint
+        selected = GatewayService(caller, routes=proposal)._routes
+        for endpoint, original in product(
+            endpoints, (*public, alias.capability, "runtime.release.linux", None)
+        ):
+            match = [
+                name
+                for name, target in expected_endpoints.items()
+                if target == endpoint and original in (None, name)
+            ]
+            ref = format_execution_ref(endpoint, "job-1")
+            try:
+                chosen, job = routing_module.bind_operation(selected, ref, original)
+            except GatewayError:
+                assert len(match) != 1, "unambiguous original route refused"
+                refused += 1
+            else:
+                assert (
+                    match == [chosen.capability] and chosen.owner_id == endpoint and job == "job-1"
+                )
+                recovered += 1
+
+    assert rejected > 0 and admitted > 0 and recovered > 0 and refused > 0
     return {
         "route_maps": explored,
         "admitted": admitted,
         "rejected": rejected,
         "roundtrips": references,
+        "operation_matches": recovered,
+        "operation_rejections": refused,
     }
 
 

@@ -25,23 +25,26 @@ from ..logic.capability_projection import (
 )
 from ..logic.execution_refs import GatewayError
 from ..logic.host_tool_contracts import host_read_transport_route
-from ..logic.owner_protocol import OwnerToolCaller, _configuration_error, _configured
+from ..logic.owner_protocol import OwnerToolCaller, transport_configuration
 from ..logic.readiness_confirmation import (
     annotate_unclassified_payload_drift,
     compare_readiness_observations,
     status_probe_owners,
 )
 from ..logic.readiness_inquiry import project_readiness_inquiry
+from ..logic.routing import Routes
 from ..logic.runtime_status import valid_runtime_status_envelope, valid_runtime_target_inventory
 from .owner_observation import OwnerStatusObserver, OwnerStatusResult
 
-_OWNER_ROLES = {
-    "runtime.linux": "physical execution owner",
-    "runtime.windows": "physical execution owner",
-    "runtime.harness": "issuer-fenced execution profile of the Linux Runtime owner",
-    "host": "external semantic continuity owner",
-    "skills": "procedural Skill discovery and exact binding owner",
-}
+# Wire key "owners" is retained for V1 clients. These roles describe
+# transports, including a second identity on the same physical Runtime.
+_TRANSPORT_ROLES = (
+    ("runtime.linux", "Linux Runtime execution endpoint"),
+    ("runtime.windows", "Windows Runtime execution endpoint"),
+    ("runtime.harness", "Harness issuer profile on the Linux Runtime endpoint"),
+    ("host", "Host continuity endpoint"),
+    ("skills", "Skills discovery endpoint (advisory)"),
+)
 
 
 class CapabilityCatalog:
@@ -54,7 +57,7 @@ class CapabilityCatalog:
     def __init__(
         self,
         caller: OwnerToolCaller,
-        routes: dict[str, CapabilityRoute],
+        routes: Routes,
         projection_timeout_seconds: float,
     ) -> None:
         self._caller = caller
@@ -82,16 +85,16 @@ class CapabilityCatalog:
                 owner_id=owner_id,
                 role=role,
                 configured=(
-                    _configured(self._caller, "host")
+                    transport_configuration(self._caller, "host").configured
                     or (
                         host_read_transport_route(self._caller) == "host.read"
-                        and _configured(self._caller, "host.read")
+                        and transport_configuration(self._caller, "host.read").configured
                     )
                     if owner_id == "host"
-                    else _configured(self._caller, owner_id)
+                    else transport_configuration(self._caller, owner_id).configured
                 ),
             )
-            for owner_id, role in _OWNER_ROLES.items()
+            for owner_id, role in _TRANSPORT_ROLES
         ]
         capabilities = set(self._routes)
         return SystemDescription(
@@ -114,23 +117,24 @@ class CapabilityCatalog:
         return projection
 
     async def _observe_routes(
-        self, selected: list[CapabilityRoute]
+        self, selected: list[CapabilityRoute], *, observer: OwnerStatusObserver | None = None
     ) -> tuple[CapabilityProjection, dict[str, OwnerStatusResult], str]:
         # A search can restrict observations to matching routes before any I/O.
         # Normalize order independently from search ranking for stable digests.
         selected = sorted(selected, key=lambda route: route.capability)
         # One observation context per describe request: no global status cache.
-        observer = OwnerStatusObserver(self._caller, self._projection_timeout_seconds)
+        if observer is None:
+            observer = OwnerStatusObserver(self._caller, self._projection_timeout_seconds)
         runtime_description = observer.runtime_description
 
         async def execution_descriptor(route: CapabilityRoute) -> CapabilityDescriptor:
-            configured = _configured(self._caller, route.owner_id)
+            configured = observer.configuration(route.owner_id).configured
             if not configured:
                 return project_execution_capability(
                     route,
                     configured_at_gateway=False,
                     owner_response=None,
-                    configuration_error=_configuration_error(self._caller, route.owner_id),
+                    configuration_error=observer.configuration(route.owner_id).error,
                 )
             response, error = await runtime_description(route.owner_id)
             return project_execution_capability(
@@ -153,7 +157,7 @@ class CapabilityCatalog:
         async with asyncio.TaskGroup() as probes:
             for owner_id in sorted(runtime_owners):
                 probes.create_task(runtime_description(owner_id))
-            if needs_host and _configured(self._caller, host_status_route):
+            if needs_host and observer.configuration(host_status_route).configured:
                 host_probe = probes.create_task(
                     observer.observe(
                         host_status_route, "host.status", status_arguments("host.status")
@@ -167,7 +171,7 @@ class CapabilityCatalog:
                 continue
 
             if route.category == "release":
-                owner_configured = _configured(self._caller, route.owner_id)
+                owner_configured = observer.configuration(route.owner_id).configured
                 response, error = (
                     await runtime_description(route.owner_id) if owner_configured else (None, None)
                 )
@@ -177,7 +181,7 @@ class CapabilityCatalog:
                         configured_at_gateway=owner_configured,
                         owner_response=response,
                         observation_error=error,
-                        configuration_error=_configuration_error(self._caller, route.owner_id)
+                        configuration_error=observer.configuration(route.owner_id).error
                         if not owner_configured
                         else None,
                     )
@@ -185,9 +189,10 @@ class CapabilityCatalog:
                 continue
 
             if route.capability == "continuity.external":
-                configured = _configured(self._caller, host_status_route)
+                transport = observer.configuration(host_status_route)
+                configured = transport.configured
                 available = False
-                error: str | None = None
+                error = transport.error if transport.observed is None else None
                 if host_probe is not None:
                     result, error = host_probe.result()
                     if result is not None:
@@ -221,8 +226,8 @@ class CapabilityCatalog:
                 any_configured = False
                 errors: list[str] = []
                 for owner_id in ("runtime.linux", "runtime.windows"):
-                    if not _configured(self._caller, owner_id):
-                        configuration_error = _configuration_error(self._caller, owner_id)
+                    if not observer.configuration(owner_id).configured:
+                        configuration_error = observer.configuration(owner_id).error
                         if configuration_error is not None:
                             errors.append(f"{owner_id}: {configuration_error}")
                         continue
@@ -320,20 +325,20 @@ class CapabilityCatalog:
             raise GatewayError(f"unknown capability: {capability}")
 
         async def once() -> CapabilityInquiryProjection:
-            projection, observations, host_transport = await self._observe_routes([route])
+            observer = OwnerStatusObserver(self._caller, self._projection_timeout_seconds)
+            projection, observations, host_transport = await self._observe_routes(
+                [route], observer=observer
+            )
             descriptor = projection.capabilities[0]
             # Only explicit inquiries need witnesses and suggested follow-up checks.
             configs = {
-                owner: (_configured(self._caller, owner), _configuration_error(self._caller, owner))
+                owner: observer.configuration(owner)
                 for owner in status_probe_owners(route.category, route.owner_id)
             }
             if "host" in configs:
                 configs["host.write"] = configs["host"]
                 if host_transport == "host.read":
-                    configs["host"] = (
-                        _configured(self._caller, host_transport),
-                        _configuration_error(self._caller, host_transport),
-                    )
+                    configs["host"] = observer.configuration(host_transport)
             inquiry = project_readiness_inquiry(
                 descriptor,
                 route,

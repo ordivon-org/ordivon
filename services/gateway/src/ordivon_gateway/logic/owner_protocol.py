@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from .execution_refs import GatewayError
 
@@ -34,19 +34,26 @@ class OwnerToolCaller(Protocol):
     def is_configured(self, owner_id: str) -> bool: ...
 
 
-def _configured(caller: OwnerToolCaller, owner_id: str) -> bool:
+class TransportConfiguration(NamedTuple):
+    observed: bool | None
+    error: str | None
+
+    @property
+    def configured(self) -> bool:
+        return self.observed is True
+
+
+def transport_configuration(caller: OwnerToolCaller, endpoint: str) -> TransportConfiguration:
+    """A missing or malformed configuration observation is not positive evidence."""
     probe = getattr(caller, "is_configured", None)
-    if callable(probe):
-        return bool(probe(owner_id))
-    return True
-
-
-def _configuration_error(caller: OwnerToolCaller, owner_id: str) -> str | None:
-    probe = getattr(caller, "configuration_error", None)
-    if callable(probe):
-        value = probe(owner_id)
-        return str(value) if value else None
-    return None
+    value = probe(endpoint) if callable(probe) else None
+    if type(value) is not bool:
+        return TransportConfiguration(None, "transport configuration is unobserved")
+    if value:
+        return TransportConfiguration(True, None)
+    explain = getattr(caller, "configuration_error", None)
+    error = explain(endpoint) if callable(explain) else None
+    return TransportConfiguration(False, str(error) if error else None)
 
 
 def _required_str(payload: dict[str, Any], key: str) -> str:

@@ -29,6 +29,7 @@ from .contracts import (
     ReadQuery,
     ReadReceiptQuery,
     ReadSelection,
+    RoutingOperation,
     RuntimeReleaseAdmission,
     RuntimeReleaseProjection,
     SystemDescription,
@@ -129,9 +130,10 @@ def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool)
         includeRequestId: StrictBool = False,
         ctx: Context = None,
     ) -> ExecutionReceipt:
-        """Submit one Owner operation. Preserve capability and requestId for reattachment.
+        """Submit one Runtime operation. Preserve capability and requestId for reattachment.
 
-        Use capability.describe to discover current provider contexts. For
+        Use capability.describe to discover current provider contexts.
+        Omit context for the route default. Explicit strings pass through unchanged. For
         execution.linux and execution.harness, context is a provider-defined string
         (not an object); for execution.windows, context may be a provider-defined
         string or object. Optional budget is the native Runtime execution budget;
@@ -224,7 +226,9 @@ def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool)
         validate_observation_wait(waitMs)
         await _qualify_gateway_operation_ref(gateway, operationRef, capability, requestId, ctx)
         observed = await _owner_boundary(
-            gateway.execution_get(operationRef, event_limit=eventLimit, wait_ms=waitMs)
+            gateway.execution_get(
+                operationRef, capability=capability, event_limit=eventLimit, wait_ms=waitMs
+            )
         )
         if includeRequestId and isinstance(observed, ExecutionObservation):
             return observed.model_copy(update={"request_id": requestId})
@@ -252,7 +256,9 @@ def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool)
         validate_artifact_cursor(offset, maxBytes)
         await _qualify_gateway_operation_ref(gateway, operationRef, capability, requestId, ctx)
         return await _owner_boundary(
-            gateway.artifact_read(operationRef, artifactId, offset=offset, max_bytes=maxBytes)
+            gateway.artifact_read(
+                operationRef, artifactId, capability=capability, offset=offset, max_bytes=maxBytes
+            )
         )
 
     async def execution_cancel(
@@ -270,7 +276,7 @@ def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool)
         if require_http_execution_identity:
             _require_http_execution_identity(ctx)
         await _qualify_gateway_operation_ref(gateway, operationRef, capability, requestId, ctx)
-        return await _owner_boundary(gateway.execution_cancel(operationRef))
+        return await _owner_boundary(gateway.execution_cancel(operationRef, capability=capability))
 
     async def capability_inquire(
         capability: str,
@@ -296,7 +302,7 @@ def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool)
             original = arguments.get("capability")
             if original is not None and "capability" not in invalid:
                 try:
-                    owner = gateway.execution_owner(original)
+                    owner = gateway.execution_endpoint(original)
                     if action != "artifact.read" and original != projection.capability:
                         invalid.add("capability")
                     elif "operationRef" in arguments and "operationRef" not in invalid:
@@ -381,8 +387,13 @@ def build_server(
         trusted_operator=trusted_operator,
     )
 
-    @server.tool(name="system.describe")
+    @server.tool(
+        name="system.describe",
+        annotations=ToolAnnotations(read_only_hint=True),
+        meta={"org.ordivon/operation": RoutingOperation().model_dump(mode="json")},
+    )
     def system_describe() -> SystemDescription:
+        """List routing targets. Configured endpoints grant no execution rights."""
         return gateway.system_describe()
 
     @server.tool(name="capability.describe")

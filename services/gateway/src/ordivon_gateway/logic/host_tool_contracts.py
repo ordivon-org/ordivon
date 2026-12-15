@@ -112,4 +112,4 @@ def host_read_transport_route(caller: object) -> str:
     optional method continue using the original Host endpoint.
     """
     declared = getattr(caller, "has_route", None)
-    return "host.read" if callable(declared) and declared("host.read") else "host"
+    return "host.read" if callable(declared) and declared("host.read") is True else "host"

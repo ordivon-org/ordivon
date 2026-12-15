@@ -22,10 +22,10 @@ from .contracts import (
     RuntimeReleaseProjection,
     SystemDescription,
 )
-from .logic.execution_refs import GatewayError
+from .logic.execution_refs import GatewayError as GatewayError
 from .logic.execution_refs import parse_execution_ref as parse_execution_ref
 from .logic.owner_protocol import OwnerToolCaller
-from .logic.routing import default_routes
+from .logic.routing import execution_route, route_snapshot
 
 SkillOperation = Literal["describe", "list", "search", "resolve", "read"]
 _SKILL_FORWARD_OPERATIONS = frozenset(get_args(SkillOperation)) - {"describe"}
@@ -46,23 +46,15 @@ class GatewayService:
         ):
             raise ValueError("projection_timeout_seconds must be positive finite")
         self._caller = caller
-        self._routes = default_routes() if routes is None else dict(routes)
-        if any(
-            not isinstance(route, CapabilityRoute) or name != route.capability
-            for name, route in self._routes.items()
-        ):
-            raise GatewayError("route identity must match its capability")
+        self._routes = route_snapshot(routes)
         self._catalog = CapabilityCatalog(caller, self._routes, projection_timeout_seconds)
         self._execution_commands = ExecutionCommandMethods(caller, self._routes)
         self._execution_observations = ExecutionObservationMethods(caller, self._routes)
         self._runtime_release = RuntimeReleaseProxy(caller)
         self._host_continuity = HostContinuityAdapter(caller)
 
-    def execution_owner(self, capability: str) -> str:
-        route = self._routes.get(capability)
-        if route is None or route.category != "execution" or route.owner_tool != "workspace.exec":
-            raise GatewayError("unknown execution capability")
-        return route.owner_id
+    def execution_endpoint(self, capability: str) -> str:
+        return execution_route(self._routes, capability).owner_id
 
     async def aclose(self) -> None:
         """Close only process-owned upstream transports, never Owner Jobs."""
@@ -191,25 +183,33 @@ class GatewayService:
         )
 
     async def execution_get(
-        self, operation_ref: str, *, event_limit: int = 10, wait_ms: int = 0
+        self,
+        operation_ref: str,
+        *,
+        capability: str | None = None,
+        event_limit: int = 10,
+        wait_ms: int = 0,
     ) -> ExecutionObservation:
         return await self._execution_observations.execution_get(
-            operation_ref, event_limit=event_limit, wait_ms=wait_ms
+            operation_ref, capability=capability, event_limit=event_limit, wait_ms=wait_ms
         )
 
-    async def execution_cancel(self, operation_ref: str) -> ExecutionReceipt:
-        return await self._execution_commands.execution_cancel(operation_ref)
+    async def execution_cancel(
+        self, operation_ref: str, *, capability: str | None = None
+    ) -> ExecutionReceipt:
+        return await self._execution_commands.execution_cancel(operation_ref, capability=capability)
 
     async def artifact_read(
         self,
         operation_ref: str,
         artifact_id: str,
         *,
+        capability: str | None = None,
         offset: int = 0,
         max_bytes: int = 1_048_576,
     ) -> ArtifactChunk:
         return await self._execution_observations.artifact_read(
-            operation_ref, artifact_id, offset=offset, max_bytes=max_bytes
+            operation_ref, artifact_id, capability=capability, offset=offset, max_bytes=max_bytes
         )
 
     async def social_work_call(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:

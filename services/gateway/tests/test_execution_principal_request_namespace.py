@@ -661,6 +661,9 @@ def test_original_request_text_round_trips_without_json_reinterpretation(request
 
 def test_reuse_public_receipt_and_resolution_only_for_a_unique_visible_read():
     class ReportingOwner(PrincipalScopedOwner):
+        def is_configured(self, endpoint):
+            return endpoint == "runtime.linux"
+
         async def call_tool(self, owner_id, tool_name, arguments):
             if tool_name == "runtime.describe":
                 self.calls.append((owner_id, tool_name, arguments))

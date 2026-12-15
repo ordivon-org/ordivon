@@ -100,7 +100,16 @@ async def verify_issuer_contract(
             if observed.structured_content["terminal"]:
                 break
         assert observed.structured_content["terminal"]
-        assert observed.structured_content["exit_code"] == 0
+        assert observed.structured_content["exit_code"] == 0, {
+            key: observed.structured_content.get(key)
+            for key in (
+                "state",
+                "attempt_state",
+                "execution_disposition",
+                "exit_code",
+                "delivery_disposition",
+            )
+        }
         assert psql(f"SELECT count(*) FROM fresh.jobs WHERE job_id='{actual_job}'").strip() == "1"
         print("R25_SAME_PG_ISSUER_CURRENT_NEW_NATIVE_JOB_ADMITTED")
 
