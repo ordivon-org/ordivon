@@ -265,6 +265,7 @@ depends = ["//services/harness:queue"]
 [tasks."gateway:verify"]
 sources = [
   "./**/*",
+  "../../tools/repo/check_host_gateway_mcp_consumer_surface.py",
 ]
 outputs = []
 cache = { enabled = false }

@@ -2183,6 +2183,39 @@ class ConvergencePlanTests(unittest.TestCase):
         )
         self.assertEqual(security["taskLocalTestConsumers"], ["//services/gateway"])
 
+    def test_gateway_selects_native_python_and_disposable_postgres_inputs(self) -> None:
+        for provider in ("services/host/", "services/harness/"):
+            for item in ("README.md", ".python-version", "mise.toml", "pyproject.toml", "uv.lock", "src/new.py"):
+                with self.subTest(path=provider + item):
+                    plan = MODULE.build_plan(changed_files=[provider + item])
+                    self.assertEqual(plan["queueVerifyTasks"].count("gateway:verify"), 1)
+            for item in ("docs/notes.md", "planning/lego-plan-r1.json", "uv.lock.bak", "src-other/x.py"):
+                with self.subTest(path=provider + item):
+                    plan = MODULE.build_plan(changed_files=[provider + item])
+                    self.assertNotIn("gateway:verify", plan["queueVerifyTasks"])
+                    self.assertIn("//" + provider.rstrip("/"), plan["directOwners"])
+        for path in (
+            "services/host/tests/wake_host.py",
+            "services/host/alembic.ini",
+            "services/host/migrations/versions/new.py",
+            "services/harness/rust-migration/consumer-acceptance/real_pg_fenced_gateway_source.py",
+            "services/harness/rust-migration/consumer-acceptance/real_pg_fenced_gateway_receipt.py",
+            "services/harness/rust-migration/consumer-acceptance/real_pg_fenced_gateway_supersede.py",
+            "tools/repo/check_host_gateway_mcp_consumer_surface.py",
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertEqual(plan["queueVerifyTasks"].count("gateway:verify"), 1)
+        for path in (
+            "services/host/tests/wake_host.py.bak",
+            "services/harness/research/experiment.json",
+            "services/harness/evidence/receipt.json",
+            "tools/repo/check_host_gateway_mcp_consumer_surface.py.bak",
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertNotIn("gateway:verify", plan["queueVerifyTasks"])
+
     def test_gateway_build_only_host_projection_is_directed(self) -> None:
         """The standalone Gateway verifies Host native schemas, not Host product state."""
         for path in (
