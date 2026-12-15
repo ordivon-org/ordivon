@@ -545,7 +545,7 @@ class GatewayObservationSelectionTests(unittest.TestCase):
                                ("services/gateway/formal/GatewayRoutingR1.tla", True),
                                ("services/gateway/mcp-surface.json", False),
                                ("services/harness/src/ordivon_harness/agent_run.py", False),
-                               ("platform/security/README.md", False)):
+                               ("platform/security/services/gateway-authzen/README.md", False)):
             original = MODULE.build_plan(changed_files=[path])
             for extra in ((), (unrelated,)):
                 with self.subTest(extra=extra, path=path):
