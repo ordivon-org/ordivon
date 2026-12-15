@@ -271,9 +271,7 @@ class AuthorityCatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "observation source differs"):
                 catalog.validate_catalog_semantics(catalog.records())
 
-    def test_registration_cli_reuses_same_objects_across_cuts(self):
-        import contextlib
-        import io
+    def test_registration_cli_skips_unmodified_record_trees(self):
         import subprocess
         from unittest.mock import patch
 
@@ -284,15 +282,16 @@ class AuthorityCatalogTests(unittest.TestCase):
         head = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
         ).strip()
-        out = io.StringIO()
         with (
             patch("sys.argv", ["history", "--base", head, "--head", head]),
-            patch.object(history.subprocess, "Popen", wraps=subprocess.Popen) as native,
-            contextlib.redirect_stdout(out),
+            patch.object(history, "read_projections", side_effect=AssertionError),
         ):
             self.assertEqual(history.main(), 0)
-        self.assertIn("existing records", out.getvalue())
-        self.assertLessEqual(native.call_count, 3)
+        with (
+            patch("sys.argv", ["history", "--base", "HEAD", "--head", head]),
+            self.assertRaisesRegex(ValueError, "hexadecimal"),
+        ):
+            history.main()
 
     def test_registration_native_git_failure_and_reuse(self):
         import subprocess
@@ -332,6 +331,16 @@ class AuthorityCatalogTests(unittest.TestCase):
             git("add", ".")
             git("commit", "-qm", "base")
             base = git("rev-parse", "HEAD")
+            (repo / "other").write_text("unrelated", encoding="utf-8")
+            git("add", "other")
+            git("commit", "-qm", "unrelated")
+            unrelated = git("rev-parse", "HEAD")
+            with (
+                patch.object(history, "ROOT", repo),
+                patch("sys.argv", ["history", "--base", base, "--head", unrelated]),
+                patch.object(history, "read_projections", side_effect=AssertionError),
+            ):
+                self.assertEqual(history.main(), 0)
             oid = git("rev-parse", f"HEAD:{history.RECORDS}a.json")
             path.rename(folder / "renamed.json")
             git("add", "-A")
@@ -379,6 +388,12 @@ class AuthorityCatalogTests(unittest.TestCase):
                     ),
                     ["a: registered Authority identity removed"],
                 )
+                deleted = git("rev-parse", "HEAD")
+                with (
+                    patch("sys.argv", ["history", "--base", base, "--head", deleted]),
+                    self.assertRaisesRegex(SystemExit, "identity removed"),
+                ):
+                    history.main()
                 # Physical missing loose object in this disposable fixture.
                 (repo / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
                 with self.assertRaisesRegex(
