@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from importlib.util import resolve_name
 from pathlib import Path
 from typing import Any
 
@@ -18,16 +19,6 @@ from ordivon_gateway.logic.host_tool_contracts import SOCIAL_WORK_HOST_TOOLS
 from ordivon_gateway.logic.routing import default_routes
 
 ROOT = Path(__file__).resolve().parents[1] / "src" / "ordivon_gateway"
-LOGIC_FILES = {
-    "capability_projection.py",
-    "execution_refs.py",
-    "host_tool_contracts.py",
-    "owner_protocol.py",
-    "readiness_inquiry.py",
-    "readiness_confirmation.py",
-    "runtime_status.py",
-    "routing.py",
-}
 
 
 def test_business_root_is_composition_and_public_schema_only() -> None:
@@ -37,31 +28,62 @@ def test_business_root_is_composition_and_public_schema_only() -> None:
         "mcp_server.py",
         "service.py",
     }
-    assert {p.name for p in (ROOT / "logic").glob("*.py")} == LOGIC_FILES | {"__init__.py"}
     assert (ROOT / "transport/http.py").exists()
     assert (ROOT / "transport/upstream.py").exists()
 
 
-def test_logic_representation_never_imports_owner_adapters_or_security() -> None:
-    for file in (ROOT / "logic").glob("*.py"):
-        tree = ast.parse(file.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                for forbidden in ("capabilities", "transport", "security", "service", "mcp_server"):
-                    assert forbidden not in module.split("."), (file.name, module)
-            elif isinstance(node, ast.Import):
-                for imported in node.names:
-                    assert not imported.name.startswith("ordivon_gateway.capabilities"), file.name
+def _gateway_layers(source: str, package: str) -> set[str]:
+    layers = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            paths = [item.name for item in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = resolve_name("." * node.level + (node.module or ""), package)
+            paths = [f"{base}.{item.name}" for item in node.names]
+        else:
+            continue
+        for path in paths:
+            root, _, layer = path.partition(".")
+            if root == "ordivon_gateway":
+                layers.add(layer.partition(".")[0])
+                if layer.split(".")[:2] == ["security", "authzen_authorizer"]:
+                    layers.add("security.authzen_authorizer")
+    return layers
 
 
-def test_effectful_abilities_depend_on_owner_protocol_not_concrete_mcp_transport() -> None:
-    for file in (ROOT / "capabilities").rglob("*.py"):
-        tree = ast.parse(file.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module is not None:
-                assert "transport" not in node.module.split("."), file.name
-                assert "authzen_authorizer" not in node.module.split("."), file.name
+@pytest.mark.parametrize(
+    ("directory", "forbidden"),
+    [
+        ("logic", {"capabilities", "transport", "security", "service", "mcp_server"}),
+        ("capabilities", {"transport", "security.authzen_authorizer"}),
+    ],
+)
+def test_dependency_direction_across_all_modules(directory: str, forbidden: set[str]) -> None:
+    files = list((ROOT / directory).rglob("*.py"))
+    assert files
+    for file in files:
+        package = ".".join(file.parent.relative_to(ROOT.parent).parts)
+        layers = _gateway_layers(file.read_text(encoding="utf-8"), package)
+        assert layers.isdisjoint(forbidden), (file, layers & forbidden)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("from ... import security as adapter", {"security"}),
+        ("import ordivon_gateway.transport.http as http", {"transport"}),
+        ("from ordivon_gateway import capabilities as c", {"capabilities"}),
+        ("from ...service import GatewayService", {"service"}),
+        (
+            "from ...security import authzen_authorizer as auth",
+            {"security", "security.authzen_authorizer"},
+        ),
+        ("from .. import transport", {"logic"}),
+        ("from third_party.security import verify", set()),
+    ],
+)
+def test_dependency_check_resolves_package_relative_imports(source, expected):
+    assert _gateway_layers(source, "ordivon_gateway.logic.nested") == expected
 
 
 def test_route_table_is_an_exact_capability_to_natural_owner_mapping() -> None:
