@@ -45,7 +45,7 @@ def test_gateway_observes_real_text_artifacts_for_next_model_turn() -> None:
     ]
 
 
-@pytest.mark.parametrize("tamper", ("wrong_job", "wrong_operation", "wrong_owner", "zero_progress"))
+@pytest.mark.parametrize("tamper", ("wrong_job", "wrong_operation", "wrong_owner", "wrong_route", "zero_progress"))
 def test_gateway_rejects_artifact_window_not_owned_by_job(tamper: str) -> None:
     client = GatewayTextArtifacts(tamper=tamper)
     factory = _factory(client)

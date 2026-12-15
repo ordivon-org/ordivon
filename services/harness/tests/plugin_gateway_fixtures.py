@@ -280,6 +280,8 @@ class GatewayTextArtifacts(GatewayExecutionFixture):
                 payload["native_id"] = "job-unrelated"
             if self.tamper == "wrong_operation":
                 payload["operation_ref"] = "ordivon-exec:v1:runtime.linux:job-unrelated"
+            if self.tamper == "wrong_route":
+                payload["capability"] = "execution.harness"
             if self.tamper == "wrong_owner":
                 payload["owner_id"] = "runtime.windows"
             if self.tamper == "zero_progress" and artifact_id.endswith(".stdout"):

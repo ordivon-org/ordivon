@@ -6,13 +6,12 @@ import time
 
 from anc_canonical import CanonicalError, JsonValue, validate_digest, validate_json_value
 
-from .gateway_observation import gateway_field, validate_job_outcome
+from .gateway_observation import execution_route, gateway_field, validate_job_outcome
 from .mcp_http_client import HarnessMcpClient
 from .runtime_port import HarnessRuntimeErrorDetail
 
 
-_RUNTIME_OWNERS = ('runtime.linux', 'runtime.windows', 'runtime.harness')
-_RUNTIME_OWNER_TOOLS = {
+_RUNTIME_TOOLS = {
     'execution.submit': ('workspace.exec',),
     'execution.resolve': ('job.list',),
     'execution.get': ('job.observe',),
@@ -65,8 +64,7 @@ class GatewayExecutionRequest:
         ):
             if not value or value != value.strip():
                 raise ValueError(f'Gateway {label} must be non-empty and trimmed')
-        if not self.capability.startswith('execution.'):
-            raise ValueError('Gateway capability must be execution.*')
+        execution_route(self.capability)
         if any(not isinstance(item, str) for item in self.args):
             raise ValueError('Gateway args must be strings')
         if self.context is not None and (not self.context or self.context != self.context.strip()):
@@ -131,13 +129,14 @@ class GatewayExecutionPort:
         self.poll_interval_seconds = poll_interval_seconds
 
     def _call(self, name: str, arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        route = execution_route(arguments.get('capability'), error=GatewayExecutionError)
         is_error, payload = self.client.call_tool(name, arguments)
         if is_error:
             detail = None
             if (
                 isinstance(payload, dict)
-                and payload.get('gatewayOwnerId') in _RUNTIME_OWNERS
-                and payload.get('gatewayOwnerTool') in _RUNTIME_OWNER_TOOLS.get(name, ())
+                and payload.get('gatewayOwnerId') == route.target
+                and payload.get('gatewayOwnerTool') in _RUNTIME_TOOLS.get(name, ())
             ):
                 detail = HarnessRuntimeErrorDetail.from_owner_wire(payload.get('error'))
             raise GatewayExecutionError(
@@ -178,9 +177,16 @@ class GatewayExecutionPort:
             _field(resolution, 'operation_ref', 'operationRef'), 'operationRef'
         )
         native_id = _required_text(_field(resolution, 'native_id', 'nativeId'), 'nativeId')
+        route = execution_route(request.capability)
+        route.check_labels(resolution, error=GatewayExecutionAmbiguous)
+        if not route.matches_job(operation_ref, native_id):
+            raise GatewayExecutionAmbiguous(
+                'Gateway resolution conflicts with original operation identity'
+            ) from error
         return operation_ref, native_id
 
     def execute(self, request: GatewayExecutionRequest) -> GatewayExecutionResult:
+        route = execution_route(request.capability)
         try:
             receipt = self._call('execution.submit', request.submit_arguments())
         except Exception as error:
@@ -190,6 +196,9 @@ class GatewayExecutionPort:
                 _field(receipt, 'operation_ref', 'operationRef'), 'operationRef'
             )
             native_id = _required_text(_field(receipt, 'native_id', 'nativeId'), 'nativeId')
+            route.check_labels(receipt, error=GatewayExecutionError)
+            if not route.matches_job(operation_ref, native_id):
+                raise GatewayExecutionError('Gateway receipt conflicts with operation identity')
 
         last: dict[str, JsonValue] | None = None
         execution_budget = (request.timeout_ms or 60_000) / 1000 + 15.0
@@ -225,6 +234,7 @@ class GatewayExecutionPort:
                     time.sleep(delay)
                 return True
 
+            route.check_labels(last, error=GatewayExecutionError)
             if _field(last, 'operation_ref', 'operationRef') != operation_ref:
                 raise GatewayExecutionError('Gateway observation changed operation identity')
             observed_native = _required_text(
@@ -309,14 +319,9 @@ class GatewayExecutionPort:
         if type(max_bytes) is not int or not 1 <= max_bytes <= 1_048_576:
             raise GatewayExecutionError('Gateway artifact maxBytes must be between 1 and 1048576')
         capability = _required_text(result.capability, 'capability')
-        owner = 'runtime.' + capability.removeprefix('execution.')
+        route = execution_route(capability, error=GatewayExecutionError)
         native_id = _required_text(result.native_id, 'nativeId')
-        if (
-            not capability.startswith('execution.')
-            or owner not in _RUNTIME_OWNERS
-            or ':' in native_id
-            or result.operation_ref != f'ordivon-exec:v1:{owner}:{native_id}'
-        ):
+        if not route.matches_job(result.operation_ref, native_id):
             raise GatewayExecutionError('Gateway stdout operation conflicts with capability or Job')
         stdout = [item for item in result.artifact_ids if item.endswith('.stdout')]
         if len(stdout) != 1:
@@ -348,8 +353,9 @@ class GatewayExecutionPort:
                 raise GatewayExecutionError('Gateway artifact read changed operation identity')
             if _field(payload, 'native_id', 'nativeId') != native_id:
                 raise GatewayExecutionError('Gateway artifact read changed native Job identity')
-            if _field(payload, 'owner_id', 'ownerId') != owner:
+            if _field(payload, 'owner_id', 'ownerId') != route.target:
                 raise GatewayExecutionError('Gateway artifact read changed owner identity')
+            route.check_labels(payload, error=GatewayExecutionError)
             observed_offset = payload.get('offset')
             if type(observed_offset) is not int or observed_offset != offset:
                 raise GatewayExecutionError('Gateway artifact read offset does not match request')
