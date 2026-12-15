@@ -39,6 +39,22 @@ def bound_sequence(
     return cursor["afterSequence"]
 
 
+class _ReferenceDiscovery(TypedDict, closed=True):
+    tool: Literal["space.list", "topic.list", "message.search"]
+    effect: Literal["read"]
+    requiredInputs: list[Literal["spaceRef", "query"]]
+
+
+def _reference_discovery(
+    error: SpaceNotFound | TopicNotFound | MessageNotFound,
+) -> tuple[Literal["space", "topic", "message"], _ReferenceDiscovery]:
+    if isinstance(error, SpaceNotFound):
+        return "space", {"tool": "space.list", "effect": "read", "requiredInputs": []}
+    if isinstance(error, TopicNotFound):
+        return "topic", {"tool": "topic.list", "effect": "read", "requiredInputs": ["spaceRef"]}
+    return "message", {"tool": "message.search", "effect": "read", "requiredInputs": ["query"]}
+
+
 class _TopicResumeReadArguments(TypedDict, closed=True):
     topicRef: str
     afterSequence: TopicContinuation
@@ -87,28 +103,16 @@ def _domain_error_payload(exc: Exception) -> dict[str, object]:
             code="NOT_FOUND",
             resourceKind="actor",
             resourceRef=str(exc),
-            suggestedAction="inspect-owner-inventory",
+            suggestedAction="verify-actor-reference",
         )
-    elif isinstance(exc, SpaceNotFound):
+    elif isinstance(exc, (SpaceNotFound, TopicNotFound, MessageNotFound)):
+        kind, discovery = _reference_discovery(exc)
         payload.update(
             code="NOT_FOUND",
-            resourceKind="space",
+            resourceKind=kind,
             resourceRef=str(exc),
-            suggestedAction="inspect-owner-inventory",
-        )
-    elif isinstance(exc, TopicNotFound):
-        payload.update(
-            code="NOT_FOUND",
-            resourceKind="topic",
-            resourceRef=str(exc),
-            suggestedAction="inspect-owner-inventory",
-        )
-    elif isinstance(exc, MessageNotFound):
-        payload.update(
-            code="NOT_FOUND",
-            resourceKind="message",
-            resourceRef=str(exc),
-            suggestedAction="inspect-owner-inventory",
+            suggestedAction="discover-reference",
+            discovery=discovery,
         )
     elif isinstance(exc, WorkSnapshotPreconditionFailed):
         action = {
@@ -246,7 +250,7 @@ def _project_domain_errors(func):
                 "code": "RESOURCE_EXHAUSTED",
                 "retryable": False,
                 "reason": "generated_coordinate_exhausted",
-                "suggestedAction": "coordinate-owner-wire-version-migration",
+                "suggestedAction": "migrate-coordinate-wire-version",
             }
             raise ToolError(json.dumps(payload, sort_keys=True, separators=(",", ":"))) from None
         except (
