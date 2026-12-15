@@ -297,8 +297,7 @@ def test_root_pytest_lane_uses_native_execution_under_ambient_controls(tmp_path)
     assert "tools/repo/test_verification_properties.py" in lane
     # The R1 lane can place other explicit test files before this file.
     first_test = min(i for i, arg in enumerate(lane) if arg.startswith("tools/repo/test_"))
-    assert all(arg.endswith(".py") or arg == "studies/data-lifecycle/tests"
-               for arg in lane[first_test:])
+    assert all(arg.endswith(".py") for arg in lane[first_test:])
     prefix = lane[:first_test]
     marker = tmp_path / "executed"
     fixture = tmp_path / "test_independent_oracle.py"

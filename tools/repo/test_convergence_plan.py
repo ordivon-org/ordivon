@@ -3294,6 +3294,57 @@ class OwnerSelectorFailClosedRegression(unittest.TestCase):
 
 
 
+class ScopedStudyAndCatalogTests(unittest.TestCase):
+    def test_lifecycle_evidence_selects_its_native_consumer_once(self):
+        prefix = "studies/data-lifecycle/"
+        task = "//packages/data:verify"
+        for path in (
+            "data-lifecycle-census-r99.json",
+            "evidence/temporal-evolution-r1/revision-ledger.json",
+            "evidence/github-pilot-r1/source/acquisition-policy.json",
+            "evidence/preservation-r1/ndsa-2.1-assessment.json",
+            "evidence/data-products-r1/product-provenance.prov.jsonld",
+            "evidence/data-products-r2/federated-catalog.dcat.jsonld",
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[prefix + path, prefix + path + ".bak"])
+                self.assertEqual(plan["queueVerifyTasks"].count(task), 1)
+                self.assertNotIn(task, MODULE.build_plan(
+                    changed_files=[prefix + path + ".bak"]
+                )["queueVerifyTasks"])
+
+    def test_candidate_references_keep_exact_catalog_checks(self):
+        task = "capability-catalog:verify"
+        for path in (
+            ".agents/skills/skill-supply-chain-audit/SKILL.md",
+            "catalogs/knowledge/lessons/worktrunk-workspace-native-git-r1.md",
+            "packages/composition/docs/SUCCESSOR_CONTRACT_R1.md",
+            "platform/workstation/workstation/playwright_cli_binding.py",
+            "services/runtime/crates/ordivon-runtime-core/src/universal/workspace/records.rs",
+            "profiles/research/tool-qualification/TOOL_QUALIFICATION_R1.md",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(MODULE.build_plan(changed_files=[path])["queueVerifyTasks"].count(task), 1)
+                self.assertNotIn(task, MODULE.build_plan(changed_files=[path + ".bak"])["queueVerifyTasks"])
+
+    def test_no_duplicate_study_and_catalog_test_lane_in_root(self):
+        root = MODULE.ROOT_TASKS_PATH
+        tasks = tomllib.loads(root.read_text())["tasks"]
+        ci = tasks["repo:ci"]["run"]
+        data = tomllib.loads((root.parent / "packages/data/mise.toml").read_text())["tasks"]["verify"]["run"]
+        catalog = tasks["capability-catalog:verify"]["run"]
+        for path in ("studies/data-lifecycle/tests", "catalogs/capabilities/tests", "worktrunk-candidate-"):
+            self.assertNotIn(path, ci)
+        self.assertIn("studies/data-lifecycle/tests", data)
+        self.assertIn("catalogs/capabilities/tests", catalog)
+        self.assertIn("check-jsonschema --schemafile", catalog)
+        self.assertIn("check_external_candidate_references.py", catalog)
+        for path in ("services/host/src/ordivon_host_v2/work_store.py", "services/runtime/README.md"):
+            tasks = MODULE.build_plan(changed_files=[path])["queueVerifyTasks"]
+            self.assertNotIn("capability-catalog:verify", tasks)
+            self.assertNotIn("//packages/data:verify", tasks)
+
+
 class DataProducerToConsumerImpactTests(unittest.TestCase):
     """Protect the actual GitHub owner queue from missed Data consumers."""
 

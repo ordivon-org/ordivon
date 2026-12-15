@@ -2,7 +2,7 @@
 """Check source-cut Git blob and evidence-link identity after JSON Schema validation.
 
 Shape, enum and format checks are delegated to the pinned check-jsonschema provider
-in repo:ci; this script only checks Git and cross-file facts it cannot decide.
+in capability-catalog:verify; this script only checks Git and cross-file facts it cannot decide.
 """
 from __future__ import annotations
 
