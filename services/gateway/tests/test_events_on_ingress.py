@@ -458,3 +458,22 @@ def test_missing_events_pg_directory_requires_root_owned_runtime_anchor(tmp_path
     assert not entrypoint._events_pg_directory(missing)
     root_uid = 0
     assert entrypoint._events_pg_directory(missing)
+
+
+def test_shared_events_selects_only_fixed_runtime_wake_owner(tmp_path, monkeypatch, shared):
+    for name in ("SOCKET", "PORT", "DATABASE", "SCHEMA"):
+        monkeypatch.delenv("ORDIVON_GATEWAY_EVENTS_PILOT_PG_" + name)
+    credential = private(tmp_path / "runtime-wake-owner", b"W" * 32)
+    monkeypatch.setenv("ORDIVON_GATEWAY_EVENTS_PILOT_WAKE_OWNER_BEARER_FILE", credential)
+    config = event_pilot_from_env()
+    assert config is not None
+    assert config.database is None
+    assert config.wake_owner.socket == Path("/run/ordivon-runtime-wake-owner/wake.sock")
+    assert "W" * 32 not in repr(config)
+
+
+def test_shared_events_rejects_ambiguous_wake_backends(tmp_path, monkeypatch, shared):
+    credential = private(tmp_path / "runtime-wake-owner", b"W" * 32)
+    monkeypatch.setenv("ORDIVON_GATEWAY_EVENTS_PILOT_WAKE_OWNER_BEARER_FILE", credential)
+    with pytest.raises(RuntimeError, match="Choose one private event transport"):
+        event_pilot_from_env()

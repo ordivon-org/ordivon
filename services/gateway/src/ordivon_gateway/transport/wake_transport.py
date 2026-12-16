@@ -7,10 +7,11 @@ import os
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
-from psycopg import AsyncConnection, Error, errors
+from psycopg import AsyncConnection, Error, OperationalError, errors
 from psycopg.rows import dict_row
 
 from .mcp_events import EventBridge, TransportUnavailable, deliver_claim
+from .wake_owner_client import WakeOwnerClient, WakeOwnerEndpoint
 
 _log = logging.getLogger(__name__)
 type Database = tuple[str, int, str, str]
@@ -71,25 +72,38 @@ async def connect(config: Database):
         raise
 
 
-async def dispatch(bridge: EventBridge, db: AsyncConnection) -> str:
-    # No consumer means no claim, no lease consumption and no permanent pause.
+async def dispatch(bridge: EventBridge, db: AsyncConnection | WakeOwnerClient) -> str:
+    if isinstance(db, WakeOwnerClient):
+        return await _dispatch(bridge, db.claim, db.current, db.finish)
+
+    async def claim():
+        return await (await db.execute("SELECT * FROM wake_pilot_claim(2)")).fetchone()
+
+    async def current(binding):
+        check = await db.execute("SELECT wake_pilot_current(%s,%s) AS ok", binding)
+        return (await check.fetchone())["ok"] is True
+
+    async def finish(binding, outcome: str) -> bool:
+        result = await db.execute("SELECT wake_pilot_finish(%s,%s,%s) AS ok", (*binding, outcome))
+        return (await result.fetchone())["ok"] is True
+
+    return await _dispatch(bridge, claim, current, finish)
+
+
+async def _dispatch(bridge: EventBridge, claim, check_current, finish) -> str:
+    # Both native transport bindings share the one durable effect sequence.
     if not await bridge.subscribed():
         return "idle"
-    row = await (await db.execute("SELECT * FROM wake_pilot_claim(2)")).fetchone()
+    row = await claim()
     if row is None:
         return "idle"
     binding = row["event_id"], row["lease_token"]
 
-    async def current():
-        check = await db.execute("SELECT wake_pilot_current(%s,%s) AS ok", binding)
-        return (await check.fetchone())["ok"] is True
-
-    async def finish(outcome: str) -> bool:
-        result = await db.execute("SELECT wake_pilot_finish(%s,%s,%s) AS ok", (*binding, outcome))
-        return (await result.fetchone())["ok"] is True
+    async def current() -> bool:
+        return await check_current(binding)
 
     async def begin_send() -> bool:
-        return await finish("send_started")
+        return await finish(binding, "send_started")
 
     # Both claim and send fence are committed before the POST. Never keep a
     # transaction open across a webhook or PDP call, even on cancellation.
@@ -97,7 +111,21 @@ async def dispatch(bridge: EventBridge, db: AsyncConnection) -> str:
         outcome = await deliver_claim(bridge, row, current, begin_send=begin_send)
     if outcome == "fenced":
         return outcome
-    if not await finish(outcome):
+    try:
+        settled = await finish(binding, outcome)
+    except (OperationalError, ConnectionError, TimeoutError) as error:
+        sqlstate = error.sqlstate if isinstance(error, OperationalError) else None
+        if outcome == "accepted" and (
+            sqlstate is None or sqlstate.startswith("08") or sqlstate in ("57P01", "57P02", "57P03")
+        ):
+            # The callback ACK is known; a lost SQL reply says nothing about commit.
+            # The caller still owns connection retirement and backoff.
+            with suppress(Exception):
+                _log.warning(
+                    "wake transport: http_ack_observed settlement_reply_unknown connection_degraded"
+                )
+        raise
+    if not settled:
         # A real callback ACK is still evidence even if the local lease or
         # Topic generation no longer admits recording it.
         return "transport_ack_unsettled" if outcome == "accepted" else "fenced"
@@ -122,7 +150,7 @@ async def _recheck_transport(db: AsyncConnection, schema: str) -> TransportUnava
 
 
 @asynccontextmanager
-async def worker(bridge: EventBridge, config: Database, directory: Path):
+async def worker(bridge: EventBridge, config: Database | WakeOwnerEndpoint, directory: Path):
     """The MCP HTTP manager enters lifespan once; crash recovery belongs to PG."""
     lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -135,13 +163,20 @@ async def worker(bridge: EventBridge, config: Database, directory: Path):
                     try:
                         if db is None or db.closed:
                             bridge.transport_degraded("unavailable")
+                            if isinstance(db, WakeOwnerClient):
+                                with suppress(Exception):
+                                    await db.close()
                             db = None
-                            db = await connect(config)
+                            if isinstance(config, WakeOwnerEndpoint):
+                                db = await WakeOwnerClient.connect(config)
+                                bridge.transport_qualified(db.recheck)
+                            else:
+                                db = await connect(config)
 
-                            async def still_ready(qualified=db):
-                                return await _recheck_transport(qualified, config[3])
+                                async def still_ready(qualified=db, schema=config[3]):
+                                    return await _recheck_transport(qualified, schema)
 
-                            bridge.transport_qualified(still_ready)
+                                bridge.transport_qualified(still_ready)
                             with suppress(Exception):
                                 _log.info("wake transport readiness: ready")
                         result = await dispatch(bridge, db)

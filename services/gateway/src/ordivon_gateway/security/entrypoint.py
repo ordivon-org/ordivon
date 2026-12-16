@@ -20,6 +20,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 
+from ..transport.wake_owner_client import WAKE_OWNER_SOCKET, WakeOwnerEndpoint
 from .access_auth import (
     CloudflareAccessConfig,
     CloudflareAccessMiddleware,
@@ -207,6 +208,7 @@ class EventPilot:
     database: tuple[str, int, str, str] | None
     ingress: IngressIdentity | None = None
     callback_proxy_socket: Path | None = None
+    wake_owner: WakeOwnerEndpoint | None = None
 
 
 def event_pilot_from_env() -> EventPilot | None:
@@ -239,6 +241,11 @@ def event_pilot_from_env() -> EventPilot | None:
     socket, port, db, schema = (
         setting("EVENTS_PILOT_PG_" + name) for name in ("SOCKET", "PORT", "DATABASE", "SCHEMA")
     )
+    owner_file = setting("EVENTS_PILOT_WAKE_OWNER_BEARER_FILE")
+    if owner_file and any((socket, port, db, schema)):
+        raise RuntimeError("Choose one private event transport")
+    if setting("EVENTS_PILOT_WAKE_OWNER_SOCKET") or (owner_file and not shared):
+        raise RuntimeError("Wake Owner uses the fixed private shared-ingress socket")
     if any((socket, port, db, schema)):
         if (
             not re.fullmatch(r"/[A-Za-z0-9_./-]+", socket)
@@ -273,7 +280,7 @@ def event_pilot_from_env() -> EventPilot | None:
         or not key
         or not (
             re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.invalid", host)
-            or (pg is not None and host == "connectors.api.openai.com")
+            or ((pg is not None or owner_file) and host == "connectors.api.openai.com")
         )
     ):
         raise RuntimeError(
@@ -301,14 +308,26 @@ def event_pilot_from_env() -> EventPilot | None:
             or not re.fullmatch(r"principal:cf-access:[0-9a-f]{64}", principal)
             or setting("EVENTS_PILOT_BEARER_FILE")
             or host != "connectors.api.openai.com"
-            or pg is None
+            or (pg is None and not owner_file)
         ):
-            raise RuntimeError("Shared Events require a pinned Cloudflare identity and private PG")
-        if local := setting("LOCAL_BEARER_TOKEN_FILE"):
-            if Path(local) == file or hmac.compare_digest(
-                secret.encode(), _read_private_secret_file(local, "local service bearer").encode()
+            raise RuntimeError("Shared Events require a pinned identity and one private transport")
+        owner = None
+        if owner_file:
+            bearer = _read_private_secret_file(owner_file, "Runtime Wake Owner bearer")
+            if (
+                not bearer
+                or any(not 33 <= ord(ch) <= 126 for ch in bearer)
+                or any(hmac.compare_digest(bearer, value) for value in (secret, policy))
+                or Path(owner_file) == file
             ):
+                raise RuntimeError("Runtime Wake Owner requires a separate private credential")
+            owner = WakeOwnerEndpoint(WAKE_OWNER_SOCKET, bearer)
+        if local := setting("LOCAL_BEARER_TOKEN_FILE"):
+            local_bearer = _read_private_secret_file(local, "local service bearer").encode()
+            if Path(local) == file or hmac.compare_digest(secret.encode(), local_bearer):
                 raise RuntimeError("Event state must be separate from local ingress")
+            if owner is not None and hmac.compare_digest(owner.bearer.encode(), local_bearer):
+                raise RuntimeError("Runtime Wake Owner requires a separate private credential")
         return EventPilot(
             file,
             secret.encode("ascii"),
@@ -317,6 +336,7 @@ def event_pilot_from_env() -> EventPilot | None:
             pg,
             IngressIdentity(principal, issuer),
             callback_proxy_socket=callback_proxy_socket,
+            wake_owner=owner,
         )
 
     if (

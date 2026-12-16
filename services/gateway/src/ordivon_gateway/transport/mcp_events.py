@@ -26,6 +26,7 @@ from mcp.server.context import CallNext, ServerRequestContext
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..security import CapabilityAuthorizer, EventPermission, IngressIdentity
+from .wake_owner_client import WakeOwnerEndpoint
 from .webhook import (
     callback_host,
     check_callback_proxy_socket,
@@ -196,15 +197,18 @@ class EventBridge:
         post: Post = post_https,
         *,
         database: tuple[str, int, str, str] | None = None,
+        wake_owner: WakeOwnerEndpoint | None = None,
         ingress: IngressIdentity | None = None,
         callback_proxy_socket: Path | None = None,
     ):
         if file.parent.stat().st_mode & 0o077:
             raise ValueError("private subscription directory required")
         self.ingress = ingress
-        self._database = database
+        if database is not None and wake_owner is not None:
+            raise ValueError("choose one private event transport")
+        self._backend = wake_owner if wake_owner is not None else database
         self._transport: WakeTransportAdmission | TransportUnavailable = (
-            WakeTransportAdmission() if database is None else "unavailable"
+            WakeTransportAdmission() if self._backend is None else "unavailable"
         )
         self._path = file
         self._cipher = Fernet(key)
@@ -224,12 +228,12 @@ class EventBridge:
 
     @asynccontextmanager
     async def running(self):
-        if self._database is None:
+        if self._backend is None:
             yield
             return
         from .wake_transport import worker
 
-        async with worker(self, self._database, self._path.parent):
+        async with worker(self, self._backend, self._path.parent):
             yield
 
     def transport_qualified(

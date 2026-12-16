@@ -25,6 +25,12 @@ mod scheduler_supervision_tests;
 #[cfg(any(target_os = "linux", windows))]
 #[path = "pg_main/server_bind.rs"]
 mod server_bind;
+#[cfg(target_os = "linux")]
+#[path = "pg_main/wake_owner.rs"]
+mod wake_owner;
+#[cfg(target_os = "linux")]
+#[path = "pg_main/wake_authority.rs"]
+mod wake_authority;
 
 #[cfg(all(test, target_os = "linux"))]
 use config::{ordinary_contained_only, parse_pg_headroom_pair, require_ordinary_contained_owner};
@@ -235,6 +241,9 @@ pub(crate) async fn run_runtime_server(
         contained_ordinary_only,
         &isolated_harness,
     )?;
+    #[cfg(target_os = "linux")]
+    let wake =
+        wake_owner::WakePlane::activate(&auth, isolated_harness.as_ref().map(|(auth, _, _)| auth));
     let (app, configured_tool_count) =
         http_routes::build_pg_http_routes(server, dedicated_server, auth, isolated_harness)?;
     #[cfg(windows)]
@@ -260,6 +269,11 @@ pub(crate) async fn run_runtime_server(
     use std::future::IntoFuture;
     use std::sync::atomic::Ordering;
     let signal_shutdown = shutdown.clone();
+    #[cfg(target_os = "linux")]
+    let (wake_stop, wake_stop_signal) = {
+        let stop = tokio_util::sync::CancellationToken::new();
+        (stop.clone(), stop)
+    };
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             #[cfg(unix)]
@@ -272,9 +286,20 @@ pub(crate) async fn run_runtime_server(
             if install_ctrl_c {
                 tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = cancellation.cancelled() => {} }
             } else { cancellation.cancelled().await; }
+            #[cfg(target_os = "linux")]
+            wake_stop_signal.cancel();
             signal_shutdown.store(true, Ordering::Release);
         })
         .into_future();
+    #[cfg(target_os = "linux")]
+    let server = async move {
+        let optional_wake = wake_owner::serve(wake, wake_stop);
+        tokio::pin!(server, optional_wake);
+        tokio::select! {
+            result = &mut server => result,
+            () = &mut optional_wake => server.await,
+        }
+    };
     finish_pg_control_plane(supervise_pg_service(shutdown, scheduler_task, server).await)
 }
 #[cfg(not(any(target_os = "linux", windows)))]

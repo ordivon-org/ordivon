@@ -513,6 +513,7 @@ def main() -> None:
             config.key,
             config.host,
             database=config.database,
+            wake_owner=config.wake_owner,
             ingress=config.ingress,
             callback_proxy_socket=config.callback_proxy_socket,
         )
