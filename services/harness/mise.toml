@@ -39,6 +39,8 @@ run = "bash scripts/verify-harness verify"
 # GitHub merge-group gate. Node-local provider/equipment realization remains
 # outside queue admission; queue keeps the complete hermetic/source-level suite.
 [tasks.queue]
+sources = ["../../tools/repo/ci_postgres_fixture.py"]
+outputs = []
 alias = "ci:verify"
 run = "bash scripts/verify-harness queue"
 

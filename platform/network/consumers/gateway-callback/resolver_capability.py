@@ -157,12 +157,39 @@ def container_authority(owner):
     return cp, (entries[0].name, scope.st_dev, scope.st_ino, hashlib.sha256(fragment.read_bytes()).hexdigest())
 
 
-def owner_sockets():
-    require(ROOT.is_dir() and ROOT.stat(follow_symlinks=False).st_uid == 0
-            and stat.S_IMODE(ROOT.stat(follow_symlinks=False).st_mode) == 0o700,
-            "UnsafeSocketIdentity")
-    tr, dns = (checked_path(ROOT / s, True) for s in ("connect.sock", "resolve.sock"))
-    return tr, dns
+def owned_view():
+    # Keep the host's exclusive root private even though only its fixed child
+    # is traversable from the Gateway's read-only directory mount.
+    view = ROOT / "view"
+    for path, mode in ((ROOT, 0o700), (view, 0o711)):
+        info = path.stat(follow_symlinks=False)
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0
+                and stat.S_IMODE(info.st_mode) == mode, "UnsafeSocketIdentity")
+    return view
+
+
+def owner_sockets(*, publishing: bool = False) -> tuple[SocketIdentity, SocketIdentity]:
+    view = owned_view()
+    names = ("connect.sock", "resolve.sock")
+    expected = frozenset(names if publishing else (*names, GENERATION_FILE))
+    fd = os.open(view, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        held = os.fstat(fd)
+        require(held.st_uid == 0 and stat.S_IMODE(held.st_mode) == 0o711,
+                "UnsafeSocketIdentity")
+        require(frozenset(os.listdir(fd)) == expected, "CallbackViewUnavailable")
+        identities = []
+        for name in names:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            require(info.st_uid == 0 and stat.S_ISSOCK(info.st_mode), "UnsafeSocketIdentity")
+            identities.append(SocketIdentity(info.st_dev, info.st_ino))
+        # Detect a changed observation without asserting that trusted root is immutable.
+        current = owned_view().stat(follow_symlinks=False)
+        require((held.st_dev, held.st_ino) == (current.st_dev, current.st_ino)
+                and frozenset(os.listdir(fd)) == expected, "CallbackViewUnavailable")
+        return identities[0], identities[1]
+    finally:
+        os.close(fd)
 
 
 def standing(peer: LocalPeer) -> OwnerEpoch:
@@ -175,7 +202,12 @@ def standing(peer: LocalPeer) -> OwnerEpoch:
             "GatewayClockUnbound")
     require(checked_path(Path(f"/proc/{peer.pid}/ns/net")) == checked_path(Path("/proc/1/ns/net")),
             "GatewayNetworkNamespaceUnbound")
-    stamp_identity, stamp = load_generation(ROOT / GENERATION_FILE)
+    source = owned_view().stat(follow_symlinks=False)
+    actual = mounted.stat(follow_symlinks=False)
+    require(stat.S_ISDIR(actual.st_mode) and (actual.st_dev, actual.st_ino)
+            == (source.st_dev, source.st_ino)
+            and bool(os.statvfs(mounted).f_flag & os.ST_RDONLY), "GatewayMountUnbound")
+    stamp_identity, stamp = load_generation(owned_view() / GENERATION_FILE)
     require(stamp_identity == load_generation(mounted / GENERATION_FILE)[0], "GatewayMountUnbound")
     return verified_epoch(owner_epoch(tr,dns), stamp)
 
@@ -234,11 +266,12 @@ def verified_epoch(current, stamped):
     return current
 
 
-def commission(path, epoch):
+def commission(path, epoch, *, staging=None):
     # No replace or refresh. Stopping both owned sockets and CAS retiring the
     # old inode is required before a different native pairing can be admitted.
     wire = json.dumps(payload(epoch), sort_keys=True,separators=(",",":")).encode() + bytes([10])
-    with tempfile.NamedTemporaryFile(dir=path.parent) as ready:
+    # Stage outside the consumer view. Publish only its canonical filename.
+    with tempfile.NamedTemporaryFile(dir=staging or path.parent) as ready:
         os.fchmod(ready.fileno(), 0o444)
         ready.write(wire)
         ready.flush()
@@ -339,14 +372,17 @@ def main():
         if __import__("sys").argv[1:] in (["authorize-transport"], ["commission"]):
             require(os.geteuid() == 0, "OwnerAuthorityUnavailable")
             observe_adapter()
-            epoch = owner_epoch(*owner_sockets())
-            path = ROOT / GENERATION_FILE
+            publishing = __import__("sys").argv[1] == "commission"
+            epoch = owner_epoch(*owner_sockets(publishing=publishing))
+            path = owned_view() / GENERATION_FILE
             # One native evidence scope; owner generation may not drift during issuance.
-            require(epoch == owner_epoch(*owner_sockets()), "OwnerGenerationChanged")
-            if __import__("sys").argv[1] == "commission":
-                commission(path, epoch)
-            else:
-                verified_epoch(epoch, load_generation(path)[1])
+            require(epoch == owner_epoch(*owner_sockets(publishing=publishing)),
+                    "OwnerGenerationChanged")
+            if publishing:
+                commission(path, epoch, staging=ROOT)
+                # READY requires the exact three-entry view after publication.
+                require(epoch == owner_epoch(*owner_sockets()), "OwnerGenerationChanged")
+            verified_epoch(epoch, load_generation(path)[1])
             return 0
         if __import__("sys").argv[1:] == ["observe-adapter"]:
             observe_adapter()
