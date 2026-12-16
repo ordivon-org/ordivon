@@ -112,6 +112,28 @@ impl PgAuth {
         Self::new(&token, None, None)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn dedicated_wake_from_file(
+        &self,
+        path: &Path,
+        harness: Option<&Self>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let token = read_private_token(path)?;
+        let authorization = format!("Bearer {token}");
+        if constant_time_eq(authorization.as_bytes(), self.local.as_bytes())
+            || self
+                .remote
+                .as_deref()
+                .is_some_and(|remote| constant_time_eq(authorization.as_bytes(), remote.as_bytes()))
+            || harness.is_some_and(|other| {
+                constant_time_eq(authorization.as_bytes(), other.local.as_bytes())
+            })
+        {
+            return Err("wake credential must differ from ordinary and Harness credentials".into());
+        }
+        Self::new(&token, None, None)
+    }
+
     pub(crate) async fn authorized(&self, headers: &HeaderMap) -> bool {
         let supplied = headers
             .get(header::AUTHORIZATION)

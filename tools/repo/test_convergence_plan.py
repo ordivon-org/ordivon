@@ -3584,5 +3584,34 @@ class DataProducerToConsumerImpactTests(unittest.TestCase):
                         MODULE.load_dependency_graph(path=target)
 
 
+class WakeOwnerSelectionTests(unittest.TestCase):
+    def test_each_private_wake_path_selects_only_its_existing_native_shard(self):
+        gateway = "gateway:verify"
+        runtime = "//services/runtime:verify"
+        selections = {
+            "services/gateway/src/ordivon_gateway/transport/wake_owner_client.py": gateway,
+            "services/gateway/tests/test_wake_owner_client.py": gateway,
+            "services/gateway/tests/test_wake_settlement_observation.py": gateway,
+            "services/runtime/crates/ordivon-runtime-mcp/src/pg_main/wake_owner.rs": runtime,
+            "services/runtime/crates/ordivon-runtime-mcp/src/pg_main/wake_authority.rs": runtime,
+        }
+        for path, task in selections.items():
+            with self.subTest(path=path):
+                self.assertEqual(MODULE.gateway_wake_native_task([path], [task]), task)
+                self.assertFalse(MODULE.gateway_wake_sql_required([path]))
+        self.assertEqual(MODULE.gateway_wake_native_task(selections, [gateway, runtime]), runtime)
+
+    def test_unrelated_siblings_do_not_select_wake_native_or_sql(self):
+        narrow = [
+            "services/gateway/src/ordivon_gateway/transport/weather_client.py",
+            "services/gateway/tests/test_unrelated_gateway.py",
+            "services/runtime/crates/ordivon-runtime-mcp/src/pg_main/unrelated.rs",
+        ]
+        for path in narrow:
+            with self.subTest(path=path):
+                self.assertEqual(MODULE.gateway_wake_native_task([path], ["gateway:verify", "//services/runtime:verify"]), "")
+                self.assertFalse(MODULE.gateway_wake_sql_required([path]))
+
+
 if __name__ == "__main__":
     unittest.main()
