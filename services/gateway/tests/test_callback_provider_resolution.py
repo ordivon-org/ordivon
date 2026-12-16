@@ -228,6 +228,8 @@ def test_provider_gate_uses_one_bound_fresh_read_only_reply(tmp_path, monkeypatc
         bridge = ev.EventBridge(
             state, Fernet.generate_key(), HOST, callback_proxy_socket=transport_s
         )
+        # This fixture exercises the native callback, not a durable PG worker.
+        admission = bridge._require_transport()
         owner = IngressIdentity("test-only-callback-provider", "https://issuer.example.invalid")
         spec = ev.Subscribe.model_validate(
             {
@@ -264,13 +266,13 @@ def test_provider_gate_uses_one_bound_fresh_read_only_reply(tmp_path, monkeypatc
         started = time.monotonic()
         try:
             if fault == "none":
-                got = await bridge._subscribe(owner, sid, spec, None)
+                got = await bridge._subscribe(owner, sid, spec, None, admission)
                 assert got["id"] == sid and state.is_file()
                 assert observed == {"hostDNS": 0, "pool": 1, "resolver": 1}
                 assert native_effects == held_connections == [True]
             else:
                 with pytest.raises(MCPError) as exc:
-                    await bridge._subscribe(owner, sid, spec, None)
+                    await bridge._subscribe(owner, sid, spec, None, admission)
                 assert exc.value.error.code == -32015 and not state.exists()
                 assert observed["hostDNS"] == 0 and not native_effects
                 if fault in ("expired-before-native-dial", "stamp-replaced-before-native-dial"):
