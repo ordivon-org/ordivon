@@ -1,12 +1,13 @@
 [Unit]
 Description=Private fixed-name Gateway callback resolver capability
-Requisite=network-v2-shared-egress.target network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
-After=network-v2-shared-egress.target network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+Requisite=systemd-tmpfiles-setup.service network-v2-shared-egress.target network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+After=systemd-tmpfiles-setup.service network-v2-shared-egress.target network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
 StopPropagatedFrom=network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
-ConditionPathIsSocket=/run/private/ordivon-network-v2-gateway-callback/connect.sock
+ConditionPathIsSocket=/run/private/ordivon-network-v2-gateway-callback/view/connect.sock
+ConditionPathIsDirectory=/run/private/ordivon-network-v2-gateway-callback/view
 
 [Socket]
-ListenStream=/run/private/ordivon-network-v2-gateway-callback/resolve.sock
+ListenStream=/run/private/ordivon-network-v2-gateway-callback/view/resolve.sock
 DirectoryMode=0700
 SocketMode=0666
 SocketUser=root

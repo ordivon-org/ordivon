@@ -13,3 +13,23 @@ tasks:
       - test -n "$ORDIVON_NETWORK_GATEWAY_CALLBACK_STAGE_ROOT"
     cmds:
       - python3 -IB consumers/gateway-callback/stage_candidate.py --classifier scripts/native-sourcecut.py --stage-root "$ORDIVON_NETWORK_GATEWAY_CALLBACK_STAGE_ROOT"
+
+  consumer:gateway-callback:stage-cold:
+    desc: Stage the existing callback owner and explicit cold-start opt-in; no live changes
+    preconditions:
+      - test -n "$ORDIVON_NETWORK_GATEWAY_CALLBACK_STAGE_ROOT"
+    cmds:
+      - python3 -IB consumers/gateway-callback/stage_candidate.py --cold-start --classifier scripts/native-sourcecut.py --stage-root "$ORDIVON_NETWORK_GATEWAY_CALLBACK_STAGE_ROOT"
+
+  consumer:gateway-callback:test-boot:
+    desc: Check owner boot ordering with its native systemd
+    cmds:
+      - python3 -IB consumers/gateway-callback/test_callback_boot_graph.py default-socket-dependencies
+      - python3 -IB consumers/gateway-callback/test_callback_boot_graph.py cold-opt-in
+
+  consumer:gateway-callback:test-owner-view:
+    desc: Check actual root-owned Unix sockets and stamp custody locally
+    preconditions:
+      - test "$(id -u)" -eq 0
+    cmds:
+      - python3 -IB -c "import sys,unittest;sys.path.insert(0,'consumers/gateway-callback');unittest.main(module='test_callback_owner_view')"
