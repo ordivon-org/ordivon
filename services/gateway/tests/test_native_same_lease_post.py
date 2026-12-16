@@ -253,3 +253,64 @@ def test_cancellation_while_waiting_for_fence_is_not_a_wire_observation(tmp_path
                 assert not effects
 
     asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("mode", "current", "finish", "expected", "posts", "operations"),
+    [
+        ("legacy", False, False, "fenced", 0, ["claim", "current"]),
+        ("legacy", True, True, "accepted", 1, ["claim", "current", "send_started", "accepted"]),
+        (
+            "2026-07-28",
+            True,
+            False,
+            "transport_ack_unsettled",
+            1,
+            ["claim", "current", "send_started", "accepted"],
+        ),
+    ],
+)
+def test_dispatch_distinguishes_pre_post_fence_from_ack_without_pg_finish(
+    tmp_path, mode, current, finish, expected, posts, operations
+):
+    from ordivon_gateway.transport.wake_transport import dispatch
+
+    async def main():
+        calls = []
+        binding = ROW["event_id"], ROW["lease_token"]
+
+        class Row:
+            def __init__(self, value):
+                self.value = value
+
+            async def fetchone(self):
+                return self.value
+
+        class PgBoundary:
+            async def execute(self, query, parameters=()):
+                if query == "SELECT * FROM wake_pilot_claim(2)":
+                    calls.append("claim")
+                    return Row(ROW)
+                if query == "SELECT wake_pilot_current(%s,%s) AS ok":
+                    assert parameters == binding
+                    calls.append("current")
+                    return Row({"ok": current})
+                assert query == "SELECT wake_pilot_finish(%s,%s,%s) AS ok"
+                assert parameters[:2] == binding
+                outcome = parameters[2]
+                calls.append(outcome)
+                if outcome == "send_started":
+                    return Row({"ok": True})
+                assert outcome == "accepted"
+                return Row({"ok": finish})
+
+        async with receiver(tmp_path, 204) as (post, effects, signatures):
+            bridge = build(tmp_path, Fernet.generate_key(), post)
+            async with connect(tmp_path, mode, SourceAuthZenStub(), events=bridge) as (rpc, _):
+                await rpc("events/subscribe", **SUB)
+                actual = await dispatch(bridge, PgBoundary())
+                assert calls == operations
+                assert len(effects) == len(signatures) == posts
+                assert actual == expected
+
+    asyncio.run(main())
