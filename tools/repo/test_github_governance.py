@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -3467,6 +3469,77 @@ class RootSetupConsumerScopeTests(unittest.TestCase):
                       (ROOT / "mise.toml").read_text())
 
 
+class HostedPostgresWorkflowTests(unittest.TestCase):
+    def test_selected_runtime_uses_native_fixture_and_required_gate(self):
+        source = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertNotIn("      runtime_postgres:", source)
+        setup = source.split("Start native Runtime PostgreSQL fixture", 1)[1].split("\n      - name:", 1)[0]
+        stop = source.split("Stop native Runtime PostgreSQL fixture", 1)[1].split("\n      - name:", 1)[0]
+        cook = "contains(matrix.tasks, '//services/runtime:verify')"
+        self.assertIn("if: " + cook, setup)
+        self.assertIn("if: always() && " + cook, stop)
+        self.assertIn('python3 "$fixture" start runtime', setup)
+        self.assertIn('python3 "$fixture" stop runtime', stop)
+        self.assertNotIn("sudo", setup)
+        self.assertNotIn("continue-on-error", setup + stop)
+        self.assertIn("RUNTIME_PG_SOCKET: /var/tmp/ordivon-runtime-ci-pg", source)
+        for obligation in ("registry:hosted", "registry:quint-physical", "registry:operator-physical"):
+            self.assertIn(obligation, source)
+        self.assertIn("name: root-verification", source)
+
+
+    def test_paper_tcp_fixture_is_scoped_to_finance_harness_and_still_required(self):
+        source = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertNotIn("      paper_postgres:", source)
+        policy = "contains(matrix.tasks, '//domains/finance:verify') || contains(matrix.tasks, '//services/harness:queue')"
+        setup = source.split("Start native Paper PostgreSQL fixture", 1)[1].split("\n      - name:", 1)[0]
+        stop = source.split("Stop native Paper PostgreSQL fixture", 1)[1].split("\n  root-verification:", 1)[0]
+        self.assertIn("if: " + policy, setup)
+        self.assertIn("if: always() && (" + policy + ")", stop)
+        self.assertIn("PAPER_PG_PORT: " + "$" + "{{ steps.paper-postgres.outputs.port }}", source)
+        self.assertIn("ORDIVON_FINANCE_REQUIRE_PHYSICAL_PG=1", source)
+        for step in (setup, stop):
+            self.assertIn('cmp -s - "$fixture"', step)
+            self.assertNotIn("continue-on-error", step)
+
+    def test_fixed_socket_never_reuses_existing_directory_or_symlink(self):
+        from tools.repo import ci_postgres_fixture as fixtures
+        with TemporaryDirectory() as folder:
+            parent = Path(folder)
+            existing = parent / "foreign"
+            existing.mkdir(mode=0o700)
+            target = parent / "socket"
+            target.symlink_to(existing, target_is_directory=True)
+            for name in (existing, target):
+                with self.assertRaises(FileExistsError):
+                    fixtures.claim_fixture(parent / "state", name)
+                self.assertFalse((parent / "state").exists())
+            self.assertTrue(target.is_symlink())
+            self.assertTrue(existing.is_dir())
+
+    def test_marker_write_failure_releases_only_newly_claimed_directories(self):
+        from tools.repo import ci_postgres_fixture as fixtures
+        with TemporaryDirectory() as folder:
+            parent = Path(folder)
+            state, socket_dir = parent / "state", parent / "socket"
+            with patch.object(fixtures.os, "fsync", side_effect=OSError("intentional failure")):
+                with self.assertRaisesRegex(OSError, "intentional failure"):
+                    fixtures.claim_fixture(state, socket_dir)
+            self.assertFalse(state.exists())
+            self.assertFalse(socket_dir.exists())
+
+    def test_wrong_hosted_os_fails_before_probing_native_install(self):
+        from tools.repo import ci_postgres_fixture as fixtures
+        with (
+            patch.object(fixtures.platform, "freedesktop_os_release",
+                         return_value={"ID": "ubuntu", "VERSION_ID": "24.04", "VERSION_CODENAME": "noble"}),
+            patch.object(fixtures, "native") as invoke,
+        ):
+            with self.assertRaisesRegex(ValueError, "CI_PG_HOSTED_IMAGE_NOT_QUALIFIED"):
+                fixtures.preinstalled_bin()
+            invoke.assert_not_called()
+
+
 class ParallelRootVerificationTests(unittest.TestCase):
     """Protect the real GitHub required check and native task partition."""
 
@@ -3504,22 +3577,39 @@ class ParallelRootVerificationTests(unittest.TestCase):
         self.assertIn('mise run "$task"', runner["run"])
         self.assertIn("git --no-replace-objects show HEAD:mise.toml",
                       runner["run"])
-        self.assertIn("paper_postgres", owners["services"])
-        image = owners["services"]["paper_postgres"]["image"]
-        # TCP is only used by the existing Paper and Harness consumers.
-        condition, image_value = image.split(" && ", 1)
-        self.assertEqual(condition, "$" + "{{ (contains(matrix.tasks, '//domains/finance:verify') || "
-                         "contains(matrix.tasks, '//services/harness:queue'))")
-        runtime_service = owners["services"]["runtime_postgres"]
-        self.assertIn("contains(matrix.tasks, '//services/runtime:verify')", runtime_service["image"])
-        self.assertEqual(runtime_service["env"]["POSTGRES_INITDB_ARGS"], "-c listen_addresses=")
-        self.assertNotIn("ports", runtime_service)
-        self.assertEqual(runtime_service["volumes"],
-                         [runner["env"]["RUNTIME_PG_SOCKET"] + ":/var/run/postgresql"])
-        # Verify the selection contract rather than freeze a historical PG version.
-        self.assertRegex(image_value, r"^'postgres:[0-9][^'\s]*' \|\| '' \}\}$")
+        self.assertNotIn("services", owners)
+        paper_start = next(step for step in owners["steps"]
+                           if step["name"] == "Start native Paper PostgreSQL fixture")
+        paper_stop = next(step for step in owners["steps"]
+                          if step["name"] == "Stop native Paper PostgreSQL fixture")
+        paper_selected = ("contains(matrix.tasks, '//domains/finance:verify') || "
+                          "contains(matrix.tasks, '//services/harness:queue')")
+        self.assertEqual(paper_start["if"], paper_selected)
+        self.assertEqual(paper_stop["if"], "always() && (" + paper_selected + ")")
+        self.assertEqual(paper_start["id"], "paper-postgres")
+        self.assertIn('python3 "$fixture" start paper', paper_start["run"])
+        self.assertIn('git --no-replace-objects show "HEAD:$fixture" | cmp -s - "$fixture"',
+                      paper_start["run"])
+        self.assertIn('python3 "$fixture" stop paper', paper_stop["run"])
+        self.assertIn('git --no-replace-objects show "HEAD:$fixture" | cmp -s - "$fixture"',
+                      paper_stop["run"])
+        runtime_start = next(step for step in owners["steps"]
+                             if step["name"] == "Start native Runtime PostgreSQL fixture")
+        runtime_stop = next(step for step in owners["steps"]
+                            if step["name"] == "Stop native Runtime PostgreSQL fixture")
+        runtime_selected = "contains(matrix.tasks, '//services/runtime:verify')"
+        self.assertEqual(runtime_start["if"], runtime_selected)
+        self.assertEqual(runtime_stop["if"], "always() && " + runtime_selected)
+        self.assertIn('python3 "$fixture" start runtime', runtime_start["run"])
+        self.assertIn('git --no-replace-objects show "HEAD:$fixture" | cmp -s - "$fixture"',
+                      runtime_start["run"])
+        self.assertIn('python3 "$fixture" stop runtime', runtime_stop["run"])
+        self.assertIn('git --no-replace-objects show "HEAD:$fixture" | cmp -s - "$fixture"',
+                      runtime_stop["run"])
+        self.assertEqual(runner["env"]["RUNTIME_PG_SOCKET"], "/var/tmp/ordivon-runtime-ci-pg")
         self.assertEqual(runner["env"]["PAPER_PG_PORT"],
-                         "$" + "{{ job.services.paper_postgres.ports['5432'] }}")
+                         "$" + "{{ steps.paper-postgres.outputs.port }}")
+        self.assertIn("ORDIVON_FINANCE_REQUIRE_PHYSICAL_PG=1", runner["run"])
         self.assertNotIn("services", preflight)
         mechanics = jobs["repo-mechanics"]
         self.assertNotIn("needs", mechanics)

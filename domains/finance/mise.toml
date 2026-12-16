@@ -4,6 +4,8 @@ uv = "0.13.15"
 rust = { version = "1.99.1", components = "clippy,rustfmt" }
 
 [tasks.verify]
+sources = ["../../tools/repo/ci_postgres_fixture.py"]
+outputs = []
 run = """
 set -euo pipefail
 mise run verify:formal:risk-exposure

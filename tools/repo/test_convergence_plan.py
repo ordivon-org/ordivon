@@ -3601,6 +3601,16 @@ class WakeOwnerSelectionTests(unittest.TestCase):
                 self.assertFalse(MODULE.gateway_wake_sql_required([path]))
         self.assertEqual(MODULE.gateway_wake_native_task(selections, [gateway, runtime]), runtime)
 
+    def test_ci_runtime_fixture_inputs_select_the_existing_wake_sql_gate(self):
+        for path in (".github/workflows/ci.yml", "tools/repo/ci_postgres_fixture.py"):
+            with self.subTest(path=path):
+                self.assertTrue(MODULE.gateway_wake_sql_required([path]))
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertIn("//services/runtime:verify", plan["queueVerifyTasks"])
+        for path in ("tools/repo/ci_postgres_fixture_notes.md", "domains/finance/docs/ARCHITECTURE.md"):
+            with self.subTest(path=path):
+                self.assertFalse(MODULE.gateway_wake_sql_required([path]))
+
     def test_unrelated_siblings_do_not_select_wake_native_or_sql(self):
         narrow = [
             "services/gateway/src/ordivon_gateway/transport/weather_client.py",
