@@ -126,7 +126,11 @@ def test_shared_console_binding(tmp_path, monkeypatch, shared, mode, host_reads,
             assert url == "https://connectors.api.openai.com/events/test"
             return await receiver("https://receiver.example.com/events/test", body, headers)
 
+        async def still_ready():
+            return None
+
         bridge._post = post
+        bridge.transport_qualified(still_ready)
         yield
 
     monkeypatch.setattr(wake_transport, "worker", isolated_worker)
@@ -287,3 +291,159 @@ def test_shared_console_binding(tmp_path, monkeypatch, shared, mode, host_reads,
                 await task
 
     asyncio.run(verify())
+
+
+@pytest.mark.parametrize("socket_directory_present", [True, False])
+def test_shared_gateway_remains_readable_when_private_wake_database_is_down(
+    tmp_path, monkeypatch, shared, host_reads, socket_directory_present
+):
+    from ordivon_gateway.security import entrypoint
+    from ordivon_gateway.transport import mcp_events
+
+    socket_root = tmp_path / "system-runtime"
+    socket_root.mkdir(mode=0o700)
+    socket_dir = socket_root / "dedicated-pg"
+    if socket_directory_present:
+        socket_dir.mkdir(mode=0o700)
+    monkeypatch.setattr(entrypoint, "_EVENTS_COLD_PG_ROOT", socket_root, raising=False)
+    monkeypatch.setenv("ORDIVON_GATEWAY_EVENTS_PILOT_PG_SOCKET", str(socket_dir))
+    owner, _, verifier, _ = shared
+    peer = HostStatusOwner()
+    peer.responses = host_reads
+    policy = SourceAuthZenStub()
+    apps, callbacks = [], []
+    bridge_class = mcp_events.EventBridge
+
+    def capture_bridge(*args, **kwargs):
+        bridge = bridge_class(*args, **kwargs)
+
+        async def post(*args):
+            callbacks.append(args)
+            raise AssertionError("unavailable transport must not start a signed challenge")
+
+        bridge._post = post
+        return bridge
+
+    # Only the ordinary Owner/PDP and callback destination are fixtures. The
+    # worker's real socket connect must fail against an empty directory.
+    assert not (socket_dir / ".s.PGSQL.5432").exists()
+    monkeypatch.setattr(mcp_events, "EventBridge", capture_bridge)
+    monkeypatch.setattr(mcp_server.McpOwnerCaller, "from_env", lambda: peer)
+    monkeypatch.setattr(mcp_server, "_access_verifier_from_env", lambda: verifier)
+    monkeypatch.setattr(mcp_server, "_capability_authorizer_from_env", lambda: policy)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: apps.append(app))
+    mcp_server.main()
+
+    class TestServer(uvicorn.Server):
+        async def startup(self, sockets=None):
+            try:
+                await super().startup(sockets=sockets)
+            except SystemExit as exc:
+                raise RuntimeError("private wake PostgreSQL blocked ordinary Gateway") from exc
+
+    async def verify():
+        server = TestServer(uvicorn.Config(apps[0], log_level="error"))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            endpoint = f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
+            task = asyncio.create_task(server.serve(sockets=[sock]))
+            try:
+                async with asyncio.timeout(8):
+                    while not server.started:
+                        assert not task.done(), "private wake PostgreSQL blocked ordinary Gateway"
+                        await asyncio.sleep(0.01)
+                async with httpx2.AsyncClient(
+                    headers={"cf-access-jwt-assertion": owner}, trust_env=False
+                ) as http:
+                    async with Client(
+                        streamable_http_client(endpoint, http_client=http), mode="2026-07-28"
+                    ) as client:
+                        assert len((await client.list_tools()).tools) == 43
+                        assert not (await client.call_tool("host.status", {})).is_error
+
+                        async def rpc(method, params):
+                            return await client.session.send_request(
+                                Request[dict, str](method=method, params=params),
+                                TypeAdapter(dict),
+                            )
+
+                        url = "https://connectors.api.openai.com/events/test"
+                        assert [e["name"] for e in (await rpc("events/list", {}))["events"]] == [
+                            NAME
+                        ]
+                        with pytest.raises(MCPError) as error:
+                            await rpc(
+                                "events/subscribe",
+                                SUB | {"delivery": SUB["delivery"] | {"url": url}},
+                            )
+                        assert error.value.error.data["reason"] == "event_transport_not_ready"
+                        assert not callbacks and not (tmp_path / "subscriptions.bin").exists()
+                        await rpc(
+                            "events/unsubscribe",
+                            UNSUB | {"delivery": UNSUB["delivery"] | {"url": url}},
+                        )
+            finally:
+                server.should_exit = True
+                await task
+
+    asyncio.run(verify())
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["dangling", "file", "writable_ancestor", "outside", "malformed", "noncanonical", "dotdot"],
+)
+def test_missing_events_pg_directory_needs_an_owned_runtime_ancestor(
+    tmp_path, monkeypatch, shared, kind
+):
+    from ordivon_gateway.security import entrypoint
+
+    root = tmp_path / "system-runtime"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(entrypoint, "_EVENTS_COLD_PG_ROOT", root, raising=False)
+    directory = root / "dedicated-pg"
+    if kind == "dangling":
+        directory.symlink_to(root / "missing", target_is_directory=True)
+    elif kind == "file":
+        directory.touch()
+    elif kind == "writable_ancestor":
+        directory.mkdir(mode=0o777)
+        directory.chmod(0o777)
+        directory = directory / "absent"
+    elif kind == "outside":
+        directory = tmp_path / "not-anchored"
+    elif kind == "malformed":
+        directory = Path("relative/socket")
+    configured = str(directory)
+    if kind == "noncanonical":
+        configured = str(root) + "//absent"
+    elif kind == "dotdot":
+        configured = str(root / ".." / "absent")
+    monkeypatch.setenv("ORDIVON_GATEWAY_EVENTS_PILOT_PG_SOCKET", configured)
+    with pytest.raises(RuntimeError, match="Pilot requires explicit socket"):
+        event_pilot_from_env()
+
+
+def test_missing_events_pg_directory_requires_root_owned_runtime_anchor(tmp_path, monkeypatch):
+    from ordivon_gateway.security import entrypoint
+
+    root = tmp_path / "system-runtime"
+    root.mkdir(mode=0o700)
+    service_dir = root / "dedicated-pg"
+    service_dir.mkdir(mode=0o700)
+    service_uid = 61184
+    root_uid = service_uid
+    native_lstat = Path.lstat
+
+    def lstat(path):
+        metadata = native_lstat(path)
+        owner = root_uid if path == root else service_uid
+        return os.stat_result(metadata[:4] + (owner,) + metadata[5:])
+
+    monkeypatch.setattr(entrypoint, "_EVENTS_COLD_PG_ROOT", root)
+    monkeypatch.setattr(os, "geteuid", lambda: service_uid)
+    monkeypatch.setattr(Path, "lstat", lstat)
+    missing = str(service_dir / "absent")
+    assert not entrypoint._events_pg_directory(missing)
+    root_uid = 0
+    assert entrypoint._events_pg_directory(missing)

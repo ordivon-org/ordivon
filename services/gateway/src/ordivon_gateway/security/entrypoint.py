@@ -10,6 +10,7 @@ from __future__ import annotations
 import hmac
 import os
 import re
+import stat
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -157,6 +158,46 @@ def protect_http_app(
 _EVENTS_CALLBACK_PROXY_SOCKET = Path("/run/ordivon-gateway-callback/connect.sock")
 
 
+_EVENTS_COLD_PG_ROOT = Path("/run")
+
+
+def _events_pg_directory(configured: str) -> bool:
+    path = Path(configured)
+    if path.is_dir():
+        return True
+    # systemd may remove the private RuntimeDirectory between boots.
+    # Only permit that absence below the canonical, owned runtime root.
+    root = _EVENTS_COLD_PG_ROOT
+    if not (
+        sys.platform.startswith("linux")
+        and str(path) == configured
+        and ".." not in path.parts
+        and path != root
+        and path.is_relative_to(root)
+    ):
+        return False
+    owners = (0, os.geteuid())
+    for candidate in (path, *path.parents):
+        try:
+            metadata = candidate.lstat()
+        except FileNotFoundError:
+            if candidate == root:
+                return False
+            continue
+        except OSError:
+            return False
+        allowed_owners = (0,) if candidate == root else owners
+        if (
+            not stat.S_ISDIR(metadata.st_mode)
+            or metadata.st_uid not in allowed_owners
+            or metadata.st_mode & 0o022
+        ):
+            return False
+        if candidate == root:
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class EventPilot:
     file: Path
@@ -201,7 +242,7 @@ def event_pilot_from_env() -> EventPilot | None:
     if any((socket, port, db, schema)):
         if (
             not re.fullmatch(r"/[A-Za-z0-9_./-]+", socket)
-            or not Path(socket).is_dir()
+            or not _events_pg_directory(socket)
             or not re.fullmatch(r"[0-9]{1,5}", port)
             or not 1 <= int(port) <= 65535
             or not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", db)

@@ -13,6 +13,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -57,6 +58,7 @@ EventOutcome = Literal[
     "authorized",
     "other_active",
     "store_unavailable",
+    "transport_not_ready",
     "attempted",
     "timeout",
     "failed",
@@ -173,6 +175,16 @@ def _endpoint_error(reason: str) -> MCPError:
     return MCPError(-32015, "CallbackEndpointError", {"reason": reason})
 
 
+type TransportUnavailable = Literal["unavailable", "unqualified"]
+
+
+@dataclass(frozen=True, eq=False)
+class WakeTransportAdmission:
+    """A private, non-reusable generation for a qualified worker connection."""
+
+    still_ready: Callable[[], Awaitable[TransportUnavailable | None]] | None = None
+
+
 class EventBridge:
     """One single-writer store per pilot, using a caller-managed encryption key."""
 
@@ -191,6 +203,9 @@ class EventBridge:
             raise ValueError("private subscription directory required")
         self.ingress = ingress
         self._database = database
+        self._transport: WakeTransportAdmission | TransportUnavailable = (
+            WakeTransportAdmission() if database is None else "unavailable"
+        )
         self._path = file
         self._cipher = Fernet(key)
         self._host = callback_host
@@ -216,6 +231,30 @@ class EventBridge:
 
         async with worker(self, self._database, self._path.parent):
             yield
+
+    def transport_qualified(
+        self, still_ready: Callable[[], Awaitable[TransportUnavailable | None]]
+    ) -> None:
+        self._transport = WakeTransportAdmission(still_ready)
+
+    def transport_degraded(self, standing: TransportUnavailable) -> None:
+        self._transport = standing
+
+    def _require_transport(
+        self, expected: WakeTransportAdmission | None = None
+    ) -> WakeTransportAdmission:
+        current = self._transport
+        if isinstance(current, WakeTransportAdmission) and (
+            expected is None or current is expected
+        ):
+            return current
+        standing = "changed" if isinstance(current, WakeTransportAdmission) else current
+        _observe_event_operation("subscribe", "transport_not_ready")
+        raise MCPError(
+            -32000,
+            "Event transport is not ready",
+            {"reason": "event_transport_not_ready", "standing": standing},
+        )
 
     async def subscribed(self) -> bool:
         async with self._lock:
@@ -360,7 +399,8 @@ class EventBridge:
                 if current and current.id != sub_id:
                     _observe_event_operation("subscribe", "other_active")
                     raise MCPError(-32003, "Subscription denied")
-                return await self._subscribe(owner, sub_id, spec, current)
+                admission = self._require_transport()
+                return await self._subscribe(owner, sub_id, spec, current, admission)
             if current and current.id == sub_id:
                 try:
                     self._save(None)
@@ -373,7 +413,12 @@ class EventBridge:
             return {}
 
     async def _subscribe(
-        self, owner: IngressIdentity, sub_id: str, spec: Subscribe, current: Subscription | None
+        self,
+        owner: IngressIdentity,
+        sub_id: str,
+        spec: Subscribe,
+        current: Subscription | None,
+        admission: WakeTransportAdmission,
     ):
         key = spec.delivery.secret
         verified = current.verified if current else 0
@@ -417,6 +462,12 @@ class EventBridge:
             _observe_event_operation("challenge", "verified")
         else:
             _observe_event_operation("challenge", "cached")
+        self._require_transport(admission)
+        if admission.still_ready is not None:
+            loss = await admission.still_ready()
+            if loss is not None and self._transport is admission:
+                self.transport_degraded(loss)
+        self._require_transport(admission)
         now = time.time()
         expires = now + min(spec.ttlMs or 3600000, 3600000) / 1000
         sub = current or Subscription(
