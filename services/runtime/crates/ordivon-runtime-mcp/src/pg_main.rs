@@ -26,11 +26,11 @@ mod scheduler_supervision_tests;
 #[path = "pg_main/server_bind.rs"]
 mod server_bind;
 #[cfg(target_os = "linux")]
-#[path = "pg_main/wake_owner.rs"]
-mod wake_owner;
-#[cfg(target_os = "linux")]
 #[path = "pg_main/wake_authority.rs"]
 mod wake_authority;
+#[cfg(target_os = "linux")]
+#[path = "pg_main/wake_owner.rs"]
+mod wake_owner;
 
 #[cfg(all(test, target_os = "linux"))]
 use config::{ordinary_contained_only, parse_pg_headroom_pair, require_ordinary_contained_owner};
