@@ -30,7 +30,13 @@ SELECTOR_INPUTS = (
 SOURCE_HISTORY_INPUTS = ("tools/repo/source_history_legos.py", "tools/repo/source_content_facets.py")
 
 SCOPE_INPUTS = {
-    "ci": (".github/workflows/ci.yml", "tools/repo/ci_owner_shards.py", "tools/repo/ci_pr_execution_range.py"),
+    "ci": (
+        ".github/workflows/ci.yml",
+        ".github/actions/setup-moon-owner-verification/action.yml",
+        ".github/actions/setup-root-verification/action.yml",
+        ".moon/workspace.yml", "services/gateway/moon.yml", "platform/network/moon.yml",
+        "tools/repo/ci_owner_shards.py", "tools/repo/ci_pr_execution_range.py",
+    ),
     "projection": ("tools/repo/exhaustive_coverage.py", *SOURCE_HISTORY_INPUTS),
     "evidence": (
         "tools/repo/evidence_validity.py",

@@ -1,0 +1,45 @@
+tasks:
+  verify:
+    script: |
+      set -eu
+      mise --cd services/host install python
+      mise --cd platform/security install opa
+      gateway_python="$(mise which python)"
+      host_python="$(mise --cd services/host which python)"
+      test -x "$gateway_python"
+      test -x "$host_python"
+      export UV_PYTHON_SEARCH_PATH="$(dirname "$gateway_python"):$(dirname "$host_python")"
+      exec mise run gateway:verify
+    inputs:
+      - '**/*'
+      - '/.moon/workspace.yml'
+      - '/mise.toml'
+      - '/platform/security/mise.toml'
+      - '/platform/security/services/gateway-authzen/**'
+      - '/services/host/src/**'
+      - '/services/host/pyproject.toml'
+      - '/services/host/uv.lock'
+      - '/services/host/.python-version'
+      - '/services/host/mise.toml'
+      - '/services/host/README.md'
+      - '/services/host/tests/wake_host.py'
+      - '/services/host/alembic.ini'
+      - '/services/host/migrations/**'
+      - '/services/harness/src/**'
+      - '/services/harness/pyproject.toml'
+      - '/services/harness/uv.lock'
+      - '/services/harness/.python-version'
+      - '/services/harness/mise.toml'
+      - '/services/harness/README.md'
+      - '/services/harness/LICENSE'
+      - '/services/harness/rust-migration/consumer-acceptance/**'
+      - '/services/runtime/formal/toolchain.lock.json'
+      - '/services/runtime/scripts/tla-formal'
+      - '/tools/repo/check_host_gateway_mcp_consumer_surface.py'
+      - '/tools/repo/agent_plugin/test_materialize.py'
+      - '/tools/repo/agent_plugin/materialize.py'
+      - '/tools/repo/agent_plugin/source.py'
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+      runInCI: true

@@ -34,6 +34,12 @@ jobs:
       gateway_wake_sql: ${{ steps.affected.outputs.gateway_wake_sql }}
       formal: ${{ steps.affected.outputs.formal }}
       has_owner_tasks: ${{ steps.affected.outputs.has_owner_tasks }}
+      moon_scope: ${{ steps.affected.outputs.moon_scope }}
+      moon_base: ${{ steps.affected.outputs.moon_base }}
+      moon_head: ${{ steps.affected.outputs.moon_head }}
+      moon_targets: ${{ steps.moon-graph.outputs.targets }}
+      gateway_leaf_required: ${{ steps.affected.outputs.gateway_leaf_required }}
+      network_leaf_required: ${{ steps.affected.outputs.network_leaf_required }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     # GitHub-native isolated PostgreSQL consumer; no local test harness or
@@ -130,9 +136,12 @@ jobs:
             elif [[ "$EVENT_NAME" == "merge_group" ]]; then
               base="$MERGE_GROUP_BASE"
               head="$MERGE_GROUP_HEAD"
+              [[ "$base" =~ ^[0-9a-f]{40}$ && ! "$base" =~ ^0+$ && "$head" == "$GITHUB_SHA" ]]
+              git --no-replace-objects merge-base --is-ancestor "$base" "$head"
             else
               base="$PUSH_BEFORE"
               head="$EVENT_HEAD"
+              [[ "$base" =~ ^[0-9a-f]{40}$ && "$head" == "$GITHUB_SHA" ]]
             fi
             if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
               python3 tools/repo/affected_owners.py --all --format names > "$owners_file"
@@ -203,8 +212,12 @@ jobs:
           )
           base, head = sys.argv[4:] if plan_path.is_file() else (None, None)
           try:
+              projects = affected_owners.verification_projects()
+              leaf_routes = {project.root: project.queue_task for project in projects}
+              if (leaf_routes.get("services/gateway/") != "gateway:verify"
+                      or leaf_routes.get("platform/network/") != "//platform/network:ci"):
+                  raise ValueError("Moon Owner execution identity drift")
               if not plan_path.is_file():
-                  projects = affected_owners.verification_projects()
                   if selected != [project.name for project in projects]:
                       raise ValueError("incomplete full-scope verification project selection")
               convergence_plan.validate_queue_task_selection(
@@ -234,14 +247,39 @@ jobs:
           print(f"gateway_wake_native_task={task}")
           print(f"gateway_wake_sql={str(sql).lower()}")
           PY_WAKE_SCOPE
-          python3 tools/repo/ci_owner_shards.py "$tasks_file" > "$RUNNER_TEMP/ordivon-owner-shards.json"
+          # Keep the complete, validated authority queue for Wake/SQL/Formal.
+          # Only two ordinary execution labels leave the legacy shard input.
+          legacy_tasks="$RUNNER_TEMP/ordivon-legacy-owner-tasks.txt"
+          jq -Rr 'select(length > 0 and . != "gateway:verify" and . != "//platform/network:ci")' "$tasks_file" > "$legacy_tasks"
+          python3 tools/repo/ci_owner_shards.py "$legacy_tasks" > "$RUNNER_TEMP/ordivon-owner-shards.json"
           printf 'shards=%s\n' "$(cat "$RUNNER_TEMP/ordivon-owner-shards.json")" >> "$GITHUB_OUTPUT"
           has_owner_tasks=false
-          for task in "${tasks[@]-}"; do
-            if [[ "$task" != "formal:verify" && -n "$task" ]]; then
-              has_owner_tasks=true
-            fi
-          done
+          if grep -Exv 'formal:verify' "$legacy_tasks" >/dev/null; then
+            has_owner_tasks=true
+          fi
+
+          moon_head="$(git --no-replace-objects rev-parse HEAD)"
+          [[ "$moon_head" =~ ^[0-9a-f]{40}$ && "$moon_head" == "$GITHUB_SHA" ]]
+          moon_scope=all
+          moon_base="$moon_head"
+          if [[ -f "$RUNNER_TEMP/ordivon-convergence-plan.json" ]]; then
+            queue_class="$(jq -er '.queueClass | select(type == "string")' "$RUNNER_TEMP/ordivon-convergence-plan.json")"
+            case "$queue_class" in
+              CROSS_CUTTING) ;;
+              SCOPED|REPOSITORY_ONLY)
+                test "$head" = "$moon_head"
+                moon_scope=affected
+                moon_base="$(git --no-replace-objects merge-base --all "$base" "$moon_head")"
+                [[ "$moon_base" =~ ^[0-9a-f]{40}$ ]]
+                ;;
+              *) echo "Unknown Moon verification scope" >&2; exit 43 ;;
+            esac
+          fi
+          {
+            printf 'moon_scope=%s\nmoon_base=%s\nmoon_head=%s\n' "$moon_scope" "$moon_base" "$moon_head"
+            printf 'gateway_leaf_required=%s\n' "$(jq -Rsc 'split("\n") | index("gateway:verify") != null' "$tasks_file")"
+            printf 'network_leaf_required=%s\n' "$(jq -Rsc 'split("\n") | index("//platform/network:ci") != null' "$tasks_file")"
+          } >> "$GITHUB_OUTPUT"
           {
             printf 'has_owner_tasks=%s\n' "$has_owner_tasks"
             printf 'gateway_observation_formal=%s\n' "$gateway_witness"
@@ -297,6 +335,54 @@ jobs:
               echo '~~~'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Setup pinned Moon for Owner impact
+        id: moon
+        uses: ./.github/actions/setup-moon-owner-verification
+      - name: Read the native Moon Owner graph
+        id: moon-graph
+        shell: bash
+        env:
+          MOON: ${{ steps.moon.outputs.executable }}
+          MOON_SCOPE: ${{ steps.affected.outputs.moon_scope }}
+          MOON_BASE: ${{ steps.affected.outputs.moon_base }}
+          MOON_HEAD: ${{ steps.affected.outputs.moon_head }}
+          GATEWAY_REQUIRED: ${{ steps.affected.outputs.gateway_leaf_required }}
+          NETWORK_REQUIRED: ${{ steps.affected.outputs.network_leaf_required }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: diff.renames
+          GIT_CONFIG_VALUE_0: 'false'
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$MOON_HEAD"
+          test "$MOON_HEAD" = "$GITHUB_SHA"
+          case "$MOON_SCOPE" in
+            all)
+              test "$MOON_BASE" = "$MOON_HEAD"
+              targets='["gateway:verify","network:verify"]'
+              ;;
+            affected)
+              graph="$("$MOON" query affected --upstream none --downstream none)"
+              targets="$(jq -ce '
+                (.tasks // {}) as $tasks
+                | if ($tasks | type) == "object"
+                     and all($tasks | keys[]; . == "gateway:verify" or . == "network:verify")
+                  then ($tasks | keys) else error("unknown Moon Owner target") end
+              ' <<< "$graph")"
+              ;;
+            *) echo "Missing Moon verification scope" >&2; exit 43 ;;
+          esac
+          # Refuse scope drift before launching either effect; the verified
+          # obligation is a check on Moon's decision, not an alternate plan.
+          if ! jq -e --arg gateway "$GATEWAY_REQUIRED" --arg network "$NETWORK_REQUIRED" '
+            (index("gateway:verify") != null | tostring) == $gateway and
+            (index("network:verify") != null | tostring) == $network
+          ' <<< "$targets" >/dev/null; then
+            echo "Moon Owner graph disagrees with source-qualified obligations" >&2
+            exit 43
+          fi
+          printf 'targets=%s\n' "$targets" >> "$GITHUB_OUTPUT"
 
       - name: Validate edited reference collections
         shell: bash
@@ -823,14 +909,13 @@ jobs:
         shell: bash
         env:
           OWNER_TASKS_JSON: ${{ toJSON(matrix.tasks) }}
-          GATEWAY_OBSERVATION_FORMAL: ${{ needs.root-preflight.outputs.gateway_observation_formal }}
           PAPER_PG_PORT: ${{ job.services.paper_postgres.ports['5432'] }}
           RUNTIME_PG_SOCKET: /var/tmp/ordivon-runtime-ci-pg
         run: |
           set -euo pipefail
           # GitHub's matrix data is a JSON array from the verified preflight.
           # No word splitting, eval, shell sourcing, or loss of owner identity.
-          gateway_task=$(python3 - "$RUNNER_TEMP/ordivon-affected-tasks.txt" <<'PYTASKS'
+          python3 - "$RUNNER_TEMP/ordivon-affected-tasks.txt" <<'PYTASKS'
           import json
           import os
           import sys
@@ -847,12 +932,12 @@ jobs:
           allowed = {project.queue_task: project.root for project in affected_owners.verification_projects()}
           if set(tasks) - allowed.keys():
               raise SystemExit("unknown verification task in shard")
+          if {allowed[task] for task in tasks} & {"services/gateway/", "platform/network/"}:
+              raise SystemExit("Moon Owner execution leaked into a legacy shard")
           Path(sys.argv[1]).write_text(
               "".join(task + "\n" for task in tasks), encoding="utf-8"
           )
-          print(next((task for task in tasks if allowed[task] == "services/gateway/"), ""))
           PYTASKS
-          )
           while IFS= read -r task || [[ -n "$task" ]]; do
             [[ -z "$task" ]] && continue
             if [[ "$task" == "formal:verify" ]]; then
@@ -951,16 +1036,6 @@ jobs:
             else
               mise run "$task" </dev/null
             fi
-            if [[ "$task" == "$gateway_task" ]]; then
-              case "$GATEWAY_OBSERVATION_FORMAL" in
-                true)
-                  services/runtime/scripts/tla-formal ensure >/dev/null
-                  mise run gateway:formal:verify </dev/null
-                  ;;
-                false) ;;
-                *) echo "Missing Gateway witness selection" >&2; exit 1 ;;
-              esac
-            fi
             echo "::endgroup::"
           done < "$RUNNER_TEMP/ordivon-affected-tasks.txt"
 
@@ -970,7 +1045,7 @@ jobs:
   root-verification:
     name: root-verification
     if: always()
-    needs: [root-preflight, repo-mechanics, owner-verification]
+    needs: [root-preflight, repo-mechanics, owner-verification, moon-gateway-owner, moon-network-owner]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1005,3 +1080,120 @@ jobs:
             echo "ERROR: preflight omitted the Owner selection witness" >&2
             exit 1
           fi
+      - name: Enforce both native Moon Owner obligations
+        shell: bash
+        env:
+          GATEWAY_REQUIRED: ${{ needs.root-preflight.outputs.gateway_leaf_required }}
+          NETWORK_REQUIRED: ${{ needs.root-preflight.outputs.network_leaf_required }}
+          GATEWAY_SELECTED: ${{ contains(fromJSON(needs.root-preflight.outputs.moon_targets), 'gateway:verify') }}
+          NETWORK_SELECTED: ${{ contains(fromJSON(needs.root-preflight.outputs.moon_targets), 'network:verify') }}
+          GATEWAY_RESULT: ${{ needs.moon-gateway-owner.result }}
+          NETWORK_RESULT: ${{ needs.moon-network-owner.result }}
+          GATEWAY_EFFECT: ${{ needs.moon-gateway-owner.outputs.effect }}
+          NETWORK_EFFECT: ${{ needs.moon-network-owner.outputs.effect }}
+        run: |
+          set -euo pipefail
+          require_leaf() {
+            local name="$1" required="$2" selected="$3" result="$4" effect="$5"
+            if [[ "$required" != "$selected" ]]; then
+              echo "ERROR: Moon native graph differs from the admitted $name obligation" >&2
+              return 1
+            fi
+            case "$selected:$result:$effect" in
+              true:success:passed|false:skipped:) ;;
+              *) echo "ERROR: missing exact native $name Owner outcome" >&2; return 1 ;;
+            esac
+          }
+          require_leaf Gateway "$GATEWAY_REQUIRED" "$GATEWAY_SELECTED" "$GATEWAY_RESULT" "$GATEWAY_EFFECT"
+          require_leaf Network "$NETWORK_REQUIRED" "$NETWORK_SELECTED" "$NETWORK_RESULT" "$NETWORK_EFFECT"
+
+  moon-gateway-owner:
+    needs: root-preflight
+    if: needs.root-preflight.result == 'success' && contains(fromJSON(needs.root-preflight.outputs.moon_targets), 'gateway:verify')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      MOON_TARGET: gateway:verify
+    outputs:
+      effect: ${{ steps.effect.outputs.state }}
+    steps: &moon-owner-steps
+      - name: Checkout exact Owner verification revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.root-preflight.outputs.moon_head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify native Owner source
+        shell: bash
+        env:
+          MOON_HEAD: ${{ needs.root-preflight.outputs.moon_head }}
+        run: |
+          set -euo pipefail
+          test "$(git --no-replace-objects rev-parse HEAD)" = "$MOON_HEAD"
+          test "$MOON_HEAD" = "$GITHUB_SHA"
+          git --no-replace-objects show "$MOON_HEAD:tools/repo/selector_source_contract.py" |
+            python3 - --source-cut "$MOON_HEAD" --scope ci
+      - name: Setup root verification for the native Owner
+        uses: ./.github/actions/setup-root-verification
+        with:
+          sql-verifiers: 'false'
+      - name: Setup pinned Moon for Owner execution
+        id: moon
+        uses: ./.github/actions/setup-moon-owner-verification
+      - name: Run exactly one native Moon Owner effect
+        id: effect
+        shell: bash
+        env:
+          MOON: ${{ steps.moon.outputs.executable }}
+          MOON_SCOPE: ${{ needs.root-preflight.outputs.moon_scope }}
+          MOON_BASE: ${{ needs.root-preflight.outputs.moon_base }}
+          MOON_HEAD: ${{ needs.root-preflight.outputs.moon_head }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: diff.renames
+          GIT_CONFIG_VALUE_0: 'false'
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$MOON_HEAD"
+          test "$MOON_HEAD" = "$GITHUB_SHA"
+          python3 tools/repo/ci_mise_source_witness.py
+          report=.moon/cache/ciReport.json
+          test ! -e "$report"
+          case "$MOON_SCOPE" in
+            all)
+              test "$MOON_BASE" = "$MOON_HEAD"
+              "$MOON" ci "$MOON_TARGET" --force --cache off --upstream none --downstream none
+              ;;
+            affected)
+              "$MOON" ci "$MOON_TARGET" --cache off --upstream none --downstream none
+              ;;
+            *) exit 43 ;;
+          esac
+          jq -e --arg target "$MOON_TARGET" '
+            .context.primaryTargets == [$target] and
+            ([.actions[] | select(.node.action == "run-task") | [.node.params.target, .status]] == [[$target, "passed"]])
+          ' "$report" >/dev/null
+          printf 'state=passed\n' >> "$GITHUB_OUTPUT"
+      - name: Report native Gateway wake lane admission
+        if: env.MOON_TARGET == 'gateway:verify' && needs.root-preflight.outputs.gateway_wake_native_task == 'gateway:verify'
+        shell: bash
+        run: |
+          echo "Gateway wake physical evidence: PhysicalRunnerUnavailable (Hosted is SQL-only for this release gate)." >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify admitted Gateway observation formal
+        if: env.MOON_TARGET == 'gateway:verify' && needs.root-preflight.outputs.gateway_observation_formal == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          services/runtime/scripts/tla-formal ensure >/dev/null
+          mise run gateway:formal:verify </dev/null
+
+  moon-network-owner:
+    needs: root-preflight
+    if: needs.root-preflight.result == 'success' && contains(fromJSON(needs.root-preflight.outputs.moon_targets), 'network:verify')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      MOON_TARGET: network:verify
+    outputs:
+      effect: ${{ steps.effect.outputs.state }}
+    steps: *moon-owner-steps

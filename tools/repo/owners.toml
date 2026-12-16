@@ -23,7 +23,7 @@ paths = ["tools/repo/"]
 
 [[source_regions]]
 name = "repository-root"
-paths = [".gitignore", ".gitleaksignore", "mise.toml", "renovate.json", "AGENTS.md", "CONTRIBUTING.md", "LICENSE", "README.md", "SECURITY.md"]
+paths = [".gitignore", ".gitleaksignore", ".moon/workspace.yml", "mise.toml", "renovate.json", "AGENTS.md", "CONTRIBUTING.md", "LICENSE", "README.md", "SECURITY.md"]
 
 [[source_regions]]
 name = "github-integration"
