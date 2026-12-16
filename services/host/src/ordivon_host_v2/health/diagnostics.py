@@ -15,6 +15,12 @@ from rfc8785 import CanonicalizationError
 from ..canonical_json import canonical_digest
 from ..errors import InvalidArgumentError
 from ..postgres_connections import HostPostgresConnections
+from ..reserved_wake_scope import (
+    visible_message_relation,
+    visible_reference,
+    visible_scope,
+    visible_space,
+)
 from .receipt_roots import count_invalid_work_receipt_roots
 
 
@@ -37,10 +43,10 @@ def _read_authority(conn: psycopg.Connection[dict[str, Any]]) -> dict[str, Any]:
         "(SELECT COALESCE(jsonb_object_agg(state,n),'{}'::jsonb) "
         "FROM (SELECT state,count(*) AS n FROM works GROUP BY state) w) AS work_states,"
         "(SELECT count(*) FROM work_snapshots) AS snapshots,"
-        "(SELECT count(*) FROM spaces) AS spaces,"
-        "(SELECT count(*) FROM topics) AS topics,"
-        "(SELECT count(*) FROM messages) AS messages,"
-        "(SELECT count(*) FROM subscriptions) AS subscriptions,"
+        f"(SELECT count(*) FROM spaces WHERE {visible_space()}) AS spaces,"
+        f"(SELECT count(*) FROM topics WHERE {visible_scope()}) AS topics,"
+        f"(SELECT count(*) FROM messages WHERE {visible_scope()}) AS messages,"
+        f"(SELECT count(*) FROM subscriptions WHERE {visible_reference('target_ref')}) AS subscriptions,"
         "(SELECT value FROM swf_change_clock WHERE singleton) AS change_high "
         "FROM host_v2_schema WHERE singleton"
     ).fetchone()
@@ -107,7 +113,8 @@ class HostStatusQueries(HostPostgresConnections):
                 message_topic_bad = int(
                     conn.execute(
                         "SELECT count(*) AS value FROM messages m JOIN topics t USING(topic_ref) "
-                        "WHERE m.space_ref<>t.space_ref"
+                        f"WHERE {visible_scope('m.space_ref', 'm.topic_ref')} "
+                        f"AND {visible_scope('t.space_ref', 't.topic_ref')} AND m.space_ref<>t.space_ref"
                     ).fetchone()["value"]
                 )
                 add_check(
@@ -120,7 +127,8 @@ class HostStatusQueries(HostPostgresConnections):
                         "SELECT count(*) AS value FROM message_relations r "
                         "JOIN messages s ON s.message_ref=r.source_message_ref "
                         "LEFT JOIN messages t ON t.message_ref=r.target_ref "
-                        "WHERE r.relation='reply_to' AND "
+                        f"WHERE {visible_message_relation('r.source_message_ref', 'r.target_ref', 'r.relation')} "
+                        "AND r.relation='reply_to' AND "
                         "(t.message_ref IS NULL OR s.space_ref<>t.space_ref OR s.topic_ref<>t.topic_ref)"
                     ).fetchone()["value"]
                 )
@@ -174,7 +182,8 @@ class HostStatusQueries(HostPostgresConnections):
                             "SELECT count(*) AS value FROM message_relations r "
                             "JOIN messages s ON s.message_ref=r.source_message_ref "
                             "JOIN messages t ON t.message_ref=r.target_ref "
-                            "WHERE r.relation='reply_to' AND t.sequence>=s.sequence"
+                            f"WHERE {visible_message_relation('r.source_message_ref', 'r.target_ref', 'r.relation')} "
+                            "AND r.relation='reply_to' AND t.sequence>=s.sequence"
                         ).fetchone()["value"]
                     )
                     add_check(

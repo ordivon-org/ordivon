@@ -15,6 +15,7 @@ from .command_receipts import claim_command_receipt, record_command_receipt
 from .errors import ConflictError
 from .references.actor_refs import ActorReferenceLookup
 from .references.record_refs import RecordReferenceLookup
+from .reserved_wake_scope import reject_reserved
 from .social_errors import MessageNotFound as MessageNotFound
 from .social_errors import SpaceNotFound as SpaceNotFound
 from .social_errors import TopicNotFound as TopicNotFound
@@ -30,6 +31,9 @@ class SocialSpaceCommands:
         self._connect = connect
 
     def create_space(self, value: SpaceInput, *, client_request_id: str) -> dict[str, Any]:
+        reject_reserved(space=value.space_ref)
+        for subject in value.subject_refs:
+            reject_reserved(subject=subject)
         request = {"operation": "space.create", **value.model_dump(mode="json")}
         request_digest = canonical_digest(request)
         with self._connect() as conn, conn.transaction():

@@ -16,6 +16,7 @@ from .command_receipts import claim_command_receipt, record_command_receipt
 from .errors import ConflictError
 from .references.actor_refs import ActorReferenceLookup
 from .references.record_refs import RecordReferenceLookup
+from .reserved_wake_scope import reject_reserved, visible_scope
 from .social_errors import MessageNotFound as MessageNotFound
 from .social_errors import SpaceNotFound as SpaceNotFound
 from .social_errors import TopicNotFound as TopicNotFound
@@ -46,6 +47,7 @@ class SocialMessageCommands:
         self._connect = connect
 
     def post_message(self, value: MessageInput) -> dict[str, Any]:
+        reject_reserved(space=value.space_ref, topic=value.topic_ref, subject=value.message_ref)
         # Omission preserves both pre-guard request IDs and durable request digests.
         request = {"operation": "message.post", **value.model_dump(mode="json", exclude_none=True)}
         request_digest = canonical_digest(request)
@@ -76,7 +78,7 @@ class SocialMessageCommands:
                     row = conn.execute(
                         "SELECT sequence,message_ref,space_ref,topic_ref,author_actor_ref,"
                         "message_kind,body,message_digest,recorded_at_ms,created_at "
-                        "FROM messages WHERE message_ref=%s",
+                        f"FROM messages WHERE message_ref=%s AND {visible_scope()}",
                         (value.message_ref,),
                     ).fetchone()
                     if row is None or row["message_digest"] != message_digest:
@@ -123,11 +125,11 @@ class SocialMessageCommands:
                 row = conn.execute(
                     "SELECT sequence,message_ref,client_request_id,space_ref,topic_ref,author_actor_ref,"
                     "message_kind,body,message_digest,recorded_at_ms,created_at FROM messages "
-                    "WHERE message_ref=%s",
+                    f"WHERE message_ref=%s AND {visible_scope()}",
                     (value.message_ref,),
                 ).fetchone()
                 if row is None:
-                    raise RuntimeError("message declaration disappeared")
+                    raise MessageNotFound(value.message_ref)
                 if row["message_digest"] != message_digest:
                     raise ConflictError("message_ref already exists with different content")
                 # Do not promote an unguarded or prior-epoch row into a guarded receipt.
@@ -168,14 +170,14 @@ class SocialMessageCommands:
         request = {"operation": "message.relation.add", **value.model_dump(mode="json")}
         request_digest = canonical_digest(request)
         with self._connect() as conn, conn.transaction():
+            ActorReferenceLookup._require_actor(conn, value.actor_ref)
+            source = require_message(conn, value.source_message_ref)
+            self._validate_relation_target(conn, source, value)
             replay = claim_command_receipt(
                 conn, client_request_id, "message.relation.add", request_digest
             )
             if replay is not None:
                 return replay
-            ActorReferenceLookup._require_actor(conn, value.actor_ref)
-            source = require_message(conn, value.source_message_ref)
-            self._validate_relation_target(conn, source, value)
             row = conn.execute(
                 "INSERT INTO message_relations(source_message_ref,relation,target_ref,created_by_actor_ref) "
                 "VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING "
@@ -246,4 +248,7 @@ class SocialMessageCommands:
                 raise ConflictError("message cannot supersede itself")
         elif value.relation == MessageRelationKind.MENTIONS:
             ActorReferenceLookup._require_actor(conn, value.target_ref)
-        # references/about intentionally accept opaque external refs; presence is not existence proof.
+        else:
+            # An opaque target stays opaque. A private ID is rejected by its
+            # reserved namespace whether or not a corresponding row exists.
+            reject_reserved(subject=value.target_ref)

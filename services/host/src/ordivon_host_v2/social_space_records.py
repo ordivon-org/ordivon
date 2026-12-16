@@ -3,6 +3,7 @@
 Uses the caller's PostgreSQL transaction and exact existing response-byte budget.
 Does not own a second write store or a new connection.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -12,6 +13,7 @@ import psycopg
 from .canonical_json import canonical_bytes
 from .collection_pagination import DEFAULT_SPACE_MAX_BYTES, MIN_SPACE_MAX_BYTES, validate_max_bytes
 from .errors import InvalidArgumentError
+from .reserved_wake_scope import reject_reserved, visible_reference, visible_topic
 from .social_errors import SpaceNotFound
 
 
@@ -24,6 +26,7 @@ def read_space_in_tx(
     max_bytes: int = DEFAULT_SPACE_MAX_BYTES,
 ) -> dict[str, Any]:
     validate_max_bytes(max_bytes, minimum=MIN_SPACE_MAX_BYTES)
+    reject_reserved(space=space_ref)
     space = conn.execute(
         "SELECT space_ref,purpose,created_by_actor_ref,created_at FROM spaces WHERE space_ref=%s",
         (space_ref,),
@@ -32,7 +35,8 @@ def read_space_in_tx(
         raise SpaceNotFound(space_ref)
     subject_count = int(
         conn.execute(
-            "SELECT count(*) AS n FROM space_subjects WHERE space_ref=%s", (space_ref,)
+            f"SELECT count(*) AS n FROM space_subjects WHERE space_ref=%s AND {visible_reference('subject_ref')}",
+            (space_ref,),
         ).fetchone()["n"]
     )
     participant_count = int(
@@ -42,12 +46,13 @@ def read_space_in_tx(
     )
     topic_count = int(
         conn.execute(
-            "SELECT count(*) AS n FROM topics WHERE space_ref=%s AND state <> 'archived'",
+            f"SELECT count(*) AS n FROM topics WHERE space_ref=%s AND {visible_topic()} AND state <> 'archived'",
             (space_ref,),
         ).fetchone()["n"]
     )
     subject_rows = conn.execute(
-        "SELECT subject_ref FROM space_subjects WHERE space_ref=%s ORDER BY subject_ref LIMIT 129",
+        f"SELECT subject_ref FROM space_subjects WHERE space_ref=%s AND {visible_reference('subject_ref')} "
+        "ORDER BY subject_ref LIMIT 129",
         (space_ref,),
     ).fetchall()
     participant_rows = conn.execute(
@@ -56,7 +61,7 @@ def read_space_in_tx(
     ).fetchall()
     topic_rows = conn.execute(
         "SELECT topic_ref,title,state,created_by_actor_ref,created_at,updated_at FROM topics "
-        "WHERE space_ref=%s AND state <> 'archived' ORDER BY topic_ref LIMIT %s",
+        f"WHERE space_ref=%s AND {visible_topic()} AND state <> 'archived' ORDER BY topic_ref LIMIT %s",
         (space_ref, topic_limit + 1),
     ).fetchall()
     subjects = [row["subject_ref"] for row in subject_rows[:128]]

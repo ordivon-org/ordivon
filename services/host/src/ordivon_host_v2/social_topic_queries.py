@@ -25,6 +25,7 @@ from .errors import InvalidArgumentError
 from .postgres_bounds import HOST_WIRE_INT_MAX
 from .references.actor_refs import ActorReferenceLookup
 from .references.record_refs import RecordReferenceLookup
+from .reserved_wake_scope import visible_scope, visible_topic
 from .social_errors import TopicResumeCursorAhead
 from .social_message_records import verified_message_wire
 from .topic_cursor_records import get_topic_cursor_in_tx, topic_high_sequence_in_tx
@@ -57,7 +58,7 @@ class SocialTopicReadQueries:
             RecordReferenceLookup._require_space(conn, space_ref)
             rows = conn.execute(
                 "SELECT topic_ref,title,state,created_by_actor_ref,created_at,updated_at FROM topics "
-                "WHERE space_ref=%s AND (%s OR state <> 'archived') "
+                f"WHERE space_ref=%s AND {visible_topic()} AND (%s OR state <> 'archived') "
                 "AND (%s::text IS NULL OR topic_ref>%s) "
                 "ORDER BY topic_ref LIMIT %s",
                 (space_ref, include_archived, after_topic_ref, after_topic_ref, limit + 1),
@@ -107,7 +108,9 @@ class SocialTopicReadQueries:
         if type(limit) is not int or not 1 <= limit <= COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,500]")
         if type(after_sequence) is not int or not 0 <= after_sequence <= HOST_WIRE_INT_MAX:
-            raise InvalidArgumentError("after_sequence must be non-negative within JSON safe integer range")
+            raise InvalidArgumentError(
+                "after_sequence must be non-negative within JSON safe integer range"
+            )
         validate_max_bytes(max_bytes, minimum=MIN_MESSAGE_COLLECTION_MAX_BYTES)
         with self._connect() as conn, conn.transaction():
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -122,7 +125,7 @@ class SocialTopicReadQueries:
             rows = conn.execute(
                 "SELECT sequence,message_ref,space_ref,topic_ref,author_actor_ref,"
                 "message_kind,body,message_digest,recorded_at_ms,created_at "
-                "FROM messages WHERE topic_ref=%s AND sequence>%s "
+                f"FROM messages WHERE topic_ref=%s AND sequence>%s AND {visible_scope()} "
                 "ORDER BY sequence LIMIT %s",
                 (topic_ref, after_sequence, limit + 1),
             ).fetchall()

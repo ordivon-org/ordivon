@@ -12,6 +12,7 @@ from .coordination_inputs import CoordinationIntentInput, IntentStanding
 from .errors import ConflictError
 from .references.actor_refs import ActorReferenceLookup
 from .references.record_refs import RecordReferenceLookup
+from .reserved_wake_scope import reject_reserved
 from .social_errors import MessageNotFound as MessageNotFound
 from .social_errors import SpaceNotFound as SpaceNotFound
 from .social_errors import TopicNotFound as TopicNotFound
@@ -28,6 +29,7 @@ class CoordinationIntentCommands:
     def declare_intent(
         self, value: CoordinationIntentInput, *, client_request_id: str
     ) -> dict[str, Any]:
+        reject_reserved(space=value.space_ref, subject=value.subject_ref)
         value.validate_window()
         request = {"operation": "intent.declare", **value.model_dump(mode="json")}
         request_digest = canonical_digest(request)

@@ -15,6 +15,7 @@ from .errors import ConflictError, InvalidArgumentError
 from .postgres_bounds import HOST_WIRE_INT_MAX
 from .references.actor_refs import ActorReferenceLookup
 from .references.record_refs import RecordReferenceLookup
+from .reserved_wake_scope import reject_reserved, visible_scope
 from .social_errors import MessageNotFound as MessageNotFound
 from .social_errors import SpaceNotFound as SpaceNotFound
 from .social_errors import TopicNotFound as TopicNotFound
@@ -30,6 +31,7 @@ class SocialTopicCommands:
         self._connect = connect
 
     def create_topic(self, value: TopicInput, *, client_request_id: str) -> dict[str, Any]:
+        reject_reserved(space=value.space_ref, topic=value.topic_ref)
         request = {"operation": "topic.create", **value.model_dump(mode="json")}
         request_digest = canonical_digest(request)
         with self._connect() as conn, conn.transaction():
@@ -104,6 +106,7 @@ class SocialTopicCommands:
             raise InvalidArgumentError(
                 "expected_high_sequence must be a non-negative integer within JSON safe integer range"
             )
+        reject_reserved(topic=topic_ref)
         request = {
             "operation": "topic.state.set",
             "topicRef": topic_ref,
@@ -121,7 +124,7 @@ class SocialTopicCommands:
             topic = RecordReferenceLookup._require_topic(conn, topic_ref, for_no_key_update=True)
             high = int(
                 conn.execute(
-                    "SELECT COALESCE(MAX(sequence),0) AS high FROM messages WHERE topic_ref=%s",
+                    f"SELECT COALESCE(MAX(sequence),0) AS high FROM messages WHERE topic_ref=%s AND {visible_scope()}",
                     (topic_ref,),
                 ).fetchone()["high"]
             )
@@ -170,6 +173,7 @@ class SocialTopicCommands:
     ) -> dict[str, Any]:
         if type(cursor) is not int or not 0 <= cursor <= HOST_WIRE_INT_MAX:
             raise InvalidArgumentError("cursor must be non-negative within JSON safe integer range")
+        reject_reserved(topic=topic_ref)
         request = {
             "operation": "topic.cursor.ack",
             "actorRef": actor_ref,

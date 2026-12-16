@@ -13,13 +13,14 @@ from typing import Any
 import psycopg
 
 from .errors import ConflictError
+from .reserved_wake_scope import visible_scope
 
 
 def topic_high_sequence_in_tx(conn: psycopg.Connection[dict[str, Any]], topic_ref: str) -> int:
     """Read the committed Topic message horizon in the caller's PG transaction."""
     return int(
         conn.execute(
-            "SELECT COALESCE(MAX(sequence),0) AS high FROM messages WHERE topic_ref=%s",
+            f"SELECT COALESCE(MAX(sequence),0) AS high FROM messages WHERE topic_ref=%s AND {visible_scope()}",
             (topic_ref,),
         ).fetchone()["high"]
     )
@@ -35,7 +36,7 @@ def get_topic_cursor_in_tx(
     row = conn.execute(
         "SELECT COALESCE((SELECT cursor FROM topic_consumption_cursors "
         "WHERE actor_ref=%s AND topic_ref=%s),0) AS cursor,"
-        "COALESCE(MAX(sequence),0) AS high FROM messages WHERE topic_ref=%s",
+        f"COALESCE(MAX(sequence),0) AS high FROM messages WHERE topic_ref=%s AND {visible_scope()}",
         (actor_ref, topic_ref, topic_ref),
     ).fetchone()
     return {
