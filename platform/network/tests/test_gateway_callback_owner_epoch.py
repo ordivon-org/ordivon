@@ -55,14 +55,14 @@ class OwnerSourceCut(unittest.TestCase):
             with self.assertRaisesRegex(resolver.Refused,"OwnerGenerationChanged"):
                 resolver.verified_epoch(changed, resolver.payload(root_scope))
 
-    def test_executable_gateway_dropin_has_all_three_immutable_mounts(self):
+    def test_executable_gateway_dropin_binds_only_the_stable_read_only_owner_view(self):
         fragment = (CONSUMER / "gateway-dns-mount.candidate.conf").read_text().splitlines()
-        root = "/run/private/ordivon-network-v2-gateway-callback/"
+        owner_view = "/run/private/ordivon-network-v2-gateway-callback/view"
         dest = "/run/ordivon-gateway-callback/"
-        self.assertCountEqual(
-            [line for line in fragment if line.startswith("BindReadOnlyPaths=")],
-            [f"BindReadOnlyPaths=-{root}{entry}:{dest}{entry}"
-             for entry in ("connect.sock", "resolve.sock", "generation.json")],
+        mount_directives = {"BindReadOnlyPaths", "BindPaths", "ReadWritePaths", "TemporaryFileSystem"}
+        self.assertEqual(
+            [line for line in fragment if line.partition("=")[0].strip() in mount_directives],
+            [f"BindReadOnlyPaths=-{owner_view}:{dest.rstrip('/')}"],
         )
         self.assertIn("Environment=ORDIVON_GATEWAY_EVENTS_CALLBACK_PROXY_SOCKET="+dest+"connect.sock",fragment)
         self.assertFalse(any("ENABLE" in line or "EVENTS_PILOT" in line for line in fragment if line.startswith("Environment=")))
