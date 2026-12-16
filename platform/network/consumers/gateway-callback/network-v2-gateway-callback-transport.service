@@ -1,0 +1,17 @@
+[Unit]
+Description=Gateway-only Unix transport to the loaded shared Gluetun carrier
+PartOf=network-v2-gateway-callback-transport.socket
+Requisite=network-v2-shared-egress.target network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+After=network-v2-shared-egress.target network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+StopPropagatedFrom=network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+
+[Service]
+Type=notify
+ExecStartPre=/usr/bin/python3 -IB /usr/local/libexec/network-v2/gateway-callback-dns-capability.py authorize-transport
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=4 --exit-idle-time=5s 10.252.246.2:19680
+NetworkNamespacePath=/run/netns/nv2-browserless-prod
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+TimeoutStopSec=1s

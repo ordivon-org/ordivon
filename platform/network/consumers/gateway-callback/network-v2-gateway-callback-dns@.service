@@ -1,0 +1,21 @@
+[Unit]
+Description=Resolve only the official Gateway callback with the loaded owner
+PartOf=network-v2-gateway-callback-dns.socket
+Requisite=network-v2-shared-egress.target network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+After=network-v2-shared-egress.target network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+StopPropagatedFrom=network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/network-v2/gateway-callback-dns-capability.py
+StandardInput=socket
+StandardOutput=null
+StandardError=journal
+RuntimeMaxSec=5s
+TimeoutStopSec=1s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6

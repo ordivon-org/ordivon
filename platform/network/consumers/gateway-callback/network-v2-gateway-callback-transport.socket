@@ -1,0 +1,14 @@
+[Unit]
+Description=Private Unix capability for the admitted Gateway callback transport
+Requisite=network-v2-shared-egress.target network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+After=network-v2-shared-egress.target network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+StopPropagatedFrom=network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+
+[Socket]
+ListenStream=/run/private/ordivon-network-v2-gateway-callback/connect.sock
+DirectoryMode=0700
+SocketMode=0666
+SocketUser=root
+SocketGroup=root
+Accept=no
+RemoveOnStop=yes

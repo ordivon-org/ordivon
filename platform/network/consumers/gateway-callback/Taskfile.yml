@@ -1,0 +1,15 @@
+version: '3'
+
+tasks:
+  consumer:gateway-callback:test:
+    desc: Check the fixed DNS capability and typed POSIX boundary without network admission
+    cmds:
+      - python3 -IB -c "import sys,unittest;sys.path.insert(0,'consumers/gateway-callback');unittest.main(module='test_resolver_capability')"
+      - python3 -IB consumers/gateway-callback/gateway-callback-native-dns.py fixture
+
+  consumer:gateway-callback:stage:
+    desc: Stage only the exact local Gateway callback provider files; never activate or write production
+    preconditions:
+      - test -n "$ORDIVON_NETWORK_GATEWAY_CALLBACK_STAGE_ROOT"
+    cmds:
+      - python3 -IB consumers/gateway-callback/stage_candidate.py --classifier scripts/native-sourcecut.py --stage-root "$ORDIVON_NETWORK_GATEWAY_CALLBACK_STAGE_ROOT"

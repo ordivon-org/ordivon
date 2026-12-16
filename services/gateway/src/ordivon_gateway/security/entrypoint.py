@@ -154,6 +154,9 @@ def protect_http_app(
     return app
 
 
+_EVENTS_CALLBACK_PROXY_SOCKET = Path("/run/ordivon-gateway-callback/connect.sock")
+
+
 @dataclass(frozen=True)
 class EventPilot:
     file: Path
@@ -162,6 +165,7 @@ class EventPilot:
     bearer: str | None
     database: tuple[str, int, str, str] | None
     ingress: IngressIdentity | None = None
+    callback_proxy_socket: Path | None = None
 
 
 def event_pilot_from_env() -> EventPilot | None:
@@ -179,6 +183,15 @@ def event_pilot_from_env() -> EventPilot | None:
     directory = Path(setting("EVENTS_PILOT_DIR"))
     key = setting("EVENTS_PILOT_KEY_FILE")
     host = setting("EVENTS_PILOT_CALLBACK_HOST")
+    callback_proxy_socket = None
+    if raw_socket := os.environ.get("ORDIVON_GATEWAY_EVENTS_CALLBACK_PROXY_SOCKET"):
+        if (
+            not shared
+            or host != "connectors.api.openai.com"
+            or raw_socket != str(_EVENTS_CALLBACK_PROXY_SOCKET)
+        ):
+            raise RuntimeError("Callback proxy requires the private Network-v2 socket")
+        callback_proxy_socket = _EVENTS_CALLBACK_PROXY_SOCKET
     pdp = urlsplit(setting("AUTHZEN_EVALUATION_ENDPOINT"))
     ingress = Path(setting("EVENTS_PILOT_BEARER_FILE"))
     pg = None
@@ -256,7 +269,13 @@ def event_pilot_from_env() -> EventPilot | None:
             ):
                 raise RuntimeError("Event state must be separate from local ingress")
         return EventPilot(
-            file, secret.encode("ascii"), host, None, pg, IngressIdentity(principal, issuer)
+            file,
+            secret.encode("ascii"),
+            host,
+            None,
+            pg,
+            IngressIdentity(principal, issuer),
+            callback_proxy_socket=callback_proxy_socket,
         )
 
     if (

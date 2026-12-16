@@ -1,0 +1,16 @@
+[Unit]
+Description=Private fixed-name Gateway callback resolver capability
+Requisite=network-v2-shared-egress.target network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+After=network-v2-shared-egress.target network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+StopPropagatedFrom=network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service
+ConditionPathIsSocket=/run/private/ordivon-network-v2-gateway-callback/connect.sock
+
+[Socket]
+ListenStream=/run/private/ordivon-network-v2-gateway-callback/resolve.sock
+DirectoryMode=0700
+SocketMode=0666
+SocketUser=root
+SocketGroup=root
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes

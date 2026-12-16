@@ -14,6 +14,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -24,7 +25,13 @@ from mcp.server.context import CallNext, ServerRequestContext
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..security import CapabilityAuthorizer, EventPermission, IngressIdentity
-from .webhook import callback_host, post_https, signed_headers, signing_key
+from .webhook import (
+    callback_host,
+    check_callback_proxy_socket,
+    post_https,
+    signed_headers,
+    signing_key,
+)
 
 TOPIC = "topic:gateway:attention"
 NAME = "ordivon.attention_required"
@@ -178,6 +185,7 @@ class EventBridge:
         *,
         database: tuple[str, int, str, str] | None = None,
         ingress: IngressIdentity | None = None,
+        callback_proxy_socket: Path | None = None,
     ):
         if file.parent.stat().st_mode & 0o077:
             raise ValueError("private subscription directory required")
@@ -186,7 +194,16 @@ class EventBridge:
         self._path = file
         self._cipher = Fernet(key)
         self._host = callback_host
-        self._post = post
+        if callback_proxy_socket is not None:
+            if post is not post_https:
+                raise ValueError("callback proxy requires the native transport")
+            check_callback_proxy_socket(callback_host, callback_proxy_socket)
+        self._proxied = callback_proxy_socket is not None
+        self._post = (
+            post
+            if callback_proxy_socket is None
+            else partial(post_https, proxy_socket=callback_proxy_socket)
+        )
         self._lock = asyncio.Lock()
         self._pep = None
 
@@ -387,7 +404,13 @@ class EventBridge:
             except TimeoutError, httpcore2.TimeoutException:
                 _observe_event_operation("challenge", "timeout")
                 raise _endpoint_error("timeout") from None
-            except OSError, ValueError, httpcore2.NetworkError, httpcore2.ProtocolError:
+            except (
+                OSError,
+                ValueError,
+                httpcore2.NetworkError,
+                httpcore2.ProtocolError,
+                httpcore2.ProxyError,
+            ):
                 _observe_event_operation("challenge", failure)
                 raise _endpoint_error("challenge_failed") from None
             verified = time.time()
@@ -450,6 +473,8 @@ class EventBridge:
                     return {sub.id: "expired"}
                 if previous := sub.accepted.get(message.eventId):
                     return {sub.id: "duplicate" if previous == digest else "conflict"}
+                if self._proxied and begin_send is None:
+                    return {sub.id: "fenced"}
                 keys = [sub.secret]
                 if sub.old_secret and time.time() < sub.rotate_until:
                     keys.append(sub.old_secret)
@@ -471,7 +496,12 @@ class EventBridge:
                         code, _ = await self._post(sub.url, body, headers)
                 except TimeoutError, httpcore2.TimeoutException:
                     reason = "timeout"
-                except OSError, httpcore2.NetworkError, httpcore2.ProtocolError:
+                except (
+                    OSError,
+                    httpcore2.NetworkError,
+                    httpcore2.ProtocolError,
+                    httpcore2.ProxyError,
+                ):
                     reason = "network"
                 except ValueError:
                     return {sub.id: "denied"}
