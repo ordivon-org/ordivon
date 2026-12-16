@@ -305,6 +305,17 @@ def test_shared_gateway_remains_readable_when_private_wake_database_is_down(
     socket_dir = socket_root / "dedicated-pg"
     if socket_directory_present:
         socket_dir.mkdir(mode=0o700)
+    native_lstat = Path.lstat
+
+    def lstat(path):
+        metadata = native_lstat(path)
+        if path == socket_root:
+            return os.stat_result(metadata[:4] + (0,) + metadata[5:])
+        return metadata
+
+    # Model only the service UID-independent owner of /run. The private
+    # PostgreSQL directory and the worker's socket connect stay real.
+    monkeypatch.setattr(Path, "lstat", lstat)
     monkeypatch.setattr(entrypoint, "_EVENTS_COLD_PG_ROOT", socket_root, raising=False)
     monkeypatch.setenv("ORDIVON_GATEWAY_EVENTS_PILOT_PG_SOCKET", str(socket_dir))
     owner, _, verifier, _ = shared
@@ -317,8 +328,8 @@ def test_shared_gateway_remains_readable_when_private_wake_database_is_down(
     def capture_bridge(*args, **kwargs):
         bridge = bridge_class(*args, **kwargs)
 
-        async def post(*args):
-            callbacks.append(args)
+        async def post(url, body, headers):
+            callbacks.append((url, body, headers))
             raise AssertionError("unavailable transport must not start a signed challenge")
 
         bridge._post = post
