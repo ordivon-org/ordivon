@@ -94,6 +94,7 @@ cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtim
 
 [tasks.verify]
 sources = [
+  "../../tools/repo/ci_postgres_fixture.py",
   "../../.github/workflows/runtime-release.yml",
 ]
 outputs = []

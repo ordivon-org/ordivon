@@ -118,6 +118,7 @@ _GATEWAY_WAKE_NATIVE_PREFIXES = (
 
 
 _GATEWAY_WAKE_SQL_FILES = frozenset({
+    ".github/workflows/ci.yml", "tools/repo/ci_postgres_fixture.py",
     "services/runtime/sql/pg_wake_v1.sql", "services/runtime/sql/pg_wake_pilot_v1.sql",
     "services/runtime/sql/pg_wake_v2.sql",
     "services/runtime/crates/ordivon-runtime-core/sql/pg_fresh_epoch.sql",

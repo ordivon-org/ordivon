@@ -713,37 +713,6 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix: ${{ fromJSON(needs.root-preflight.outputs.shards) }}
-    services:
-      paper_postgres:
-        # Native GitHub service admission: only these explicit DSN consumers
-        # need this ephemeral service. Empty image means no container.
-        image: ${{ (contains(matrix.tasks, '//domains/finance:verify') || contains(matrix.tasks, '//services/harness:queue')) && 'postgres:18.7' || '' }}
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_DB: ordivon_paper
-          POSTGRES_PASSWORD: ${{ github.run_id }}
-        ports:
-          - 5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d ordivon_paper"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 12
-      runtime_postgres:
-        # Reuse the qualified upstream OCI service; no TCP port is exposed.
-        image: ${{ contains(matrix.tasks, '//services/runtime:verify') && 'postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328' || '' }}
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_DB: postgres
-          POSTGRES_PASSWORD: ${{ github.run_id }}
-          POSTGRES_INITDB_ARGS: "-c listen_addresses="
-        volumes:
-          - /var/tmp/ordivon-runtime-ci-pg:/var/run/postgresql
-        options: >-
-          --health-cmd "pg_isready -U postgres -d postgres"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 12
     steps:
       - name: Checkout exact revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -793,16 +762,34 @@ jobs:
             done
           done < "$selected_roots"
 
-      - name: Prepare native Runtime test databases
+      - name: Start native Paper PostgreSQL fixture
+        id: paper-postgres
+        if: contains(matrix.tasks, '//domains/finance:verify') || contains(matrix.tasks, '//services/harness:queue')
+        shell: bash
+        env:
+          PAPER_PG_PASSWORD: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          fixture=tools/repo/ci_postgres_fixture.py
+          test "$(git --no-replace-objects rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ -f "$fixture" && ! -L "$fixture" ]]
+          fixture_entry="$(git --no-replace-objects ls-tree HEAD -- "$fixture")"
+          grep -Eq '^100644 blob [[:xdigit:]]{40,64}[[:space:]]' <<< "$fixture_entry"
+          git --no-replace-objects show "HEAD:$fixture" | cmp -s - "$fixture"
+          python3 "$fixture" start paper
+
+      - name: Start native Runtime PostgreSQL fixture
         if: contains(matrix.tasks, '//services/runtime:verify')
         shell: bash
         run: |
           set -euo pipefail
-          socket=/var/tmp/ordivon-runtime-ci-pg
-          test -S "$socket/.s.PGSQL.5432"
-          [[ "$(psql -X -h "$socket" -p 5432 -U postgres -d postgres -Atc "SELECT current_setting('server_version_num'),inet_server_addr() IS NULL,current_setting('listen_addresses')=''")" == '180007|t|t' ]]
-          psql -X -v ON_ERROR_STOP=1 -h "$socket" -p 5432 -U postgres -d postgres \
-            -c 'CREATE DATABASE ordivon_reclaim_test' -c 'CREATE DATABASE ordivon_buildcache_test'
+          fixture=tools/repo/ci_postgres_fixture.py
+          test "$(git --no-replace-objects rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ -f "$fixture" && ! -L "$fixture" ]]
+          fixture_entry="$(git --no-replace-objects ls-tree HEAD -- "$fixture")"
+          grep -Eq '^100644 blob [[:xdigit:]]{40,64}[[:space:]]' <<< "$fixture_entry"
+          git --no-replace-objects show "HEAD:$fixture" | cmp -s - "$fixture"
+          python3 "$fixture" start runtime
 
       - name: Verify wake SQL upgrade in the existing Runtime PostgreSQL service
         if: needs.root-preflight.outputs.gateway_wake_sql == 'true' && contains(matrix.tasks, '//services/runtime:verify')
@@ -824,7 +811,7 @@ jobs:
         env:
           OWNER_TASKS_JSON: ${{ toJSON(matrix.tasks) }}
           GATEWAY_OBSERVATION_FORMAL: ${{ needs.root-preflight.outputs.gateway_observation_formal }}
-          PAPER_PG_PORT: ${{ job.services.paper_postgres.ports['5432'] }}
+          PAPER_PG_PORT: ${{ steps.paper-postgres.outputs.port }}
           RUNTIME_PG_SOCKET: /var/tmp/ordivon-runtime-ci-pg
         run: |
           set -euo pipefail
@@ -919,7 +906,7 @@ jobs:
             if [[ "$task" == "//domains/finance:verify" ]]; then
               # A positive Paper DSN causes all database consumers to run;
               # failed connection is a failing test, never a hidden skip.
-              # Container and credentials exist only in this GitHub job.
+              # Fixture and credentials exist only in this GitHub job.
               # Separate Accounting schemas share this one ephemeral test DB.
               # Real Paper and general Ledger consumers were both verified.
               ORDIVON_CAPITAL_PG_TEST_DSN="dbname=ordivon_paper user=postgres password=${{ github.run_id }} host=127.0.0.1 port=$PAPER_PG_PORT connect_timeout=10" \
@@ -964,6 +951,31 @@ jobs:
             echo "::endgroup::"
           done < "$RUNNER_TEMP/ordivon-affected-tasks.txt"
 
+      - name: Stop native Runtime PostgreSQL fixture
+        if: always() && contains(matrix.tasks, '//services/runtime:verify')
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=tools/repo/ci_postgres_fixture.py
+          test "$(git --no-replace-objects rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ -f "$fixture" && ! -L "$fixture" ]]
+          fixture_entry="$(git --no-replace-objects ls-tree HEAD -- "$fixture")"
+          grep -Eq '^100644 blob [[:xdigit:]]{40,64}[[:space:]]' <<< "$fixture_entry"
+          git --no-replace-objects show "HEAD:$fixture" | cmp -s - "$fixture"
+          python3 "$fixture" stop runtime
+
+      - name: Stop native Paper PostgreSQL fixture
+        if: always() && (contains(matrix.tasks, '//domains/finance:verify') || contains(matrix.tasks, '//services/harness:queue'))
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=tools/repo/ci_postgres_fixture.py
+          test "$(git --no-replace-objects rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ -f "$fixture" && ! -L "$fixture" ]]
+          fixture_entry="$(git --no-replace-objects ls-tree HEAD -- "$fixture")"
+          grep -Eq '^100644 blob [[:xdigit:]]{40,64}[[:space:]]' <<< "$fixture_entry"
+          git --no-replace-objects show "HEAD:$fixture" | cmp -s - "$fixture"
+          python3 "$fixture" stop paper
 
   # Preserve the repository's existing required check identity. A passing
   # preflight alone or a subset of green Owner matrix lanes cannot publish.
