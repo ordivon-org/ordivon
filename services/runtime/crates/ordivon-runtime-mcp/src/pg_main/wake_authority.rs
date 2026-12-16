@@ -127,7 +127,7 @@ impl Authority {
             return Err(denied());
         }
         let bus = self.api.bus()?;
-        let (path, unit, invocation) = bus.from_pidfd(peer.fd.as_raw_fd())?;
+        let (path, unit, invocation) = bus.lookup_by_pidfd(peer.fd.as_raw_fd())?;
         if unit.as_c_str() != self.unit.as_c_str()
             || invocation == [0; 16]
             || bus.triv::<u32>(&path, SERVICE, c"MainPID", b'u')? != peer.pid as u32
@@ -267,7 +267,7 @@ impl Api {
     }
 }
 impl Bus<'_> {
-    fn from_pidfd(&self, fd: RawFd) -> Result<(CString, CString, [u8; 16])> {
+    fn lookup_by_pidfd(&self, fd: RawFd) -> Result<(CString, CString, [u8; 16])> {
         let api = self.0;
         let mut req = ptr::null_mut();
         check(unsafe {
