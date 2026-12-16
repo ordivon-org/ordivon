@@ -85,8 +85,12 @@ async def dispatch(bridge: EventBridge, db: AsyncConnection) -> str:
     # transaction open across a webhook or PDP call, even on cancellation.
     async with asyncio.timeout(45):
         outcome = await deliver_claim(bridge, row, current, begin_send=begin_send)
-    if outcome == "fenced" or not await finish(outcome):
-        return "fenced"
+    if outcome == "fenced":
+        return outcome
+    if not await finish(outcome):
+        # A real callback ACK is still evidence even if the local lease or
+        # Topic generation no longer admits recording it.
+        return "transport_ack_unsettled" if outcome == "accepted" else "fenced"
     return outcome
 
 
