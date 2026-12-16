@@ -89,7 +89,7 @@ async def verify_producer(gateway, caller, root, source_root, psql, *, context: 
     await submit("wake-unwatched")
     await submit(watch.request)
 
-    async def readback(scope: Watch):
+    async def readback(scope: Watch, *, fixture_receipt=None):
         resolved = await gateway.execution_resolve(
             capability="execution.linux", request_id=scope.request
         )
@@ -104,7 +104,12 @@ async def verify_producer(gateway, caller, root, source_root, psql, *, context: 
         )["job"]
         assert job["jobId"] == resolved.native_id and job["clientRequestId"] == scope.request
         assert job["workspaceId"] == scope.workspace
-        return job, json.loads(await asyncio.to_thread(host, "observe"))
+        host_observation = (
+            await asyncio.to_thread(host, "observe")
+            if fixture_receipt is None
+            else await asyncio.to_thread(host, "observe-fixture-receipt", fixture_receipt)
+        )
+        return job, json.loads(host_observation)
 
     statement = "SELECT wake_pilot_register(%s,%s,%s,%s,%s,%s,%s,%s,%s)"
 
@@ -129,10 +134,10 @@ async def verify_producer(gateway, caller, root, source_root, psql, *, context: 
                     ),
                 ).fetchone()[0]
 
-    async def recover(scope: Watch):
+    async def recover(scope: Watch, *, fixture_receipt=None):
         # Restart input: only the pre-authorized original scope. Rebuild every
         # other field from authenticated Owners, never from callback contents.
-        evidence, topic = await readback(scope)
+        evidence, topic = await readback(scope, fixture_receipt=fixture_receipt)
         return await asyncio.to_thread(register, scope, topic, owner_job=evidence)
 
     job, observed = await readback(watch)
@@ -223,8 +228,10 @@ async def verify_producer(gateway, caller, root, source_root, psql, *, context: 
     assert psql("SELECT count(*) FROM wake_receipts").strip() == "0"
     for expected in ["applied", "duplicate"]:
         receipt = json.loads(host("verify", evidence))
-        assert receipt.startswith("message:isolated-wake:")
-        assert await recover(fresh) == "duplicate"
+        assert receipt.startswith("message:gateway:attention-system:isolated-wake:")
+        # This explicit fixture-only ground truth already holds a synthetic
+        # immutable receipt; no production-style standing source does.
+        assert await recover(fresh, fixture_receipt=evidence) == "duplicate"
         with psycopg.connect(host=str(root), port=5432, dbname="postgres", user="postgres") as db:
             assert (
                 db.execute(

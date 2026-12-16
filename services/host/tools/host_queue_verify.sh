@@ -21,10 +21,18 @@ if (( $# != 0 )); then
 fi
 
 container=""
+owner_socket_root=""
 cleanup() {
   if [[ -n "$container" ]]; then
     # Explicit removal must release the anonymous PostgreSQL volume too.
-    docker rm -fv "$container" >/dev/null 2>&1 || true
+    if ! docker rm -fv "$container" >/dev/null 2>&1; then
+      echo "HOST_QUEUE_DISPOSABLE_RETIREMENT_FAILED" >&2
+      return 1
+    fi
+  fi
+  if [[ -n "$owner_socket_root" ]]; then
+    rm -f -- "$owner_socket_root/peer/.s.PGSQL.5432" "$owner_socket_root/peer/.s.PGSQL.5432.lock"
+    rmdir -- "$owner_socket_root/peer" "$owner_socket_root"
   fi
 }
 trap cleanup EXIT
@@ -44,9 +52,15 @@ if [[ -z "${ORDIVON_HOST_V2_TEST_DSN:-}" ]]; then
   # Dynamic identity and loopback-only port: never drop a shared service database.
   identity="ordivon-host-ci-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-${RANDOM}"
   password="$(openssl rand -hex 24)"
+  # The Docker UID can create the socket inside the unique 0700 host parent.
+  # Keep the image's own socket directory, plus this socket for native Owner tests.
+  owner_socket_root="$(mktemp -d /tmp/ordivon-host-ci-socket.XXXXXXXX)"
+  mkdir -m 0777 "$owner_socket_root/peer"
   container="$(docker run --detach --rm --name "$identity" \
     --env POSTGRES_USER=ordivon_ci --env POSTGRES_DB=ordivon_ci \
-    --env "POSTGRES_PASSWORD=$password" -p 127.0.0.1::5432 "postgres:$pg_major")"
+    --mount "type=bind,source=$owner_socket_root/peer,target=/host-ci-owner-peer" \
+    --env "POSTGRES_PASSWORD=$password" -p 127.0.0.1::5432 "postgres:$pg_major" \
+    postgres -c unix_socket_directories=/var/run/postgresql,/host-ci-owner-peer)"
   image_id="$(docker inspect --format '{{.Image}}' "$container")"
   if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
     echo "HOST_QUEUE_IMAGE_ID_INVALID" >&2
@@ -72,6 +86,7 @@ if [[ -z "${ORDIVON_HOST_V2_TEST_DSN:-}" ]]; then
     exit 4
   fi
   export ORDIVON_HOST_V2_TEST_DSN="postgresql://ordivon_ci:$password@127.0.0.1:$port/ordivon_ci"
+  export ORDIVON_HOST_V2_OWNER_UNIX_TEST_DSN="host=$owner_socket_root/peer port=5432 dbname=ordivon_ci user=ordivon_ci password=$password"
 fi
 
 # The explicit local disposable-launch opt-in is consumed by this top-level

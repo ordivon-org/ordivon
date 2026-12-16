@@ -26,6 +26,7 @@ from .collection_pagination import (
 from .errors import ConflictError, InvalidArgumentError
 from .postgres_bounds import HOST_WIRE_INT_MAX, POSTGRES_BIGINT_MAX
 from .references.record_refs import RecordReferenceLookup
+from .reserved_wake_scope import visible_message_relation, visible_scope
 from .social_errors import MessageNotFound
 from .social_message_records import require_message, verified_message_wire
 
@@ -63,7 +64,8 @@ class SocialMessageReadQueries:
             require_message(conn, message_ref)
             rows = conn.execute(
                 "SELECT change_sequence,source_message_ref,relation,target_ref,created_by_actor_ref,created_at "
-                "FROM message_relations WHERE change_sequence>%s "
+                f"FROM message_relations WHERE change_sequence>%s "
+                f"AND {visible_message_relation('source_message_ref', 'target_ref')} "
                 "AND (%s::text IS NULL OR relation=%s) "
                 "AND ((%s IN ('outgoing','both') AND source_message_ref=%s) "
                 "OR (%s IN ('incoming','both') AND target_ref=%s)) "
@@ -124,7 +126,8 @@ class SocialMessageReadQueries:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             row = conn.execute(
                 "SELECT sequence,message_ref,space_ref,topic_ref,author_actor_ref,message_kind,"
-                "body,message_digest,recorded_at_ms,created_at FROM messages WHERE message_ref=%s",
+                f"body,message_digest,recorded_at_ms,created_at FROM messages WHERE message_ref=%s "
+                f"AND {visible_scope()}",
                 (message_ref,),
             ).fetchone()
             if row is None:
@@ -198,7 +201,7 @@ class SocialMessageReadQueries:
                     raise ConflictError("topic does not belong to supplied space")
             rows = conn.execute(
                 "SELECT sequence,message_ref,space_ref,topic_ref,author_actor_ref,message_kind,body,message_digest,recorded_at_ms,created_at "
-                "FROM messages WHERE " + search_predicate + " "
+                f"FROM messages WHERE {visible_scope()} AND " + search_predicate + " "
                 "AND (%s::text IS NULL OR space_ref=%s) AND (%s::text IS NULL OR topic_ref=%s) "
                 "AND (%s::bigint IS NULL OR sequence<%s) ORDER BY sequence DESC LIMIT %s",
                 (

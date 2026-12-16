@@ -12,6 +12,7 @@ from typing import Any, Literal
 import psycopg
 
 from ..errors import InvalidArgumentError, WorkNotFound
+from ..reserved_wake_scope import reject_reserved, visible_scope
 from ..social_errors import SpaceNotFound, TopicNotFound
 
 TargetKind = Literal["work", "space", "topic"]
@@ -27,6 +28,7 @@ class RecordReferenceLookup:
 
     @staticmethod
     def _require_space(conn: psycopg.Connection[dict[str, Any]], space_ref: str) -> None:
+        reject_reserved(space=space_ref)
         if conn.execute("SELECT 1 FROM spaces WHERE space_ref=%s", (space_ref,)).fetchone() is None:
             raise SpaceNotFound(space_ref)
 
@@ -37,9 +39,11 @@ class RecordReferenceLookup:
         *,
         for_no_key_update: bool = False,
     ) -> dict[str, Any]:
+        reject_reserved(topic=topic_ref)
         row = conn.execute(
             "SELECT topic_ref,space_ref,title,state,created_by_actor_ref,created_at,updated_at,change_sequence "
-            "FROM topics WHERE topic_ref=%s" + (" FOR NO KEY UPDATE" if for_no_key_update else ""),
+            f"FROM topics WHERE topic_ref=%s AND {visible_scope()}"
+            + (" FOR NO KEY UPDATE" if for_no_key_update else ""),
             (topic_ref,),
         ).fetchone()
         if row is None:
@@ -52,17 +56,11 @@ class RecordReferenceLookup:
         target_kind: TargetKind,
         target_ref: str,
     ) -> None:
-        # Only these three literals may become SQL identifiers; caller input is bound.
-        targets: dict[str, tuple[str, str, type[Exception]]] = {
-            "work": ("works", "work_ref", WorkNotFound),
-            "space": ("spaces", "space_ref", SpaceNotFound),
-            "topic": ("topics", "topic_ref", TopicNotFound),
-        }
-        if target_kind not in targets:
+        if target_kind == "work":
+            RecordReferenceLookup._require_work(conn, target_ref)
+        elif target_kind == "space":
+            RecordReferenceLookup._require_space(conn, target_ref)
+        elif target_kind == "topic":
+            RecordReferenceLookup._require_topic(conn, target_ref)
+        else:
             raise InvalidArgumentError(f"unsupported Host attention target kind: {target_kind}")
-        table, column, missing = targets[target_kind]
-        if (
-            conn.execute(f"SELECT 1 FROM {table} WHERE {column}=%s", (target_ref,)).fetchone()
-            is None
-        ):
-            raise missing(target_ref)

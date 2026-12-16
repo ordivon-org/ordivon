@@ -25,6 +25,7 @@ from .collection_pagination import (
 from .errors import InvalidArgumentError
 from .references.actor_refs import ActorReferenceLookup
 from .references.record_refs import RecordReferenceLookup
+from .reserved_wake_scope import visible_reference, visible_space, visible_topic
 from .social_space_records import read_space_in_tx
 
 
@@ -77,7 +78,7 @@ class SocialSpaceReadQueries:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             RecordReferenceLookup._require_space(conn, space_ref)
             rows = conn.execute(
-                "SELECT subject_ref FROM space_subjects WHERE space_ref=%s "
+                f"SELECT subject_ref FROM space_subjects WHERE space_ref=%s AND {visible_reference('subject_ref')} "
                 "AND (%s::text IS NULL OR subject_ref>%s) ORDER BY subject_ref LIMIT %s",
                 (space_ref, after_subject_ref, after_subject_ref, limit + 1),
             ).fetchall()
@@ -166,7 +167,9 @@ class SocialSpaceReadQueries:
         if type(limit) is not int or not 1 <= limit <= SMALL_COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,200]")
         if (before_created_at is None) != (before_space_ref is None):
-            raise InvalidArgumentError("before_created_at and before_space_ref must be supplied together")
+            raise InvalidArgumentError(
+                "before_created_at and before_space_ref must be supplied together"
+            )
         validate_max_bytes(max_bytes)
         with self._connect() as conn, conn.transaction():
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -174,11 +177,12 @@ class SocialSpaceReadQueries:
                 ActorReferenceLookup._require_actor(conn, actor_ref)
             rows = conn.execute(
                 "SELECT s.space_ref,s.purpose,s.created_at,"
-                "(SELECT count(*) FROM topics t WHERE t.space_ref=s.space_ref AND t.state='open') AS open_topics,"
+                f"(SELECT count(*) FROM topics t WHERE t.space_ref=s.space_ref AND {visible_topic('t.topic_ref')} AND t.state='open') AS open_topics,"
                 "(SELECT count(*) FROM participations p WHERE p.space_ref=s.space_ref AND p.standing IN ('joined','observer')) AS active_participants "
-                "FROM spaces s WHERE "
+                f"FROM spaces s WHERE {visible_space('s.space_ref')} AND "
                 "(%s::text IS NULL OR EXISTS (SELECT 1 FROM participations p WHERE p.space_ref=s.space_ref AND p.actor_ref=%s AND p.standing IN ('joined','observer'))) "
-                "AND (%s::text IS NULL OR EXISTS (SELECT 1 FROM space_subjects ss WHERE ss.space_ref=s.space_ref AND ss.subject_ref=%s)) "
+                f"AND (%s::text IS NULL OR EXISTS (SELECT 1 FROM space_subjects ss WHERE ss.space_ref=s.space_ref "
+                f"AND ss.subject_ref=%s AND {visible_reference('ss.subject_ref')})) "
                 "AND (%s::timestamptz IS NULL OR (s.created_at,s.space_ref) < (%s::timestamptz,%s)) "
                 "ORDER BY s.created_at DESC,s.space_ref DESC LIMIT %s",
                 (

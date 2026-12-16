@@ -16,6 +16,7 @@ from .collection_pagination import (
 )
 from .errors import InvalidArgumentError
 from .references.actor_refs import ActorReferenceLookup
+from .reserved_wake_scope import visible_reference
 
 TargetKind = Literal["work", "space", "topic"]
 
@@ -42,14 +43,17 @@ class AttentionSubscriptionQueries:
         if type(limit) is not int or not 1 <= limit <= COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,500]")
         if (after_target_kind is None) != (after_target_ref is None):
-            raise InvalidArgumentError("after_target_kind and after_target_ref must be supplied together")
+            raise InvalidArgumentError(
+                "after_target_kind and after_target_ref must be supplied together"
+            )
         validate_max_bytes(max_bytes)
         with self._connect() as conn, conn.transaction():
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             ActorReferenceLookup._require_actor(conn, actor_ref)
             rows = conn.execute(
                 "SELECT target_kind,target_ref,created_at,change_sequence FROM subscriptions "
-                "WHERE actor_ref=%s AND (%s::text IS NULL OR target_kind=%s) "
+                f"WHERE actor_ref=%s AND {visible_reference('target_ref')} "
+                "AND (%s::text IS NULL OR target_kind=%s) "
                 "AND (%s::text IS NULL OR (target_kind,target_ref)>(%s,%s)) "
                 "ORDER BY target_kind,target_ref LIMIT %s",
                 (
