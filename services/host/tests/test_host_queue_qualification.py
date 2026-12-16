@@ -237,7 +237,18 @@ def test_queue_pg19_local_launch_validates_major_and_isolates_fixtures(tmp_path:
     result, log = _invoke(tmp_path, args=("--postgres-major=19",), disposable="1", major="190000")
     assert result.returncode == 0, result.stderr
     docker = (tmp_path / "docker-commands").read_text().splitlines()
-    assert docker[0].endswith(" postgres:19")
+    launch = docker[0].split()
+    assert launch[-4:] == [
+        "postgres:19",
+        "postgres",
+        "-c",
+        "unix_socket_directories=/var/run/postgresql,/host-ci-owner-peer",
+    ]
+    kind, source, target = launch[launch.index("--mount") + 1].split(",")
+    assert kind == "type=bind" and target == "target=/host-ci-owner-peer"
+    peer = Path(source.removeprefix("source="))
+    assert peer.name == "peer" and peer.parent.name.startswith("ordivon-host-ci-socket.")
+    assert not peer.parent.exists()  # The launcher owns and retires only this socket scope.
     assert "inspect --format {{.Image}} fixture-container" in docker
     assert len([line for line in docker if " createdb " in line]) == 9
     assert docker[-1] == "rm -fv fixture-container"

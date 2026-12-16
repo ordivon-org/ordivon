@@ -28,6 +28,7 @@ from ordivon_host_v2.reserved_wake_scope import (
 from ordivon_host_v2.social_message_records import message_content
 
 DSN = os.environ.get("ORDIVON_HOST_V2_TEST_DSN")
+OWNER_UNIX_DSN = os.environ.get("ORDIVON_HOST_V2_OWNER_UNIX_TEST_DSN") or DSN
 
 pytestmark = [
     pytest.mark.skipif(not DSN, reason="ORDIVON_HOST_V2_TEST_DSN not set"),
@@ -382,17 +383,23 @@ def test_reserved_native_owner_read_is_not_a_general_mcp_audience(monkeypatch, t
             cleanup_private_rows(conn, actors, public, hidden, older)
 
 
+def owner_connection_identity(conn):
+    return conn.execute(
+        "SELECT inet_client_addr() IS NULL AS native_unix,"
+        "system_identifier, current_user AS authorized_test_role,"
+        "(SELECT oid FROM pg_database WHERE datname=current_database()) AS database_oid "
+        "FROM pg_control_system()"
+    ).fetchone()
+
+
 @pytest.mark.parametrize(
     "foreign_rows", ("none", "private-noncanonical", "public-reserved", "private-extra-topic")
 )
 def test_native_owner_cannot_admit_nonmetadata_data(foreign_rows):
     """Validate trusted restore/admission, not a public query or write."""
-    assert DSN
+    assert DSN and OWNER_UNIX_DSN
     with psycopg.connect(DSN, row_factory=dict_row) as conn:
-        if not conn.execute("SELECT inet_client_addr() IS NULL AS native_unix").fetchone()[
-            "native_unix"
-        ]:
-            pytest.skip("Owner admission requires a native Unix transaction")
+        original = owner_connection_identity(conn)
         token = uuid4().hex
         owner = f"actor:agent:metadata-admission-fixture:{token}"
         pub_space = f"space:metadata-admission-public:{token}"
@@ -448,8 +455,26 @@ def test_native_owner_cannot_admit_nonmetadata_data(foreign_rows):
             "SELECT change_sequence FROM topics WHERE topic_ref=%s", (WAKE_TOPIC,)
         ).fetchone()["change_sequence"]
     try:
-        with psycopg.connect(DSN, row_factory=dict_row) as conn:
+        if not original["native_unix"]:
+            # A clean source is also refused on the real TCP transport.
+            with psycopg.connect(DSN, row_factory=dict_row) as tcp:
+                tcp.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                assert owner_connection_identity(tcp) == original
+                assert (
+                    read_owner_wake_metadata(
+                        tcp,
+                        space=WAKE_SPACE,
+                        subject=WAKE_SUBJECT,
+                        topic=WAKE_TOPIC,
+                        generation=generation,
+                    )
+                    is None
+                )
+        with psycopg.connect(OWNER_UNIX_DSN, row_factory=dict_row) as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            assert owner_connection_identity(conn) == dict(original, native_unix=True), (
+                "provide a native Owner Unix socket for the same isolated database and role"
+            )
             actual = read_owner_wake_metadata(
                 conn,
                 space=WAKE_SPACE,
