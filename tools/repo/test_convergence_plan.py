@@ -3057,11 +3057,15 @@ class OwnerVerificationExecutionTests(unittest.TestCase):
             encoding="utf-8"
         )
         section = workflow.split("      - name: Verify affected owners\n", 1)[1]
-        # This consumer runs only the Owner step. Including the following
-        # Formal YAML step changes textwrap's indentation and makes nested
-        # Bash heredocs appear malformed even though Actions parses them.
-        section = section.split("  # Preserve the repository", 1)[0]
-        return textwrap.dedent(section.split("        run: |\n", 1)[1]).rstrip()
+        # An outdent ends this run block, even when more steps follow it.
+        # Dedenting the adjacent YAML would leave shell heredoc delimiters indented.
+        run = section.split("        run: |\n", 1)[1]
+        lines = []
+        for line in run.splitlines():
+            if line.strip() and not line.startswith("          "):
+                break
+            lines.append(line)
+        return textwrap.dedent("\n".join(lines)).rstrip()
 
     @staticmethod
     def verify_tasks(tasks: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
