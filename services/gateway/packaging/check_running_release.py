@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only, bounded post-restart installed Gateway readiness observer.
+"""Read-only Gateway release and retained resident observer.
 
 After the immutable release pointer is switched, systemd
 Type=simple can report Started *before* the application or new PID are ready.
@@ -14,7 +14,9 @@ import base64
 import hashlib
 import http.client
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -24,6 +26,7 @@ from typing import Any
 
 PREFIX = Path("/opt/ordivon/gateway")
 PROC_ROOT = Path("/proc")
+CALLBACK_SOURCE = Path("/run/private/ordivon-network-v2-gateway-callback")
 UNIT = "ordivon-gateway.service"
 SHA40 = re.compile(r"^[0-9a-f]{40}$")
 
@@ -182,6 +185,180 @@ def observe(expected_sha: str, prior_pid: int | None, *, timeout_seconds: float)
     }
 
 
+def _expected_resident_uid() -> int:
+    import pwd
+
+    return pwd.getpwnam("ordivon-gateway").pw_uid
+
+
+def _observed_resident_uid(pid: int) -> int | None:
+    with (PROC_ROOT / str(pid) / "status").open("rb") as process:
+        raw = process.read(8193)
+    if len(raw) > 8192:
+        return None
+    matches = re.findall(rb"(?m)^Uid:[ \t]+[0-9]+[ \t]+([0-9]+)[ \t]+[0-9]+[ \t]+[0-9]+$", raw)
+    return int(matches[0]) if len(matches) == 1 else None
+
+
+def _shared_events_configured(pid: int) -> bool:
+    prefix = b"ORDIVON_GATEWAY_EVENTS_"
+    on, pilot = (prefix + suffix for suffix in (b"ON_INGRESS", b"PILOT"))
+    flags: dict[bytes, bytes] = {}
+    # The kernel exposes one framed environment. Retain only these two flags.
+    with (PROC_ROOT / str(pid) / "environ").open("rb") as proc:
+        raw = proc.read(262145)
+    if len(raw) > 262144:
+        return False
+    for entry in raw.split(b"\0"):
+        name, _, value = entry.partition(b"=")
+        if name in (on, pilot):
+            if name in flags:
+                return False
+            flags[name] = value.strip().lower()
+    return flags.get(on) in (b"1", b"true", b"yes") and flags.get(pilot) in (
+        None,
+        b"0",
+        b"false",
+        b"no",
+    )
+
+
+def _callback_mount_digest(pid: int) -> str:
+    mounted = PROC_ROOT / str(pid) / "root" / "run/ordivon-gateway-callback"
+    observed: os.stat_result | None = None
+    for name in ("connect.sock", "resolve.sock", "generation.json"):
+        path = mounted / name
+        original = CALLBACK_SOURCE / name
+        src = original.stat(follow_symlinks=False)
+        actual = path.stat(follow_symlinks=False)
+        stamp = name == "generation.json"
+        kind = stat.S_ISREG if stamp else stat.S_ISSOCK
+        if (
+            (src.st_dev, src.st_ino) != (actual.st_dev, actual.st_ino)
+            or src.st_uid != 0
+            or not kind(src.st_mode)
+            or not os.statvfs(path).f_flag & os.ST_RDONLY
+        ):
+            raise ValueError("Callback mount unavailable")
+        if stamp:
+            observed = actual
+
+    fd = os.open(mounted / "generation.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as frame:
+        held = os.fstat(frame.fileno())
+        if (
+            observed is None
+            or (observed.st_dev, observed.st_ino) != (held.st_dev, held.st_ino)
+            or not stat.S_ISREG(held.st_mode)
+            or (held.st_uid, stat.S_IMODE(held.st_mode)) != (0, 0o444)
+            or not os.fstatvfs(frame.fileno()).f_flag & os.ST_RDONLY
+        ):
+            raise ValueError("Callback descriptor unavailable")
+        body = frame.read(4097)
+    if not body or len(body) > 4096:
+        raise ValueError("Callback descriptor unbounded")
+    return hashlib.sha256(body).hexdigest()
+
+
+def _native_callback_authorized() -> bool:
+    result = subprocess.run(
+        [
+            "/usr/bin/python",
+            "-IB",
+            "/usr/local/libexec/network-v2/gateway-callback-dns-capability.py",
+            "authorize-transport",
+        ],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=8,
+    )
+    return result.returncode == 0
+
+
+def check_retained_resident(
+    source: str, pid: str, invocation: str, generation: str, scope_sha: str
+) -> dict[str, Any]:
+    """Observe preserved serving/process identity; never certify a scoped effect."""
+    result: dict[str, Any] = {
+        "schemaVersion": 1,
+        "kind": "ordivon.gateway-retained-resident-observation",
+        "status": "NO_GO",
+        "reason": "INVALID_RETAINED_QUALIFICATION",
+        "scopeClosure": "UNVERIFIED",
+        "eventsWorkerHealth": "UNVERIFIED",
+        "pgScopeState": "UNVERIFIED",
+        "truthBoundary": (
+            "Bounded observation, not an atomic or continuing service guarantee. "
+            "The caller supplies a scope receipt digest for correlation only. "
+            "This observer does not verify receipt origin, scoped unsubscribe, authorization "
+            "withdrawal, PG isolation, persistent configuration, Events worker liveness, or delivery."
+        ),
+    }
+    if not (
+        SHA40.fullmatch(source)
+        and re.fullmatch(r"[1-9][0-9]{0,9}", pid)
+        and re.fullmatch(r"[0-9a-f]{32}", invocation)
+        and re.fullmatch(r"[0-9a-f]{64}", generation)
+        and re.fullmatch(r"[0-9a-f]{64}", scope_sha)
+    ):
+        return result
+
+    expected = int(pid)
+    release = PREFIX / "releases" / source
+
+    def check() -> str | None:
+        ready, observed, why = _source_and_process(release, None)
+        if not ready:
+            return why
+        if observed != expected:
+            return "RESIDENT_PROCESS_CHANGED"
+        if _systemctl_value("InvocationID") != invocation:
+            return "RESIDENT_INVOCATION_CHANGED"
+        if expected_uid <= 0 or _observed_resident_uid(expected) != expected_uid:
+            return "RESIDENT_UID_CHANGED"
+        if not _shared_events_configured(expected):
+            return "SHARED_EVENTS_NOT_CONFIGURED"
+        if _callback_mount_digest(expected) != generation:
+            return "CALLBACK_GENERATION_CHANGED"
+        return None
+
+    try:
+        expected_uid = _expected_resident_uid()
+        reason = check()
+        if reason is None and not _local_health():
+            reason = "LOCAL_HTTP_HEALTH_NOT_READY"
+        if reason is None and not _native_callback_authorized():
+            reason = "NATIVE_CALLBACK_OWNER_UNAVAILABLE"
+        if reason is None:
+            reason = check()
+        # Close the process bracket after the final descriptor/namespace sample.
+        if reason is None and _systemctl_value("MainPID") != pid:
+            reason = "RESIDENT_PROCESS_CHANGED"
+        if reason is None and _systemctl_value("InvocationID") != invocation:
+            reason = "RESIDENT_INVOCATION_CHANGED"
+        if reason is None and (PREFIX / "current").resolve() != release:
+            reason = "EXPECTED_SOURCECUT_NOT_CURRENT"
+    except ImportError, KeyError, OSError, ValueError, subprocess.SubprocessError:
+        reason = "RESIDENT_OBSERVATION_UNAVAILABLE"
+    result["callerScopeReceiptSha256"] = scope_sha
+    if reason is None:
+        result.update(
+            status="RESIDENT_RETAINED",
+            reason="SAME_RESIDENT_PROCESS_AND_CALLBACK_OWNER",
+            observedSourceCut=source,
+            observedMainPid=expected,
+            observedEffectiveUid=expected_uid,
+            observedInvocationId=invocation,
+            generationDescriptorSha256=generation,
+            localHealthHttp200=True,
+            nativeCallbackOwnerAuthorized=True,
+        )
+    else:
+        result["reason"] = reason
+    return result
+
+
 def _check_policy_pair(expected: list[str], wire: bytes, now_ms: int) -> str:
     """Correlate supplied records only. No credential, HTTP call, or authority is involved."""
 
@@ -271,9 +448,21 @@ def main() -> int:
         ),
         help="Check two supplied policy observations on stdin, offline; not a live readiness or authorization check.",
     )
+    mode.add_argument(
+        "--check-retained-resident",
+        nargs=5,
+        metavar=("SOURCECUT", "PID", "INVOCATION_ID", "GENERATION_SHA256", "SCOPE_RECEIPT_SHA256"),
+        help="Verify a known resident stayed running; use an existing scope receipt digest only for correlation.",
+    )
     parser.add_argument("--previous-pid", type=int)
     parser.add_argument("--timeout-seconds", type=float)
     args = parser.parse_args()
+    if args.check_retained_resident is not None:
+        if args.previous_pid is not None or args.timeout_seconds is not None:
+            parser.error("--previous-pid and --timeout-seconds require --expected-sourcecut")
+        result = check_retained_resident(*args.check_retained_resident)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["status"] == "RESIDENT_RETAINED" else 3
     if args.check_policy_pair is not None:
         if args.previous_pid is not None or args.timeout_seconds is not None:
             parser.error("--previous-pid and --timeout-seconds require --expected-sourcecut")
