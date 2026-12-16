@@ -223,12 +223,36 @@ def _shared_events_configured(pid: int) -> bool:
     )
 
 
+_CALLBACK_VIEW_MEMBERS = frozenset(("connect.sock", "resolve.sock", "generation.json"))
+
+
+def _require_callback_view_members(directory: Path) -> None:
+    if frozenset(os.listdir(directory)) != _CALLBACK_VIEW_MEMBERS:
+        raise ValueError("Callback mount unavailable")
+
+
 def _callback_mount_digest(pid: int) -> str:
     mounted = PROC_ROOT / str(pid) / "root" / "run/ordivon-gateway-callback"
+    custody = CALLBACK_SOURCE.stat(follow_symlinks=False)
+    source_view = CALLBACK_SOURCE / "view"
+    view = source_view.stat(follow_symlinks=False)
+    live_view = mounted.stat(follow_symlinks=False)
+    if (
+        not stat.S_ISDIR(custody.st_mode)
+        or (custody.st_uid, stat.S_IMODE(custody.st_mode)) != (0, 0o700)
+        or not stat.S_ISDIR(view.st_mode)
+        or (view.st_uid, stat.S_IMODE(view.st_mode)) != (0, 0o711)
+        or not stat.S_ISDIR(live_view.st_mode)
+        or (view.st_dev, view.st_ino) != (live_view.st_dev, live_view.st_ino)
+        or not os.statvfs(mounted).f_flag & os.ST_RDONLY
+    ):
+        raise ValueError("Callback mount unavailable")
+    _require_callback_view_members(source_view)
+    _require_callback_view_members(mounted)
     observed: os.stat_result | None = None
     for name in ("connect.sock", "resolve.sock", "generation.json"):
         path = mounted / name
-        original = CALLBACK_SOURCE / name
+        original = source_view / name
         src = original.stat(follow_symlinks=False)
         actual = path.stat(follow_symlinks=False)
         stamp = name == "generation.json"
@@ -257,6 +281,8 @@ def _callback_mount_digest(pid: int) -> str:
         body = frame.read(4097)
     if not body or len(body) > 4096:
         raise ValueError("Callback descriptor unbounded")
+    _require_callback_view_members(source_view)
+    _require_callback_view_members(mounted)
     return hashlib.sha256(body).hexdigest()
 
 

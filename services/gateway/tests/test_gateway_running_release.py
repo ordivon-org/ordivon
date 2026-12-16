@@ -510,3 +510,16 @@ def test_resident_identity_is_rechecked_after_final_descriptor_read(
     result = _retained(qualified)
     assert calls == 2
     assert result["status"] == "NO_GO" and result["reason"] == "RESIDENT_INVOCATION_CHANGED"
+
+
+def test_callback_view_members_are_exact(qualified, tmp_path):
+    import pytest
+
+    for name in ("connect.sock", "resolve.sock", "generation.json"):
+        with pytest.raises(ValueError, match="Callback mount unavailable"):
+            qualified._require_callback_view_members(tmp_path)
+        (tmp_path / name).touch()
+    qualified._require_callback_view_members(tmp_path)
+    (tmp_path / "fourth").touch()
+    with pytest.raises(ValueError, match="Callback mount unavailable"):
+        qualified._require_callback_view_members(tmp_path)
