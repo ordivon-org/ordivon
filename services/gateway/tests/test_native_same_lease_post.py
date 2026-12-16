@@ -13,6 +13,8 @@ import ssl
 import threading
 from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPSServer
+from time import time
+from types import SimpleNamespace
 
 import httpcore2
 import pytest
@@ -140,8 +142,20 @@ def test_direct_loopback_helper_has_explicit_legacy_compatibility(tmp_path, mode
         "accepted",
     ],
 )
-def test_fence_timing_distinguishes_no_attempt_ack_and_inflight_revocation(tmp_path, reason):
+def test_fence_timing_distinguishes_no_attempt_ack_and_inflight_revocation(
+    tmp_path, monkeypatch, reason
+):
     async def main():
+        now = time()
+        if reason in ("expiry", "expiry_in_final_policy"):
+            # Freeze only the subscription clock so client/CI scheduling cannot
+            # expire the row before the intended boundary is reached.
+            monkeypatch.setattr(mcp_events, "time", SimpleNamespace(time=lambda: now))
+
+        def expire_subscription():
+            nonlocal now
+            now += 0.31
+
         class Policy(SourceAuthZenStub):
             deliver_count = 0
 
@@ -152,7 +166,7 @@ def test_fence_timing_distinguishes_no_attempt_ack_and_inflight_revocation(tmp_p
                 ):
                     self.deliver_count += 1
                     if reason == "expiry_in_final_policy" and self.deliver_count == 2:
-                        await asyncio.sleep(0.31)
+                        expire_subscription()
                 return await super().authorize(**kwargs)
 
         policy = Policy()
@@ -171,7 +185,7 @@ def test_fence_timing_distinguishes_no_attempt_ack_and_inflight_revocation(tmp_p
                     return False
                 marked.append(True)
                 if reason == "expiry":
-                    await asyncio.sleep(0.31)
+                    expire_subscription()
                 if reason == "after_fence_revocation":
                     policy.outcome = "DENY"
                 if reason == "after_fence_unavailable":
@@ -190,6 +204,7 @@ def test_fence_timing_distinguishes_no_attempt_ack_and_inflight_revocation(tmp_p
                     # Intent committed, but this running process did not invoke HTTP.
                     # A crash at the boundary could not prove that fact on restart.
                     assert outcome == "expired" and marked == [True] and not effects
+                    assert policy.deliver_count == (1 if reason == "expiry" else 2)
                 elif reason in ("after_fence_revocation", "after_fence_unavailable"):
                     assert outcome == "denied" and marked == [True] and not effects
                     assert policy.deliver_count == 2
