@@ -29,6 +29,9 @@ BINDING_PATH = NETWORK / "tests/control-plane-source-bindings.json"
 # Includes weak start edges and pure ordering edges, intentionally stronger
 # than checking Requires= alone. PartOf= is a stop/restart coupling, not start.
 COUPLING = frozenset(("Requires", "Wants", "Requisite", "BindsTo", "Upholds", "PartOf", "After"))
+# Explicit stops flow from a named supplier to its declaring dependent. Keep
+# this distinct from conservative coupling and from crash/restart behavior.
+STOP_FROM = frozenset(("Requires", "Requisite", "BindsTo", "PartOf", "StopPropagatedFrom"))
 UNIT_NAME = re.compile(r"^[A-Za-z0-9@_.:-]+\.(?:service|target|timer|socket|path|mount|automount)$")
 
 
@@ -79,11 +82,12 @@ def management_source_bindings() -> dict[str, Path]:
 CONTROL_SOURCES = management_source_bindings()
 
 
-def unit_dependencies(source: Path) -> set[str]:
+def unit_relationships(source: Path) -> tuple[set[str], set[str]]:
     if not source.is_file():
         raise UnsupportedSource(f"missing Unit source {source}")
     section = ""
     deps: set[str] = set()
+    stop_from: set[str] = set()
     logical_lines: list[str] = []
     pending = ""
     for original in source.read_text(encoding="utf-8").splitlines():
@@ -106,11 +110,10 @@ def unit_dependencies(source: Path) -> set[str]:
         if "=" not in line:
             raise UnsupportedSource(f"unparsed Unit directive: {source}: {line}")
         key, value = (x.strip() for x in line.split("=", 1))
-        # Reverse or mutual coupling has different semantics. Do not silently
-        # produce a "proof" if such new source directives are introduced.
-        if key in {"Before", "PropagatesStopTo", "StopPropagatedFrom", "Conflicts"}:
+        # Keep other reverse or mutual forms outside this source refinement.
+        if key in {"Before", "PropagatesStopTo", "Conflicts"}:
             raise UnsupportedSource(f"unmodeled coupling directive {key}: {source}")
-        if key not in COUPLING:
+        if key not in COUPLING and key not in STOP_FROM:
             continue
         if not value:
             # systemd permits resetting dependencies with an empty directive;
@@ -119,8 +122,11 @@ def unit_dependencies(source: Path) -> set[str]:
         for name in value.split():
             if not UNIT_NAME.fullmatch(name):
                 raise UnsupportedSource(f"unsupported dynamic unit reference {name}: {source}")
-            deps.add(name)
-    return deps
+            if key in COUPLING:
+                deps.add(name)
+            if key in STOP_FROM:
+                stop_from.add(name)
+    return deps, stop_from
 
 
 
@@ -149,7 +155,20 @@ def source_aliases(unit_name: str, source: Path) -> set[str]:
             result.add(alias)
     return result
 
-def source_graph() -> tuple[dict[str, set[str]], list[str], int]:
+def relationship_graphs(
+    sources: dict[str, Path], aliases: dict[str, str]
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    coupling: dict[str, set[str]] = {}
+    stop: dict[str, set[str]] = {name: set() for name in sources}
+    for dependent, source in sources.items():
+        deps, stop_from = unit_relationships(source)
+        coupling[dependent] = {aliases.get(name, name) for name in deps}
+        for name in stop_from:
+            stop.setdefault(aliases.get(name, name), set()).add(dependent)
+    return coupling, stop
+
+
+def source_graph() -> tuple[dict[str, set[str]], dict[str, set[str]], list[str], int]:
     files = [p for suffix in (".service", ".target", ".timer", ".socket", ".path")
              for p in NETWORK.rglob("*" + suffix)]
     # Podman Quadlet generator convention: .container -> .service and
@@ -177,17 +196,14 @@ def source_graph() -> tuple[dict[str, set[str]], list[str], int]:
             if alias in sources or alias in aliases:
                 raise UnsupportedSource(f"conflicting systemd Alias name: {alias}")
             aliases[alias] = canonical
-    graph = {
-        name: {aliases.get(dep, dep) for dep in unit_dependencies(file)}
-        for name, file in sources.items()
-    }
-    missing_network = sorted({
-        name for deps in graph.values() for name in deps
-        if name.startswith("network-v2-") and name not in graph
-    })
+    coupling, stop = relationship_graphs(sources, aliases)
+    referenced = set(stop) | {name for deps in coupling.values() for name in deps}
+    missing_network = sorted(
+        name for name in referenced if name.startswith("network-v2-") and name not in sources
+    )
     if missing_network:
         raise UnsupportedSource(f"unresolved Network v2 source units: {missing_network}")
-    return graph, data, len(entries)
+    return coupling, stop, data, len(entries)
 
 
 def symbolic_crossing(graph: dict[str, set[str]], roots: set[str],
@@ -232,7 +248,7 @@ def concrete_path(graph: dict[str, set[str]], roots: set[str], targets: set[str]
 
 
 def proof() -> dict[str, object]:
-    graph, data, count = source_graph()
+    graph, stop, data, count = source_graph()
     control = set(CONTROL_SOURCES)
     data_set = set(data)
     result = symbolic_crossing(graph, control, data_set)
@@ -240,6 +256,12 @@ def proof() -> dict[str, object]:
         raise UnsupportedSource(
             f"management -> data-plane crossing (or solver UNKNOWN): "
             f"{result}, path={concrete_path(graph, control, data_set)}"
+        )
+    stopped = symbolic_crossing(stop, control, data_set)
+    if stopped != z3.unsat:
+        raise UnsupportedSource(
+            f"management stop -> data-plane crossing (or solver UNKNOWN): "
+            f"{stopped}, path={concrete_path(stop, control, data_set)}"
         )
     # Falsify the entire source-parser-to-SMT path, not only the solver:
     # temporarily inject a genuine systemd Wants= declaration into a copy.
@@ -253,12 +275,26 @@ def proof() -> dict[str, object]:
             encoding="utf-8",
         )
         mutant = {k: set(v) for k, v in graph.items()}
-        mutant["ordivon-runtime.service"] = unit_dependencies(mutated)
+        mutant["ordivon-runtime.service"] = unit_relationships(mutated)[0]
         if "network-v2-r0.target" not in mutant["ordivon-runtime.service"]:
             raise UnsupportedSource("source parser did not admit injected dependency")
         negative = symbolic_crossing(mutant, control, data_set)
         if negative != z3.sat:
             raise UnsupportedSource(f"negative dependency mutant not falsified: {negative}")
+        # An actual unit declaration can create a forbidden stop path without
+        # creating a management-to-Network path in the coupling graph.
+        network_unit = "network-v2-r0.target"
+        stop_source = Path(temp) / network_unit
+        stop_source.write_text("[Unit]\nStopPropagatedFrom=ordivon-runtime.service\n", encoding="utf-8")
+        dep_mutant, stop_mutant = relationship_graphs(
+            {**CONTROL_SOURCES, network_unit: stop_source}, {}
+        )
+        if (
+            symbolic_crossing(dep_mutant, control, {network_unit}) != z3.unsat
+            or symbolic_crossing(stop_mutant, control, {network_unit}) != z3.sat
+            or symbolic_crossing(stop_mutant, {network_unit}, control) != z3.unsat
+        ):
+            raise UnsupportedSource("directed stop-only source mutant not falsified")
     return {
         "kind": "ordivon.network.control-plane-independence",
         "standing": "PROVED_WITHIN_SOURCE_GRAPH",
@@ -268,6 +304,9 @@ def proof() -> dict[str, object]:
         "networkTargets": len(data),
         "managementRoots": sorted(control),
         "checkedCouplingDirectives": sorted(COUPLING),
+        "checkedExplicitStopDirectives": sorted(STOP_FROM),
+        "explicitStopProof": "UNSAT: no management stop reaches Network v2",
+        "stopNegativeControl": "SAT: Network declares StopPropagatedFrom=ordivon-runtime.service",
         "proof": "UNSAT: no management-to-Network-v2 path in finite source graph",
         "negativeControl": "SAT: adding Runtime Wants=network-v2-r0.target",
         "unproved": [
@@ -275,7 +314,7 @@ def proof() -> dict[str, object]:
             "external network-online.target dependencies and actual installed Alias symlinks",
             "ExecStart and runtime process network effects",
             "Windows services and active user processes",
-            "physical management availability during provider failure",
+            "implicit, crash-induced or restart propagation and physical management availability",
         ],
     }
 

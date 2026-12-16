@@ -262,3 +262,122 @@ def test_only_explicit_private_pg_and_single_receiver(monkeypatch, tmp_path, bad
         monkeypatch.setenv(name if name.startswith("PG") else "ORDIVON_GATEWAY_" + name, value)
     with pytest.raises(RuntimeError):
         event_pilot_from_env()
+
+
+# The launch contract is a single fixed Network-v2 endpoint, not a URL.
+_CALLBACK_SOCKET_ENV = "ORDIVON_GATEWAY_EVENTS_CALLBACK_PROXY_SOCKET"
+_CALLBACK_SOCKET = "/run/ordivon-gateway-callback/connect.sock"
+
+
+@pytest.fixture
+def shared_callback_config(tmp_path, monkeypatch):
+    import os
+
+    for name in tuple(os.environ):
+        if name.startswith(("ORDIVON_GATEWAY_", "PG")):
+            monkeypatch.delenv(name)
+    values = {
+        "EVENTS_ON_INGRESS": "true",
+        "TRUST_CF_ACCESS": "true",
+        "CF_ACCESS_ISSUER": "https://issuer.example.invalid",
+        "CF_ACCESS_AUDIENCE": "synthetic-gateway-audience",
+        "EVENTS_CF_PRINCIPAL": "principal:cf-access:" + "a" * 64,
+        "PUBLIC_ORIGIN": "https://gateway.example.invalid",
+        "TRANSPORT": "streamable-http",
+        "HOST": "127.0.0.1",
+        "EVENTS_PILOT_DIR": str(tmp_path),
+        "EVENTS_PILOT_KEY_FILE": private(tmp_path / "pilot.key", Fernet.generate_key()),
+        "EVENTS_PILOT_CALLBACK_HOST": "connectors.api.openai.com",
+        "AUTHZEN_EVALUATION_ENDPOINT": "https://127.0.0.1:9999/test",
+        "AUTHZEN_BEARER_TOKEN_FILE": private(tmp_path / "pdp", b"P" * 32),
+        "EVENTS_PILOT_PG_SOCKET": str(tmp_path),
+        "EVENTS_PILOT_PG_PORT": "5432",
+        "EVENTS_PILOT_PG_DATABASE": "pilot",
+        "EVENTS_PILOT_PG_SCHEMA": "gateway_wake",
+    }
+    for label, value in values.items():
+        monkeypatch.setenv("ORDIVON_GATEWAY_" + label, value)
+
+
+def test_callback_socket_unselected_and_off_are_independent(shared_callback_config, monkeypatch):
+    from ordivon_gateway.security import event_pilot_from_env
+
+    config = event_pilot_from_env()
+    assert config is not None and config.callback_proxy_socket is None
+    monkeypatch.setenv("ORDIVON_GATEWAY_EVENTS_ON_INGRESS", "false")
+    monkeypatch.setenv(_CALLBACK_SOCKET_ENV, "http://unrelated.invalid:81")
+    assert event_pilot_from_env() is None
+
+
+@pytest.mark.parametrize(
+    "inadmissible",
+    [
+        "http://localhost:8888",
+        "/tmp/alternate.sock",
+        "relative.sock",
+        "/run/ordivon-gateway-callback/../ordivon-gateway-callback/connect.sock",
+        _CALLBACK_SOCKET + " ",
+    ],
+)
+def test_callback_socket_only_accepts_fixed_native_consumer_mount(
+    shared_callback_config, monkeypatch, inadmissible
+):
+    from ordivon_gateway.security import event_pilot_from_env
+
+    monkeypatch.setenv(_CALLBACK_SOCKET_ENV, inadmissible)
+    with pytest.raises(RuntimeError, match="Callback proxy requires the private Network-v2 socket"):
+        event_pilot_from_env()
+
+
+def test_callback_socket_never_enables_old_bearer_pilot(
+    shared_callback_config, tmp_path, monkeypatch
+):
+    from ordivon_gateway.security import event_pilot_from_env
+
+    for name in ("EVENTS_CF_PRINCIPAL", "PUBLIC_ORIGIN", "TRUST_CF_ACCESS"):
+        monkeypatch.delenv("ORDIVON_GATEWAY_" + name)
+    monkeypatch.setenv("ORDIVON_GATEWAY_EVENTS_ON_INGRESS", "false")
+    monkeypatch.setenv("ORDIVON_GATEWAY_EVENTS_PILOT", "true")
+    monkeypatch.setenv("ORDIVON_GATEWAY_EVENTS_PILOT_CALLBACK_HOST", "receiver.example.invalid")
+    monkeypatch.setenv(
+        "ORDIVON_GATEWAY_EVENTS_PILOT_BEARER_FILE",
+        private(tmp_path / "local", b"L" * 32),
+    )
+    assert event_pilot_from_env() is not None
+    monkeypatch.setenv(_CALLBACK_SOCKET_ENV, _CALLBACK_SOCKET)
+    with pytest.raises(RuntimeError, match="Callback proxy requires the private Network-v2 socket"):
+        event_pilot_from_env()
+
+
+def test_callback_socket_selected_launcher_does_not_probe_socket(
+    shared_callback_config, monkeypatch
+):
+    from ordivon_gateway import mcp_server
+    from ordivon_gateway.security import event_pilot_from_env
+    from ordivon_gateway.transport import mcp_events
+
+    monkeypatch.setenv(_CALLBACK_SOCKET_ENV, _CALLBACK_SOCKET)
+    want = Path(_CALLBACK_SOCKET)
+    captured, running = [], []
+    real_bridge = mcp_events.EventBridge
+
+    def make_bridge(*args, **kwargs):
+        captured.append(kwargs.get("callback_proxy_socket"))
+        return real_bridge(*args, **kwargs)
+
+    def never_probe():
+        raise AssertionError("startup may not probe or require the optional Network socket")
+
+    orig_stat = Path.stat
+
+    def stat(path, *args, **kwargs):
+        if path == want:
+            never_probe()
+        return orig_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(mcp_events, "EventBridge", make_bridge)
+    monkeypatch.setattr(mcp_server.uvicorn, "run", lambda app, **kw: running.append((app, kw)))
+    assert event_pilot_from_env().callback_proxy_socket == want
+    mcp_server.main()
+    assert captured == [want] and len(running) == 1 and running[0][1]["host"] == "127.0.0.1"

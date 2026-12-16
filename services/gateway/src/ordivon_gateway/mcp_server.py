@@ -509,7 +509,12 @@ def main() -> None:
         from .transport.mcp_events import EventBridge
 
         events = EventBridge(
-            config.file, config.key, config.host, database=config.database, ingress=config.ingress
+            config.file,
+            config.key,
+            config.host,
+            database=config.database,
+            ingress=config.ingress,
+            callback_proxy_socket=config.callback_proxy_socket,
         )
     pilot = config is not None and config.ingress is None
     gateway = GatewayService(McpOwnerCaller({}) if pilot else McpOwnerCaller.from_env())

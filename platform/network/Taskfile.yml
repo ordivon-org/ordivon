@@ -7,6 +7,9 @@ includes:
   browserless:
     taskfile: ./consumers/browserless/Taskfile.yml
     flatten: true
+  gateway-callback:
+    taskfile: ./consumers/gateway-callback/Taskfile.yml
+    flatten: true
   supply-chain:
     taskfile: ./consumers/supply-chain/Taskfile.yml
     flatten: true
