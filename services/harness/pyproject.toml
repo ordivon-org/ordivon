@@ -31,7 +31,7 @@ mcp = ["mcp==2.3.0"]
 build = ["setuptools>=68"]
 dev = ["ruff==0.17.2"]
 formal = [
-    "crosshair-tool==0.0.112",
+    "crosshair-tool==0.0.118",
 ]
 test = [
   "mcp==2.3.0",
