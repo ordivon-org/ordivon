@@ -1,0 +1,24 @@
+name: Setup pinned Moon Owner verification
+description: Verify the public Moon archive and its exact runner binary before use.
+outputs:
+  executable:
+    description: Qualified Moon CLI for this Linux runner.
+    value: ${{ steps.provision.outputs.executable }}
+runs:
+  using: composite
+  steps:
+    - name: Verify and unpack the pinned Moon CLI
+      id: provision
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$RUNNER_OS" = Linux
+        test "$RUNNER_ARCH" = X64
+        target="$(mktemp -d "$RUNNER_TEMP/native-moon.XXXXXXXX")"
+        npm pack --ignore-scripts --pack-destination "$target" https://registry.npmjs.org/@moonrepo/core-linux-x64-gnu/-/core-linux-x64-gnu-2.6.10.tgz
+        archive="$target/moonrepo-core-linux-x64-gnu-2.6.10.tgz"
+        test "$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)" = 'Ljf9JBCsIg/YaS/jVlVhlPzkEL1pFngvfF2dER1K3S1d5xmmqE8UucdSkcDashjtWfKXzUUlHWGu5L+CUaqrqw=='
+        tar -xOf "$archive" package/moon > "$target/moon"
+        printf '05c82527e13ad369bbfd7dfc09f990ef54fb7502c2dd57db764413c2fa8c079f  %s\n' "$target/moon" | sha256sum --check --status
+        chmod 0755 "$target/moon"
+        printf 'executable=%s\n' "$target/moon" >> "$GITHUB_OUTPUT"

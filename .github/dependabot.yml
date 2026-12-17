@@ -3,6 +3,7 @@ updates:
   - package-ecosystem: github-actions
     directories:
       - "/"
+      - "/.github/actions/setup-moon-owner-verification"
       - "/.github/actions/setup-root-verification"
     schedule:
       interval: weekly

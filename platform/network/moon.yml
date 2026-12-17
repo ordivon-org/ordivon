@@ -1,0 +1,17 @@
+tasks:
+  verify:
+    script: |
+      set -eu
+      mise --cd platform/network install
+      exec mise run //platform/network:ci
+    inputs:
+      - '**/*'
+      - '/.moon/workspace.yml'
+      - '/mise.toml'
+      - '/services/gateway/systemd/ordivon-gateway.service'
+      - '/services/host/packaging/systemd/ordivon-host-v2.service'
+      - '/services/runtime/packaging/systemd/ordivon-runtime.service'
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
+      runInCI: true
