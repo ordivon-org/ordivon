@@ -249,7 +249,7 @@ def test_validator_reading_uncommitted_replacement_cannot_certify_commit(checker
 
 @pytest.mark.parametrize("case", [
     "same-native-record", "previous-cycle", "group-advanced",
-    "wrong-rule", "wrong-rule-file", "wrong-rule-labels", "sample-before-rule-reload",
+    "wrong-rule", "wrong-rule-file", "wrong-rule-labels", "sample-before-rule-reload", "raw-before-rule-reload",
 ])
 def test_codex_uses_real_record_coordinate_not_rules_wall_clock(checker, monkeypatch, tmp_path, case):
     from types import SimpleNamespace
@@ -279,7 +279,7 @@ def test_codex_uses_real_record_coordinate_not_rules_wall_clock(checker, monkeyp
 
     monkeypatch.setattr(checker, "required", required)
     monkeypatch.setattr(checker, "prometheus_release",
-                        lambda: (200.001 if case == "sample-before-rule-reload" else 110, ()),
+                        lambda: ({"sample-before-rule-reload": 200.001, "raw-before-rule-reload": 199.8}.get(case, 110), ()),
                         raising=False)
     monkeypatch.setattr(checker.time, "time", lambda: 200.050)
     evaluation = 0
@@ -346,3 +346,26 @@ def test_changed_quadlet_network_does_not_inherit_an_old_materialized_network(ch
     assert result["withheldReason"] == "changed-quadlet-network-materialization-unbound"
     assert result["consumer"] == "UNKNOWN"
     assert calls == []
+
+
+def test_prometheus_release_preserves_native_fractional_load_time(checker, monkeypatch):
+    # runtimeinfo truncates a native fractional load timestamp; the rule file
+    # and the load can both legitimately occur in the same UTC second.
+    monkeypatch.setattr(checker.time, "time", lambda: 201)
+    monkeypatch.setattr(checker, "file_epoch", lambda _path: (1, 2, 3, 200_125_000_000, 200_125_000_000))
+
+    def prometheus(route, **_query):
+        if route.endswith("/runtimeinfo"):
+            return {"status": "success", "data": {"reloadConfigSuccess": True,
+                                                 "lastConfigTime": "1970-01-01T00:03:20Z"}}
+        assert route == "/api/v1/status/self_metrics"
+        return {"status": "success", "data": [
+            {"name": f"prometheus_config_last_reload_{name}", "type": "GAUGE",
+             "metric": [{"gauge": {"value": value}}]}
+            for name, value in (("successful", 1), ("success_timestamp_seconds", 200.25))
+        ]}
+
+    monkeypatch.setattr(checker, "prometheus", prometheus)
+    loaded, paths = checker.prometheus_release()
+    assert loaded == 200.25
+    assert len(paths) == 3

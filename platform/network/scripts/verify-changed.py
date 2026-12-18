@@ -241,13 +241,25 @@ def canonical_promql(query: str) -> str:
 def prometheus_release() -> tuple[float, tuple[tuple[int, ...], ...]]:
     # Same expression alone cannot bind the sample to the current reload. A
     # retained prior release sample is not admissible even under the same PID.
-    payload = prometheus("/api/v1/status/runtimeinfo")
-    if payload["status"] != "success" or payload["data"]["reloadConfigSuccess"] is not True:
+    # runtimeinfo.lastConfigTime truncates this gauge to whole seconds.
+    # The native self-metrics endpoint preserves subsecond load order.
+    prefix = "prometheus_config_last_reload_"
+    payload = prometheus("/api/v1/status/self_metrics",
+                         metric_name_pattern=prefix + "(successful|success_timestamp_seconds)")
+    if payload["status"] != "success":
+        raise ValueError("no native recording-rule load observation")
+
+    def gauge(suffix: str) -> float:
+        (family,) = [row for row in payload["data"] if row["name"] == prefix + suffix and row["type"] == "GAUGE"]
+        (metric,) = family["metric"]
+        value = metric["gauge"]["value"]
+        if metric.get("label") or type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError("unbound reload gauge")
+        return float(value)
+
+    if gauge("successful") != 1:
         raise ValueError("no successful recording-rule load")
-    changed = datetime.fromisoformat(payload["data"]["lastConfigTime"])
-    if changed.utcoffset() is None:
-        raise ValueError("unbound rule load time")
-    loaded = changed.timestamp()
+    loaded = gauge("success_timestamp_seconds")
     identities = tuple(preceded_start(INSTALLED / path.relative_to("config"), loaded)
                        for path in (PROM_CONFIG, PROM_RULES, CODEX_SCRAPE))
     return loaded, identities
@@ -302,7 +314,7 @@ def record_codex(units: list[str], check_candidate: Callable[[], None] | None = 
             check_candidate()
         return record_verdict(
             recorded, original, expected_job=CODEX_JOB, expected_target=target,
-            evaluated_at=evaluated_at, generation_started_at=before.started,
+            evaluated_at=evaluated_at, generation_started_at=max(before.started, release[0]),
             generation_unchanged=(rule_evaluation(group_name, labels) == group
                                   and prometheus_release() == release and generation(units) == before),
         )
