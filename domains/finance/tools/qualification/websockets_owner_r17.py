@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
 import base64
 import hashlib
 import importlib.metadata as metadata
 import json
+import re
 import struct
 import sys
+import tomllib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import websockets
 from websockets.asyncio.client import connect
@@ -233,9 +237,22 @@ def _footprint() -> tuple[int, int]:
     return len(files), total
 
 
-async def _main() -> None:
-    if sys.version_info[:3] != (3, 15, 1):
-        raise SystemExit(f"unexpected Python runtime: {sys.version.split()[0]}")
+def _current_owner_python() -> str:
+    root = Path(__file__).resolve().parents[2]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    lock = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
+    declared = project["project"]["requires-python"]
+    pin = re.fullmatch(r"==(\d+\.\d+\.\d+)", declared)
+    if not pin or lock["requires-python"] != declared:
+        raise SystemExit("current WebSocket qualification requires an exact locked Python pin")
+    return pin[1]
+
+
+async def _main(current_owner: bool = False) -> None:
+    expected_python = _current_owner_python() if current_owner else "3.15.1"
+    actual_python = sys.version.split()[0]
+    if actual_python != expected_python:
+        raise SystemExit(f"unexpected Python runtime: required={expected_python} actual={actual_python}")
     if websockets.__version__ != "17.4":
         raise SystemExit(f"unexpected websockets version: {websockets.__version__}")
     protocol = await _protocol_roundtrip()
@@ -290,11 +307,17 @@ async def _main() -> None:
         "externalOwnerAdmitted": True,
         "externalFinancialWriteAttempted": False,
     }
+    if current_owner:
+        result["kind"] = "ordivon.capital.markets.websockets-owner-current-qualification"
+        result["pythonVersion"] = actual_python
+        result["pythonExecutableQualification"] = result.pop("python3151ExecutableQualification")
     print(json.dumps(result, sort_keys=True))
 
 
 def main() -> None:
-    asyncio.run(_main())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--current-owner", action="store_true")
+    asyncio.run(_main(parser.parse_args().current_owner))
 
 
 if __name__ == "__main__":

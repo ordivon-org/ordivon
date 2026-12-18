@@ -238,6 +238,18 @@ class MonorepoCodeQLTests(unittest.TestCase):
 
 
 class GovernanceAcceptanceTests(unittest.TestCase):
+    def assert_exact_python_lock(self, path: str, pin: str) -> None:
+        """An owner-local interpreter, exact Python requirement and lock must agree."""
+        import tomllib
+
+        self.assertRegex(pin, r"^\d+\.\d+\.\d+$")
+        owner = ROOT / path
+        project = tomllib.loads((owner / "pyproject.toml").read_text(encoding="utf-8"))
+        lock = tomllib.loads((owner / "uv.lock").read_text(encoding="utf-8"))
+        self.assertEqual(project["project"]["requires-python"], f"=={pin}")
+        self.assertEqual((owner / ".python-version").read_text(encoding="utf-8").strip(), pin)
+        self.assertEqual(lock["requires-python"], project["project"]["requires-python"])
+
     def assert_native_project(self, path: str, verify: str, queue: str) -> None:
         from tools.repo.affected_owners import verification_projects
 
@@ -1876,7 +1888,7 @@ exit 0
         root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
         self.assertEqual(root_tasks["finance:verify"], {"depends": ["//domains/finance:verify"]})
         capital_mise = tomllib.loads((ROOT / "domains/finance/mise.toml").read_text())
-        self.assertEqual(capital_mise["tools"]["python"], "3.15.1")
+        self.assert_exact_python_lock("domains/finance", capital_mise["tools"]["python"])
         verify = capital_mise["tasks"]["verify"]["run"]
         for check in ("uv lock --check", "uv sync --locked --group test",
                       "uv run --group test ruff check .", "pytest -m"):
@@ -3368,7 +3380,7 @@ exit 0
         for outer, inner in (("workstation:ci", "ci"), ("workstation:verify", "verify")):
             self.assertEqual(root_mise["tasks"][outer]["depends"], [f"//platform/workstation:{inner}"])
         native = tomllib.loads((ROOT / "platform/workstation/mise.toml").read_text(encoding="utf-8"))
-        self.assertEqual(native["tools"]["python"], "3.15.1")
+        self.assert_exact_python_lock("platform/workstation", native["tools"]["python"])
         self.assertEqual(native["tools"]["pnpm"], "12.16.1")
         ci = native["tasks"]["ci"]["run"]
         for required in (
