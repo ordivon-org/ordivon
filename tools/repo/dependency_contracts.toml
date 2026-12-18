@@ -320,7 +320,7 @@ contract_ref = "packages/composition/docs/FINANCE_CONTRACTUAL_EXECUTION_SPEC_R1.
 [[seams]]
 from_owner = "//platform/security"
 to_owner = "//services/gateway"
-source_glob = "platform/security/services/gateway-authzen/tests/test_gateway_host_delegation.py"
+source_glob = "platform/security/services/gateway-authzen/tests/test_gateway_release_contract.py"
 allowed_fragment = "services/gateway/enforcement-surface.json"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
