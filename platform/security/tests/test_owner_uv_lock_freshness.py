@@ -21,11 +21,20 @@ class OwnerUvLockFreshness(unittest.TestCase):
     def test_verify_uses_one_freshness_aware_sync(self) -> None:
         data = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))
         script = data["tasks"]["verify"]["run"]
-        sync = f"uv sync --locked --python {PYTHON}"
-        self.assertIn(sync, script)
+        commands = [shlex.split(line, comments=True) for line in script.splitlines()]
+        sync = ["uv", "sync", "--locked"]
+        (project_sync,) = [command for command in commands if command[:2] == sync[:2]]
+        self.assertEqual(project_sync, sync)
+        self.assertEqual(data["tools"]["python"], PYTHON)
+        self.assertFalse(any(
+            arg == "--python" or arg.startswith("--python=")
+            for command in commands if command[:1] == ["uv"]
+            for arg in command
+        ))
         self.assertNotIn("uv lock --check", script)
-        self.assertNotIn("uv sync --frozen", script)
-        self.assertLess(script.index(sync), script.index("ruff check"))
+        self.assertLess(commands.index(sync), commands.index(
+            ["uv", "run", "--frozen", "ruff", "check", "."]
+        ))
 
     def test_s03_plan_binds_real_lock_consumer_without_formal_or_installed_promotion(self) -> None:
         plan = json.loads(
@@ -42,8 +51,8 @@ class OwnerUvLockFreshness(unittest.TestCase):
         ]
         self.assertEqual(binding["standing"], "SOURCE_DECLARED_NATIVE_TASK_NOT_INSTALLED")
         operation = binding["operation"]
-        sync = ["uv", "sync", "--locked", "--python", PYTHON]
-        lint = ["uv", "run", "--frozen", "--python", PYTHON, "ruff", "check", "."]
+        sync = ["uv", "sync", "--locked"]
+        lint = ["uv", "run", "--frozen", "ruff", "check", "."]
         self.assertEqual(operation, {"argv": sync, "precedesArgv": lint})
         # This native task declares both commands as stand-alone simple commands.
         commands = [shlex.split(line, comments=True) for line in task.splitlines()]
@@ -69,6 +78,11 @@ class OwnerUvLockFreshness(unittest.TestCase):
 
     def test_frozen_sync_alone_accepts_stale_lock(self) -> None:
         original = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        script = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))[
+            "tasks"
+        ]["verify"]["run"]
+        commands = [shlex.split(line, comments=True) for line in script.splitlines()]
+        (project_sync,) = [command for command in commands if command[:2] == ["uv", "sync"]]
         # Remove owner dev requirements and generate a legitimate small lock.
         without_dev, changed = re.subn(
             r'(?m)^dev = \[\n(?:  "[^"]+",?\n)+\]',
@@ -81,10 +95,15 @@ class OwnerUvLockFreshness(unittest.TestCase):
             temp = Path(directory)
             (temp / "pyproject.toml").write_text(without_dev, encoding="utf-8")
             shutil.copy2(ROOT / "uv.lock", temp / "uv.lock")
-            # CI has a different package cache and VIRTUAL_ENV; neither must
-            # decide the oracle for a project manifest / lock inconsistency.
-            env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+            shutil.copy2(ROOT / ".python-version", temp / ".python-version")
+            # Only the scoped source selector, not an inherited virtualenv
+            # or a CLI patch constant, should choose the exact interpreter.
+            env = {
+                k: v for k, v in os.environ.items()
+                if k not in {"VIRTUAL_ENV", "UV_PYTHON", "UV_PROJECT_ENVIRONMENT"}
+            }
             env["UV_CACHE_DIR"] = str(temp / "isolated-cache")
+            env["UV_NO_PYTHON_DOWNLOADS"] = "1"
 
             def uv(*args: str) -> subprocess.CompletedProcess[str]:
                 return subprocess.run(
@@ -92,11 +111,10 @@ class OwnerUvLockFreshness(unittest.TestCase):
                     capture_output=True, timeout=40, check=False,
                 )
 
-            base = uv("lock", "--offline", "--python", PYTHON)
+            base = uv("lock", "--offline")
             self.assertEqual(base.returncode, 0, base.stderr)
             fresh = uv(
-                "sync", "--locked", "--offline", "--python", PYTHON,
-                "--no-dev", "--no-install-project",
+                *project_sync[1:], "--offline", "--no-dev", "--no-install-project",
             )
             self.assertEqual(fresh.returncode, 0, fresh.stderr)
             # Change only the local project identity: no registry packages
@@ -105,13 +123,11 @@ class OwnerUvLockFreshness(unittest.TestCase):
             self.assertNotEqual(stale, without_dev)
             (temp / "pyproject.toml").write_text(stale, encoding="utf-8")
             frozen = uv(
-                "sync", "--frozen", "--offline", "--python", PYTHON,
-                "--no-dev", "--no-install-project",
+                "sync", "--frozen", "--offline", "--no-dev", "--no-install-project",
             )
             self.assertEqual(frozen.returncode, 0, frozen.stderr)
             strict = uv(
-                "sync", "--locked", "--offline", "--python", PYTHON,
-                "--no-dev", "--no-install-project",
+                *project_sync[1:], "--offline", "--no-dev", "--no-install-project",
             )
             self.assertNotEqual(strict.returncode, 0, strict.stderr)
             self.assertIn("lockfile", strict.stderr.lower())

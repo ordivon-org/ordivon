@@ -115,8 +115,8 @@
           "path": "mise.toml",
           "symbol": "tasks.verify.run",
           "operation": {
-            "argv": ["uv", "sync", "--locked", "--python", "3.15.2"],
-            "precedesArgv": ["uv", "run", "--frozen", "--python", "3.15.2", "ruff", "check", "."]
+            "argv": ["uv", "sync", "--locked"],
+            "precedesArgv": ["uv", "run", "--frozen", "ruff", "check", "."]
           },
           "standing": "SOURCE_DECLARED_NATIVE_TASK_NOT_INSTALLED"
         },
