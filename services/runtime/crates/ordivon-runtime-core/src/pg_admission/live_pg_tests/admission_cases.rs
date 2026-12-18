@@ -852,34 +852,54 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
 }
 
 #[test]
-#[ignore = "requires explicit ORDIVON_PG_STAGE_TEST_DSN historical-stage qualification"]
+#[ignore = "requires explicit ORDIVON_PG_TEST_DSN physical PostgreSQL qualification"]
 fn historical_pg_stage_is_not_an_admission_authority() {
-    let dsn = historical_pg_stage_test_dsn();
-    let mut inspector = Client::connect(&dsn, NoTls).unwrap();
-    let before: i64 = inspector
-        .query_one("SELECT count(*) FROM rw12_stage_cutover_r1.jobs", &[])
-        .unwrap()
-        .get(0);
-    let row=inspector.query_one(
-            "SELECT state,source_sha256,promotion_allowed FROM rw12_stage_cutover_r1._stage_control WHERE id='source'",
-            &[]).unwrap();
-    let state: String = row.get(0);
-    let source: String = row.get(1);
-    let permitted: bool = row.get(2);
-    assert_eq!(state, "VERIFIED_NON_AUTHORITY");
-    assert!(!permitted);
-    assert_eq!(source.len(), 64, "staged source identity exists");
-    // A historical row-exact import is not a durable writer schema:
-    // fail at connect before any operation can even be admitted.
-    assert!(matches!(
-        PgAdmissionStore::connect(&dsn, "rw12_stage_cutover_r1"),
-        Err(PgAdmissionError::Unqualified)
-    ));
-    let after: i64 = inspector
-        .query_one("SELECT count(*) FROM rw12_stage_cutover_r1.jobs", &[])
-        .unwrap()
-        .get(0);
-    assert_eq!(before, after);
+    let dsn = physical_pg_test_dsn();
+    let mut scratch = Scratch::new(&dsn);
+    scratch.qualify();
+    // Use the real writer DDL and current epoch, not a historical dump: a
+    // missing table/constraint/epoch must not be what rejects staged input.
+    let mut writer = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+    let seed = payload("stage-seed", "job-stage-seed", "stage-workspace", 2);
+    assert_eq!(
+        writer.admit(&seed).unwrap(),
+        PgAdmissionOutcome::Created(seed.job_id.clone())
+    );
+    let next = payload("stage-new", "job-stage-new", "stage-workspace", 2);
+    let tables = [
+        "jobs",
+        "attempts",
+        "idempotency_keys",
+        "concurrency_reservations",
+        "job_events",
+    ];
+    let before = tables.map(|table| scratch.count(table));
+    assert_eq!(before[0], 1);
+
+    // The first pair is the importer's actual verdict. Each following pair
+    // isolates one denial predicate even if the other field appears qualified.
+    for (state, permitted) in [
+        ("VERIFIED_NON_AUTHORITY", false),
+        ("VERIFIED_NON_AUTHORITY", true),
+        ("QUALIFIED_WRITER", false),
+    ] {
+        assert_eq!(
+            scratch
+                .admin
+                .execute(
+                    "UPDATE _stage_control SET state=$1,promotion_allowed=$2 WHERE id='source'",
+                    &[&state, &permitted],
+                )
+                .unwrap(),
+            1,
+        );
+        let mut candidate = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+        assert!(
+            matches!(candidate.admit(&next), Err(PgAdmissionError::Unqualified)),
+            "{state}/{permitted} must reject a new Job before any write"
+        );
+        assert_eq!(tables.map(|table| scratch.count(table)), before);
+    }
 }
 
 #[test]

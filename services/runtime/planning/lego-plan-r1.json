@@ -841,7 +841,7 @@
       "acceptance": [
         "Regular source/unit verification reports PG physical cases as ignored rather than silently PASS when no DSN is supplied.",
         "Dedicated physical qualification requires ORDIVON_PG_TEST_DSN, the complete compiled PG18 test inventory for this lane and every required physical witness from the formal trace.",
-        "The historical stage non-authority test is a separate obligation requiring ORDIVON_PG_STAGE_TEST_DSN; lack of stage evidence never becomes PASS.",
+        "The native PG inventory includes stage non-authority using a synthetic Job, a writer-capable schema and a current epoch. The focused stage task reuses this exact case in disposable PostgreSQL without historical data.",
         "Only operations listed SOURCE_IMPLEMENTED_PHYSICAL_PG18_QUALIFICATION_REQUIRED are eligible for an exact-source physical PASS; UNKNOWN/blocked operations prevent Engine cutover and this node never gains installed authority from source metadata.",
         "Each extension identifies its Engine Registry consumer and requires native SQLite versus PostgreSQL differential evidence and a physical PostgreSQL witness."
       ],

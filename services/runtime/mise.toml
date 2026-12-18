@@ -318,7 +318,7 @@ python3 scripts/pg_disposable_physical.py --quint-physical
 
 
 [tasks."test:postgres-registry:stage"]
-description = "Verify historical stage remains non-authoritative; require explicit stage DSN and exact witness"
+description = "Verify non-authoritative stage rejection with one synthetic Job in disposable PostgreSQL"
 run = "python3 scripts/pg_disposable_physical.py --stage"
 
 [tasks.readback]

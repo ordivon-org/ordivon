@@ -124,6 +124,31 @@ class DisposablePg18Contract(unittest.TestCase):
             self.assertEqual(module.explicit_lane("--quint-physical"), 2)
         compile_binary.assert_not_called()
 
+    def test_stage_uses_the_disposable_socket_and_only_runs_its_exact_case(self) -> None:
+        from contextlib import nullcontext
+        from unittest.mock import call
+
+        artifact = (Path("/native"), "digest")
+        inherited = {
+            "ORDIVON_PG_TEST_DSN": "wrong-physical-server",
+            "ORDIVON_PG_STAGE_TEST_DSN": "wrong-stage-server",
+        }
+        with (
+            patch.dict(module.os.environ, inherited, clear=True),
+            patch.object(module.shutil, "which", return_value="/qualified/cargo"),
+            patch.object(module, "disposable_postgres", return_value=nullcontext((Path("/fixture"), 1234))) as fixture,
+            patch.object(module, "prepare_harness_python") as harness,
+            patch.object(module, "compile_pg_test_binary", return_value=artifact) as compile_binary,
+            patch.object(module.subprocess, "check_output", return_value=""),
+            patch.object(module, "verify_native_selection", return_value=1) as verify,
+        ):
+            self.assertEqual(module.main(stage=True), 0)
+        fixture.assert_called_once_with()
+        harness.assert_not_called()
+        env = {"ORDIVON_PG_TEST_DSN": "host=/fixture port=1234 user=postgres dbname=postgres"}
+        self.assertEqual(compile_binary.call_args, call("/qualified/cargo", env, quint=False))
+        self.assertEqual(verify.call_args, call(artifact, env, identity=module.STAGE_CASE))
+
     def test_external_dsn_is_overridden_and_stage_removed(self) -> None:
         env = module.fixture_environment(
             {"ORDIVON_PG_TEST_DSN": "host=PRODUCTION", "ORDIVON_PG_STAGE_TEST_DSN": "stage", "EXISTING": "keep"},
@@ -231,9 +256,10 @@ class DisposablePg18Contract(unittest.TestCase):
                         module.listed_single_case(invalid, identity)
 
     def test_inventory_partition_is_order_independent_and_requires_complete_listing(self) -> None:
+        windows = f"moved::{module.WINDOWS_PG_WITNESS_CASE}"
         stage = f"moved::{module.STAGE_CASE}"
-        ordinary = (f"{stage}_extended", f"{module.STAGE_CASE}::other")
-        for order in permutations((stage, *ordinary)):
+        ordinary = (f"{windows}_extended", stage)
+        for order in permutations((windows, *ordinary)):
             listing = inventory(*order)
             with self.subTest(order=order):
                 self.assertEqual(module.listed_pg18_tests(listing), set(ordinary))
@@ -260,7 +286,7 @@ class DisposablePg18Contract(unittest.TestCase):
             inventory(),
             inventory(original, original),
             inventory(*excluded),
-            inventory(original, *excluded, f"other::{module.STAGE_CASE}"),
+            inventory(original, *excluded, f"other::{module.WINDOWS_PG_WITNESS_CASE}"),
         ):
             with self.subTest(source=source):
                 with self.assertRaises(ValueError):
