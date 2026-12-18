@@ -101,6 +101,37 @@ class GitHubGovernanceModuleContracts(unittest.TestCase):
                 validate_renovate_ownership(repo, {"updates": [native]}, hybrid)
             validate_renovate_ownership(repo, {"updates": [native]}, base)
 
+    def test_quadlet_updater_owns_only_the_tracked_pinned_g1_manifest(self) -> None:
+        g1 = "platform/network/providers/gluetun/quadlet/network-v2-gluetun-owned.container"
+        scope = {"includePaths": [g1], "pinDigests": True}
+        config = {"enabledManagers": ["pep621", "mise", "quadlet"], "quadlet": scope}
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-qb", "main", str(repo)], check=True)
+            manifest = repo / g1
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text("[Container]\nPull=never\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "--", g1], check=True)
+            validate_renovate_ownership(repo, {"updates": []}, config)
+
+            for bad in (
+                {**scope, "includePaths": [g1, "other/container.container"]},
+                {**scope, "includePaths": ["**/*.container"]},
+                {**scope, "pinDigests": False},
+                {**scope, "pinDigests": 1},
+            ):
+                with self.subTest(bad=bad), self.assertRaisesRegex(AssertionError, "Quadlet.*exact"):
+                    validate_renovate_ownership(repo, {"updates": []}, {**config, "quadlet": bad})
+
+            with self.assertRaisesRegex(AssertionError, "enabledManagers"):
+                validate_renovate_ownership(repo, {"updates": []}, {
+                    **config, "enabledManagers": ["pep621", "mise", "quadlet", "dockerfile"],
+                })
+            subprocess.run(["git", "-C", str(repo), "rm", "--cached", "--", g1],
+                           check=True, stdout=subprocess.DEVNULL)
+            with self.assertRaisesRegex(AssertionError, "tracked regular G1"):
+                validate_renovate_ownership(repo, {"updates": []}, config)
+
     def test_codeql_actual_behavior_and_fault_injection(self) -> None:
         source = (ROOT / ".github/workflows/codeql.yml").read_text(encoding="utf-8")
         validate_monorepo_codeql(source)
