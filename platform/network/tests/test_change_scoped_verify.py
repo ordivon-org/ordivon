@@ -247,7 +247,10 @@ def test_validator_reading_uncommitted_replacement_cannot_certify_commit(checker
     assert json.loads(capsys.readouterr().out)["standing"] == "UNKNOWN"
 
 
-@pytest.mark.parametrize("case", ["same-native-record", "previous-cycle", "group-advanced"])
+@pytest.mark.parametrize("case", [
+    "same-native-record", "previous-cycle", "group-advanced",
+    "wrong-rule", "wrong-rule-file", "wrong-rule-labels", "sample-before-rule-reload",
+])
 def test_codex_uses_real_record_coordinate_not_rules_wall_clock(checker, monkeypatch, tmp_path, case):
     from types import SimpleNamespace
 
@@ -261,7 +264,23 @@ def test_codex_uses_real_record_coordinate_not_rules_wall_clock(checker, monkeyp
     epoch = SimpleNamespace(started=100)
     monkeypatch.setattr(checker, "generation", lambda _units: epoch)
     monkeypatch.setattr(checker, "command", lambda *a, **kw: subprocess.CompletedProcess(a, 0, "MATCH", ""))
-    monkeypatch.setattr(checker, "required", lambda *a, **kw: "")
+    rule_file = checker.INSTALLED / "prometheus/consumer.rules.yml"
+    authority = {
+        "prometheus.yml": {"global": {}},
+        "consumer.rules.yml": {"groups": [{"name": "owned", "rules": [
+            {"record": checker.RECORD, "expr": "vector(0)", "labels": {}},
+        ]}]},
+        "codex.yml": {"scrape_configs": [{"job_name": checker.CODEX_JOB,
+                                         "static_configs": [{"targets": [target]}]}]},
+    }
+
+    def required(*cmd, **_kw):
+        return json.dumps(authority[Path(cmd[-1]).name]) if cmd[0] == "yq" else ""
+
+    monkeypatch.setattr(checker, "required", required)
+    monkeypatch.setattr(checker, "prometheus_release",
+                        lambda: (200.001 if case == "sample-before-rule-reload" else 110, ()),
+                        raising=False)
     monkeypatch.setattr(checker.time, "time", lambda: 200.050)
     evaluation = 0
 
@@ -271,9 +290,16 @@ def test_codex_uses_real_record_coordinate_not_rules_wall_clock(checker, monkeyp
             evaluation += 1
             last = "1970-01-01T00:03:20.003Z" if evaluation == 1 or case != "group-advanced" else "1970-01-01T00:03:20.010Z"
             return {"status": "success", "data": {"groups": [
-                {"name": "owned", "file": "canonical", "lastEvaluation": last, "interval": 10,
-                 "rules": [{"name": checker.RECORD, "health": "ok"}]},
+                {"name": "owned",
+                 "file": str(tmp_path / "noncanonical.rules.yml") if case == "wrong-rule-file" else str(rule_file),
+                 "lastEvaluation": last, "interval": 10, "rules": [
+                     {"name": checker.RECORD, "health": "ok", "type": "recording",
+                      "query": "vector(1)" if case == "wrong-rule" else "vector(0)",
+                      "labels": {"job": "unbound"} if case == "wrong-rule-labels" else {}},
+                 ]},
             ]}}
+        if route.endswith("/format_query"):
+            return {"status": "success", "data": query["query"]}
         expression = query["query"]
         at = float(query.get("time", "200.050"))
         # Prometheus selects the native rule sample at 200.000. The API's

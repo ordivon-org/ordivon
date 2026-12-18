@@ -39,6 +39,8 @@ ADAPTER_CONFIG = "/etc/network-v2/browserless/provider-carrier-gluetun-candidate
 RECORD = "network:probe_success:unique_fresh"
 CODEX_JOB = "blackbox-scoped-codex-mcp"
 CODEX_SCRAPE = Path("config/prometheus/consumers/codex.yml")
+PROM_CONFIG = Path("config/prometheus/prometheus.yml")
+PROM_RULES = Path("config/prometheus/consumer.rules.yml")
 INSTALLED = Path("/etc/network-v2")
 PROM_ENDPOINT = "http://127.0.0.1:29090"
 
@@ -193,13 +195,62 @@ def prometheus(route: str, **query: str) -> dict:
     return json.loads(payload)
 
 
-def rule_evaluation() -> tuple[str, str, str, float]:
+def monitor_yaml(source: Path) -> dict:
+    # Match monitoring-sourcecut-preflight's existing upstream YAML parser.
+    view = json.loads(required("yq", "-o=json", ".", str(source), cwd=NETWORK))
+    if not isinstance(view, dict):
+        raise ValueError("invalid monitoring YAML projection")
+    return view
+
+
+def recording_authority() -> tuple[str, str, dict, str]:
+    (group, rule), = [
+        (group, rule) for group in monitor_yaml(PROM_RULES)["groups"] for rule in group["rules"]
+        if rule.get("record") == RECORD
+    ]
+    if group.get("query_offset") is not None or monitor_yaml(PROM_CONFIG)["global"].get("rule_query_offset") is not None:
+        raise ValueError("unsupported recording rule offset")
+    (job,) = [job for job in monitor_yaml(CODEX_SCRAPE)["scrape_configs"] if job["job_name"] == CODEX_JOB]
+    (target,) = [target for row in job["static_configs"] for target in row["targets"]]
+    if not re.fullmatch(r"https://\S+", target):
+        raise ValueError("missing or wrong recorded consumer target")
+    return group["name"], rule["expr"], rule.get("labels", {}), target
+
+
+def rule_evaluation(group_name: str, labels: dict) -> tuple[str, str, float]:
     groups = prometheus("/api/v1/rules", type="record")
     if groups["status"] != "success":
         raise ValueError("no active recording rule")
-    (group,) = [g for g in groups["data"]["groups"]
-                if any(r.get("name") == RECORD and r.get("health") == "ok" for r in g["rules"])]
-    return group["name"], group["file"], group["lastEvaluation"], float(group["interval"])
+    (group, rule), = [
+        (group, rule) for group in groups["data"]["groups"] for rule in group["rules"]
+        if rule.get("name") == RECORD
+    ]
+    if (group["name"] != group_name or group["file"] != str(INSTALLED / PROM_RULES.relative_to("config"))
+            or rule["type"] != "recording" or rule["health"] != "ok" or rule.get("labels", {}) != labels):
+        raise ValueError("loaded rule identity does not match the candidate")
+    return rule["query"], group["lastEvaluation"], float(group["interval"])
+
+
+def canonical_promql(query: str) -> str:
+    formatted = prometheus("/api/v1/format_query", query=query)
+    if formatted["status"] != "success" or not isinstance(formatted["data"], str) or not formatted["data"]:
+        raise ValueError("cannot normalize the loaded recording rule")
+    return formatted["data"]
+
+
+def prometheus_release() -> tuple[float, tuple[tuple[int, ...], ...]]:
+    # Same expression alone cannot bind the sample to the current reload. A
+    # retained prior release sample is not admissible even under the same PID.
+    payload = prometheus("/api/v1/status/runtimeinfo")
+    if payload["status"] != "success" or payload["data"]["reloadConfigSuccess"] is not True:
+        raise ValueError("no successful recording-rule load")
+    changed = datetime.fromisoformat(payload["data"]["lastConfigTime"])
+    if changed.utcoffset() is None:
+        raise ValueError("unbound rule load time")
+    loaded = changed.timestamp()
+    identities = tuple(preceded_start(INSTALLED / path.relative_to("config"), loaded)
+                       for path in (PROM_CONFIG, PROM_RULES, CODEX_SCRAPE))
+    return loaded, identities
 
 
 def record_codex(units: list[str], check_candidate: Callable[[], None] | None = None) -> str:
@@ -209,8 +260,8 @@ def record_codex(units: list[str], check_candidate: Callable[[], None] | None = 
         cut = command(
             sys.executable, "scripts/native-sourcecut.py",
             "--file", str(CODEX_SCRAPE), str(INSTALLED / "prometheus/consumers/codex.yml"),
-            "--file", "config/prometheus/prometheus.yml", str(INSTALLED / "prometheus/prometheus.yml"),
-            "--file", "config/prometheus/consumer.rules.yml", str(INSTALLED / "prometheus/consumer.rules.yml"),
+            "--file", str(PROM_CONFIG), str(INSTALLED / PROM_CONFIG.relative_to("config")),
+            "--file", str(PROM_RULES), str(INSTALLED / PROM_RULES.relative_to("config")),
             "--file", "config/blackbox/blackbox.yml", str(INSTALLED / "blackbox/blackbox.yml"),
             cwd=NETWORK,
         )
@@ -218,23 +269,17 @@ def record_codex(units: list[str], check_candidate: Callable[[], None] | None = 
             return "UNKNOWN"
         required(sys.executable, "scripts/monitoring-sourcecut-preflight.py",
                  "--live", str(INSTALLED), "--check-loaded-prometheus", cwd=NETWORK)
-        # Only the zero-offset owner relation is supported. A configured
-        # offset needs authoritative logical-slot evidence, not a wider lookback.
-        for config in ("config/prometheus/prometheus.yml", "config/prometheus/consumer.rules.yml"):
-            if re.search(r"(?m)^\s*(?:rule_query_offset|query_offset)\s*:",
-                         (NETWORK / config).read_text()):
-                return "UNKNOWN"
-        scrape = (NETWORK / CODEX_SCRAPE).read_text()
-        block = re.split(r"(?m)^\s*-\s+job_name:\s*", scrape)
-        (job_block,) = [b for b in block[1:] if b.splitlines()[0].strip() == CODEX_JOB]
-        (target,) = re.findall(r"(?m)^\s*-\s+(https://\S+)\s*$", job_block)
+        group_name, expected_query, labels, target = recording_authority()
         if check_candidate is not None:
             check_candidate()
-        group = rule_evaluation()
-        observed_at = datetime.fromisoformat(group[2])
+        release = prometheus_release()
+        group = rule_evaluation(group_name, labels)
+        if canonical_promql(group[0]) != canonical_promql(expected_query):
+            return "UNKNOWN"
+        observed_at = datetime.fromisoformat(group[1])
         if observed_at.utcoffset() is None:
             return "UNKNOWN"
-        wall, interval = observed_at.timestamp(), group[3]
+        wall, interval = observed_at.timestamp(), group[2]
         if not (math.isfinite(interval) and interval > 0 and 0 <= time.time() - wall <= 2 * interval + 2):
             return "UNKNOWN"
         selector = f'{{job="{CODEX_JOB}"}}'
@@ -245,7 +290,8 @@ def record_codex(units: list[str], check_candidate: Callable[[], None] | None = 
                            time=f"{math.floor(wall * 1000) / 1000:.3f}")
         _, native_stamp = vector_item(found, {"job": CODEX_JOB})
         evaluated_at = float(native_stamp)
-        if not math.isfinite(evaluated_at) or not 0 <= wall - evaluated_at < min(1.0, interval / 2):
+        if (not math.isfinite(evaluated_at) or not 0 <= wall - evaluated_at < min(1.0, interval / 2)
+                or evaluated_at <= release[0]):
             return "UNKNOWN"
         coordinate = {"time": f"{evaluated_at:.3f}"}
         recorded = prometheus("/api/v1/query", query=f"{series} and (timestamp({series}) == time())",
@@ -257,7 +303,8 @@ def record_codex(units: list[str], check_candidate: Callable[[], None] | None = 
         return record_verdict(
             recorded, original, expected_job=CODEX_JOB, expected_target=target,
             evaluated_at=evaluated_at, generation_started_at=before.started,
-            generation_unchanged=rule_evaluation() == group and generation(units) == before,
+            generation_unchanged=(rule_evaluation(group_name, labels) == group
+                                  and prometheus_release() == release and generation(units) == before),
         )
     except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError, subprocess.TimeoutExpired):
         return "UNKNOWN"
