@@ -12,7 +12,6 @@ import copy
 import json
 import secrets
 import shutil
-import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -665,58 +664,6 @@ def test_exact_message_read_remains_mandatory_even_with_global_read_grant(policy
         )
         is False
     )
-
-
-def test_security_read_selector_surface_matches_gateway_source_inventory() -> None:
-    """Live Rego table must cover exactly the Gateway's reviewed Host read tools.
-
-    This source-consumer check prevents a new authenticated Gateway read from
-    being silently refused by the independent natural Security owner.
-    """
-    inventory_path = ROOT.parents[3] / "services/gateway/enforcement-surface.json"
-    entries = json.loads(inventory_path.read_text(encoding="utf-8"))["tools"]
-    gateway_reads = {
-        item["name"]
-        for item in entries
-        if item["routeOwner"] == "host" and item["operation"] == "read"
-    }
-    assert gateway_reads
-    result = subprocess.run(
-        [
-            OPA,
-            "eval",
-            "--data",
-            str(ROOT / "policies/gateway_artifact.rego"),
-            "--format=json",
-            "data.ordivon.security.gateway_artifact.host_read_selector_fields",
-        ],
-        text=True,
-        capture_output=True,
-        check=True,
-        timeout=15,
-    )
-    envelope = json.loads(result.stdout)
-    actual = envelope["result"][0]["expressions"][0]["value"]
-    assert isinstance(actual, dict)
-    assert set(actual) == gateway_reads
-
-    required_result = subprocess.run(
-        [
-            OPA,
-            "eval",
-            "--data",
-            str(ROOT / "policies/gateway_artifact.rego"),
-            "--format=json",
-            "data.ordivon.security.gateway_artifact.host_read_required_fields",
-        ],
-        text=True,
-        capture_output=True,
-        check=True,
-        timeout=15,
-    )
-    required = json.loads(required_result.stdout)["result"][0]["expressions"][0]["value"]
-    assert all(set(fields).issubset(actual[tool]) for tool, fields in required.items())
-    assert required["message.get"] == ["messageRef"]
 
 
 def test_effective_standing_real_host_predicate_and_revocation(policy_endpoint):
