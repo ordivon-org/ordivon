@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install and verify the production Agent Automation Temporal worker."""
+"""Observe the historical Agent Automation worker without installing or starting it."""
 
 from __future__ import annotations
 import argparse
@@ -226,61 +226,10 @@ def plan() -> dict:
     }
 
 
-def apply() -> dict:
-    current = plan()
-    if not current["temporalBinaryValid"]:
-        raise RuntimeError("Temporal CLI exact binary is unavailable")
-    if not current["temporalSdkPresent"]:
-        raise RuntimeError("Temporal SDK venv is unavailable")
-    if current["worker"]["active"] and current["worker"].get("runtimeBinding", {}).get("kind") != "bound":
-        raise RuntimeError(
-            "active Temporal worker uses another interpreter; require quiescent release activation"
-        )
-    # Never mutate importable packages under a currently polling Worker.
-    # Stop and drain via the existing release admission fence first; otherwise
-    # an in-place pip install can corrupt the live process and its recovery.
-    if not current["runtimeVersionsExact"]:
-        if current["worker"]["active"]:
-            raise RuntimeError(
-                "active Temporal worker uses older dependencies; require quiescent "
-                "release activation before provisioning its runtime"
-            )
-        # A matching environment is already the desired state: never run pip
-        # against the importable packages of a live worker just to verify it.
-        provision_runtime_dependencies()
-        current = plan()
-    if not current["runtimeVersionsExact"]:
-        raise RuntimeError(
-            f"Temporal worker runtime versions differ from contract: {current['runtimeVersions']}"
-        )
-    if not current["browserlessConfigPresent"]:
-        raise RuntimeError("Browserless config must be prepared first")
-    if current["admissionAddress"] != PRODUCTION_ADDRESS:
-        raise RuntimeError(f"Browserless config must point admissions at {PRODUCTION_ADDRESS}")
-    if not current["productionCluster"]["healthy"] or not current["serverActive"]:
-        raise RuntimeError("production Temporal cluster is unavailable")
-    SYSTEMD.mkdir(parents=True, exist_ok=True)
-    src = ROOT / "systemd" / WORKER
-    dst = SYSTEMD / WORKER
-    dst.write_bytes(src.read_bytes())
-    os.chmod(dst, 0o644)
-    subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True)
-    subprocess.run(["/usr/bin/systemctl", "enable", WORKER], check=True)
-    subprocess.run(["/usr/bin/systemctl", "restart", WORKER], check=True)
-    result = plan()
-    if not result["worker"]["installed"] or not result["worker"]["active"]:
-        raise RuntimeError("production Agent Automation Temporal worker did not converge")
-    if result["worker"]["runtimeBinding"]["kind"] != "bound":
-        raise RuntimeError("production Temporal worker interpreter differs from the candidate")
-    return result
-
-
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--apply", action="store_true")
-    a = p.parse_args()
-    r = apply() if a.apply else plan()
-    print(json.dumps(r, sort_keys=True))
+    p.parse_args()
+    print(json.dumps(plan(), sort_keys=True))
     return 0
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Narrow local deployment for Agent Automation MCP only."""
+"""Read back the historical Agent Automation MCP installation from the source checkout."""
 
 from __future__ import annotations
 import argparse
@@ -11,7 +11,6 @@ import shutil
 import stat
 import subprocess
 import tempfile
-import time
 import tomllib
 import sys
 from pathlib import Path
@@ -349,84 +348,11 @@ def check() -> dict:
     }
 
 
-def apply() -> dict:
-    if os.geteuid() != 0:
-        raise RuntimeError("root authority required")
-    c = cfg()
-    conf, unit = desired(c)
-    config_path = Path(c["mcp_config"])
-    unit_path = Path("/etc/systemd/system") / c["mcp_unit"]
-    token_path = Path(c["mcp_token_file"])
-    token_existed_before = token_path.exists()
-    runtime = converge_runtime(c)
-    private_token(token_path, True)
-    for raw in (c["state_root"],):
-        root = Path(raw)
-        if root.exists() and (root.is_symlink() or not root.is_dir()):
-            raise RuntimeError(f"Agent Automation writable root is not a directory: {root}")
-        root.mkdir(parents=True, exist_ok=True)
-    changes = []
-    if (
-        not config_path.exists()
-        or config_path.read_bytes() != conf
-        or stat.S_IMODE(config_path.stat().st_mode) != 0o600
-    ):
-        atomic(config_path, conf, 0o600)
-        changes.append(str(config_path))
-    if (
-        not unit_path.exists()
-        or unit_path.read_bytes() != unit
-        or stat.S_IMODE(unit_path.stat().st_mode) != 0o644
-    ):
-        atomic(unit_path, unit, 0o644)
-        changes.append(str(unit_path))
-        subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True)
-    subprocess.run(
-        ["/usr/bin/systemctl", "enable", c["mcp_unit"]], check=True, capture_output=True, text=True
-    )
-    active_before = (
-        subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", c["mcp_unit"]]).returncode
-        == 0
-    )
-    need_restart = (
-        bool(changes) or not token_existed_before or runtime.get("disposition") == "materialized"
-    )
-    if active_before and need_restart:
-        subprocess.run(
-            ["/usr/bin/systemctl", "restart", c["mcp_unit"]],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    elif not active_before:
-        subprocess.run(
-            ["/usr/bin/systemctl", "start", c["mcp_unit"]],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        if (
-            subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", c["mcp_unit"]]).returncode
-            == 0
-        ):
-            break
-        time.sleep(0.25)
-    result = check()
-    result["standing"] = "materialized"
-    result["changedPaths"] = changes
-    result["tokenCreated"] = not token_existed_before
-    return result
-
-
 def main() -> int:
     p = argparse.ArgumentParser()
-    g = p.add_mutually_exclusive_group(required=True)
-    g.add_argument("--apply", action="store_true")
-    g.add_argument("--check", action="store_true")
-    a = p.parse_args()
-    print(json.dumps(apply() if a.apply else check(), sort_keys=True))
+    p.add_argument("--check", action="store_true", required=True)
+    p.parse_args()
+    print(json.dumps(check(), sort_keys=True))
     return 0
 
 

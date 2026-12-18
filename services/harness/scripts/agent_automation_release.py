@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Immutable source release + quiescent production activation for Agent Automation."""
+"""Materialize or inspect historical Agent Automation source releases without activating services."""
 
 from __future__ import annotations
 import argparse
@@ -63,7 +63,6 @@ RELEASE_PATHS = (
     "scripts/agent_automation_browserless.py",
     "scripts/agent_automation_browserless_effects.py",
     "scripts/agent_automation_mcp.py",
-    "scripts/agent_automation_mcp_deploy.py",
     "scripts/agent_automation_registry.py",
     "scripts/agent_automation_release.py",
     "evals/automation-mcp-surface-005/verify.py",
@@ -127,8 +126,6 @@ RELEASE_PATHS = (
     "src/ordivon_harness/gateway_observation.py",
     "src/ordivon_harness/gateway_execution_port.py",
     "src/ordivon_harness/user_browser_gateway.py",
-    "systemd/ordivon-agent-automation-mcp.service",
-    "systemd/ordivon-agent-temporal-worker.service",
     "systemd/ordivon-cft-human-session@.target",
     "systemd/ordivon-cft-human-display@.service",
     "systemd/ordivon-cft-human-browser@.service",
@@ -1262,134 +1259,6 @@ def release_admission_fence(commit: str, repo: Path):
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def activate(repo: Path, revision: str) -> dict:
-    if os.geteuid() != 0:
-        raise ReleaseError("root authority required")
-    commit = exact_commit(repo, revision)
-    rel = materialize(repo, commit, RELEASE_ROOT)
-    release = Path(rel["path"])
-    require_operator_carrier_available()
-    require_mcp_runtime_importable(release)
-    require_worker_runtime_importable(release)
-    require_playwright_runtime_importable(release)
-    mcp_preflight = require_live_mcp_surface_compatibility(release)
-    require_same_mcp_source_before_stop(mcp_preflight)
-    with release_admission_fence(commit, repo) as admission_was_closed:
-        try:
-            require_same_mcp_source_before_stop(mcp_preflight)
-        except ReleaseError:
-            _restore_admission_gate(admission_was_closed)
-            raise
-        # Snapshot every rollback-relevant pre-state before the first service/file mutation. Early
-        # failures (including quiescence observation or worker stop) must restore the same state.
-        mcp_was = active(MCP_UNIT)
-        worker_was = active(WORKER_UNIT)
-        try:
-            old_current = CURRENT.resolve(strict=True)
-        except OSError:
-            old_current = None
-        old_config = CONFIG.read_bytes() if CONFIG.is_file() else None
-        old_worker = (
-            (SYSTEMD / WORKER_UNIT).read_bytes() if (SYSTEMD / WORKER_UNIT).is_file() else None
-        )
-        old_mcp = (SYSTEMD / MCP_UNIT).read_bytes() if (SYSTEMD / MCP_UNIT).is_file() else None
-        switched = False
-        try:
-            if mcp_was:
-                run(["/usr/bin/systemctl", "stop", MCP_UNIT], timeout=30)
-            running = running_workflows()
-            if running:
-                # Keep the durable CLI gate closed after this process returns. The worker remains active so
-                # already-admitted workflows can drain; a later activation re-enters the same closed gate.
-                return {
-                    "schemaVersion": 1,
-                    "kind": "ordivon.agent-automation-release-activation",
-                    "standing": "HOLD_DRAINING",
-                    "candidateCommit": commit,
-                    "runningWorkflowCount": len(running),
-                    "mcpAdmissionClosed": True,
-                    "cliAdmissionClosed": True,
-                    "release": rel,
-                }
-            browser_security_qualification = require_browser_security_release_qualification(
-                release, commit
-            )
-            run(["/usr/bin/systemctl", "stop", WORKER_UNIT], timeout=30)
-            ledger_migration = prepare_materialization_ledger_migration(ADMISSION_ROOT)
-            state_migration = prepare_materialization_state_migration(ADMISSION_ROOT)
-            atomic_link(release, CURRENT)
-            switched = True
-            worker_source = release / "systemd" / WORKER_UNIT
-            if not worker_source.is_file():
-                raise ReleaseError("candidate lacks production worker unit")
-            write_atomic(SYSTEMD / WORKER_UNIT, worker_source.read_bytes(), 0o644)
-            run(["/usr/bin/systemctl", "daemon-reload"], timeout=20)
-            run(["/usr/bin/systemctl", "start", WORKER_UNIT], timeout=30)
-            env = dict(os.environ)
-            env["ORDIVON_AGENT_AUTOMATION_SOURCE_ROOT"] = str(CURRENT)
-            deploy = release / "scripts" / "agent_automation_mcp_deploy.py"
-            p = run(
-                [
-                    "/root/.local/share/ordivon-workstation/agent-automation-mcp-v1/.venv/bin/python",
-                    str(deploy),
-                    "--apply",
-                ],
-                timeout=180,
-                env=env,
-            )
-            receipt = json.loads(p.stdout.strip().splitlines()[-1])
-            if running_workflows():
-                raise ReleaseError("new Workflow appeared during closed-admission activation")
-            if not active(WORKER_UNIT) or not active(MCP_UNIT):
-                raise ReleaseError("production worker/MCP not active after activation")
-            worker_binding = worker_runtime_binding()
-            if worker_binding["kind"] != "bound":
-                raise ReleaseError("active Temporal worker interpreter differs from release")
-            # Browserless network lifecycle is owned independently by Network v2; release activation
-            # only opens CLI admission after source, worker, MCP, and the materialization ledger
-            # authority passed currentness/health.
-            state_migration = finalize_materialization_state_migration(state_migration)
-            ledger_migration = finalize_materialization_ledger_migration(ledger_migration)
-            ADMISSION_CLOSED.unlink(missing_ok=True)
-            return {
-                "schemaVersion": 1,
-                "kind": "ordivon.agent-automation-release-activation",
-                "standing": "ACTIVE",
-                "candidateCommit": commit,
-                "release": rel,
-                "productionRoot": str(CURRENT.resolve()),
-                "runningWorkflowCount": 0,
-                "workerRuntimeBinding": worker_binding,
-                "mcp": receipt,
-                "browserSecurityQualification": browser_security_qualification,
-                "materializationLedgerMigration": ledger_migration,
-                "materializationStateMigration": state_migration,
-                "cliAdmissionClosed": False,
-            }
-        except Exception:
-            run(["/usr/bin/systemctl", "stop", MCP_UNIT], check=False, timeout=20)
-            run(["/usr/bin/systemctl", "stop", WORKER_UNIT], check=False, timeout=20)
-            if "state_migration" in locals():
-                rollback_materialization_state_migration(state_migration)
-            if "ledger_migration" in locals():
-                rollback_materialization_ledger_migration(ledger_migration)
-            if switched:
-                if old_current is None:
-                    CURRENT.unlink(missing_ok=True)
-                else:
-                    atomic_link(old_current, CURRENT)
-            restore_optional_file(CONFIG, old_config, 0o600)
-            restore_optional_file(SYSTEMD / WORKER_UNIT, old_worker, 0o644)
-            restore_optional_file(SYSTEMD / MCP_UNIT, old_mcp, 0o644)
-            run(["/usr/bin/systemctl", "daemon-reload"], check=False, timeout=20)
-            if worker_was:
-                run(["/usr/bin/systemctl", "start", WORKER_UNIT], check=False, timeout=30)
-            if mcp_was:
-                run(["/usr/bin/systemctl", "start", MCP_UNIT], check=False, timeout=30)
-            _restore_admission_gate(admission_was_closed)
-            raise
-
-
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--repo", type=Path, required=True, help="Explicit operator-selected source checkout")
@@ -1397,7 +1266,6 @@ def main() -> int:
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--plan", action="store_true")
     g.add_argument("--materialize", action="store_true")
-    g.add_argument("--activate", action="store_true")
     p.add_argument("--verify-live-surface", action="store_true",
                    help="Observe exact Git candidate and live MCP ABI in a read-only plan")
     a = p.parse_args()
@@ -1407,11 +1275,7 @@ def main() -> int:
         v = (
             plan(a.repo, a.revision, verify_live_surface=a.verify_live_surface)
             if a.plan
-            else (
-                materialize(a.repo, exact_commit(a.repo, a.revision), RELEASE_ROOT)
-                if a.materialize
-                else activate(a.repo, a.revision)
-            )
+            else materialize(a.repo, exact_commit(a.repo, a.revision), RELEASE_ROOT)
         )
     except (ReleaseError, OSError, subprocess.SubprocessError, json.JSONDecodeError) as e:
         print(
