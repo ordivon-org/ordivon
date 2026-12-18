@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Native PG verification with one test-set acceptance check for all three lanes.
 
-Default: disposable /var/tmp cluster, no operator DSN or TCP listener.
-Explicit physical/stage lanes require their respective operator test DSN;
-they never start a cluster and never fall back to another lane's DSN.
+Default and focused stage: disposable /var/tmp cluster, no operator DSN
+or TCP listener. Explicit physical lanes require their own test DSN and
+never start a cluster.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ QUINT_CASE = "pg18_quint_connect_native_refinement"
 SYSTEMD_ONLY_CASE = "native_systemctl_missing_unit_is_explicit_negative_evidence"
 ROOT_RUNNER_CASE = "pg_native_runner_cancel_wins_after_step_preparation_before_spawn"
 CACHE_CASE = "runtime_owned_pin_prevents_close_and_rejects_postclose_birth"
-SEPARATE_LANES = frozenset({STAGE_CASE, WINDOWS_PG_WITNESS_CASE, SYSTEMD_ONLY_CASE})
+SEPARATE_LANES = frozenset({WINDOWS_PG_WITNESS_CASE, SYSTEMD_ONLY_CASE})
 
 
 # The CLI's Rust backend otherwise does a second, anonymous download at
@@ -289,7 +289,7 @@ def verify_native_selection(
         return result
 
     # Discover all ignored cases of this exact binary before partitioning.
-    # The explicit historical-stage/Windows witness remains a single lane.
+    # Focused cases run only their exact selected test.
     listed = run("--ignored", "--list")
     if listed.returncode:
         raise RuntimeError(f"native libtest inventory failed (exit={listed.returncode})")
@@ -352,22 +352,20 @@ def verify_native_selection(
 
 
 def explicit_lane(lane: str) -> int:
-    stage = lane == "--stage"
     quint = lane == "--quint-physical"
-    variable = "ORDIVON_PG_STAGE_TEST_DSN" if stage else "ORDIVON_PG_TEST_DSN"
-    if not os.environ.get(variable, "").strip():
-        print(f"{variable} is required for PostgreSQL qualification", file=sys.stderr)
+    if not os.environ.get("ORDIVON_PG_TEST_DSN", "").strip():
+        print("ORDIVON_PG_TEST_DSN is required for PostgreSQL qualification", file=sys.stderr)
         return 2
     cargo = shutil.which("cargo")
     if cargo is None:
         raise RuntimeError("cargo must be installed")
     env = cargo_environment(os.environ)
-    env.pop("ORDIVON_PG_TEST_DSN" if stage else "ORDIVON_PG_STAGE_TEST_DSN", None)
+    env.pop("ORDIVON_PG_STAGE_TEST_DSN", None)
     if quint and not shutil.which("quint", path=env.get("PATH")):
         raise RuntimeError("Quint must be provided by the existing pinned formal toolchain")
     # The full native inventory includes the original Harness source consumer.
     # Reuse the same locked fixture as the existing disposable lane.
-    context = (nullcontext(None) if stage or quint else
+    context = (nullcontext(None) if quint else
                tempfile.TemporaryDirectory(prefix="ordivon-pg18-harness-", dir="/var/tmp"))
     with context as private:
         if private is not None:
@@ -375,10 +373,10 @@ def explicit_lane(lane: str) -> int:
         count = verify_native_selection(
             compile_pg_test_binary(cargo, env, quint=quint),
             env,
-            identity=QUINT_CASE if quint else STAGE_CASE if stage else None,
+            identity=QUINT_CASE if quint else None,
             partition=SystemdPartition.HOSTED if lane == "--physical-hosted" else SystemdPartition.DIRECT,
         )
-    label = "QUINT_PHYSICAL" if quint else "STAGE" if stage else "PHYSICAL"
+    label = "QUINT_PHYSICAL" if quint else "PHYSICAL"
     print(f"{label}_PG18_PASS={count}/{count}")
     return 0
 
@@ -561,21 +559,28 @@ def verify_operator_tests(env: dict[str, str]) -> int:
     return 0
 
 
-def main(*, quint: bool = False) -> int:
+def main(*, quint: bool = False, stage: bool = False) -> int:
     cargo = shutil.which("cargo")
     if not cargo:
         raise RuntimeError("cargo must be installed")
     if quint and not shutil.which("quint"):
         raise RuntimeError("Quint must be provided by the existing pinned formal toolchain")
-    with tempfile.TemporaryDirectory(prefix="ordivon-pg18-harness-", dir="/var/tmp") as python_root:
-        qualified_env = prepare_harness_python(dict(os.environ), Path(python_root))
+    context = (nullcontext(None) if stage else
+               tempfile.TemporaryDirectory(prefix="ordivon-pg18-harness-", dir="/var/tmp"))
+    with context as python_root:
+        qualified_env = dict(os.environ)
+        if python_root is not None:
+            qualified_env = prepare_harness_python(qualified_env, Path(python_root))
         with disposable_postgres() as (root, port):
             source = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
             dirty = bool(subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"], text=True).strip())
             print(f"sourceCut={source} standing={'DIRTY_UNQUALIFIED' if dirty else 'CLEAN'}")
             fixture_env = fixture_environment(qualified_env, root, port)
             compiled = compile_pg_test_binary(cargo, fixture_env, quint=quint)
-            if quint:
+            if stage:
+                n = verify_native_selection(compiled, fixture_env, identity=STAGE_CASE)
+                print(f"DISPOSABLE_PG_STAGE_PASS={n}/{n}")
+            elif quint:
                 n = verify_native_selection(compiled, fixture_env, identity=QUINT_CASE)
                 print(f"DISPOSABLE_QUINT_PG18_PASS={n}/{n}")
             else:
@@ -599,7 +604,9 @@ if __name__ == "__main__":
             raise SystemExit(verify_operator_tests(dict(os.environ)))
         if args == ["--quint"]:
             raise SystemExit(main(quint=True))
-        if args in (["--physical"], ["--physical-hosted"], ["--stage"], ["--quint-physical"]):
+        if args == ["--stage"]:
+            raise SystemExit(main(stage=True))
+        if args in (["--physical"], ["--physical-hosted"], ["--quint-physical"]):
             raise SystemExit(explicit_lane(args[0]))
         print("usage: pg_disposable_physical.py [--physical | --physical-hosted | --stage | --quint | --quint-physical | --reclaim | --reclaim-physical]", file=sys.stderr)
         raise SystemExit(2)

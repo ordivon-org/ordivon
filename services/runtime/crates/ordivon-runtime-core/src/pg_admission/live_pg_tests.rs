@@ -9,12 +9,6 @@ fn physical_pg_test_dsn() -> String {
     )
 }
 
-fn historical_pg_stage_test_dsn() -> String {
-    std::env::var("ORDIVON_PG_STAGE_TEST_DSN").expect(
-            "historical stage qualification requires ORDIVON_PG_STAGE_TEST_DSN; run the dedicated stage task",
-        )
-}
-
 // An operator supplies an isolated PostgreSQL DSN for physical tests.
 // No environment value means the ordinary CI suite never mutates PG.
 const SCHEMA: &str = include_str!(concat!(

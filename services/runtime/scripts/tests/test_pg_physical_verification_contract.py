@@ -93,69 +93,62 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
                 self.assertFalse(calls.exists())
             return result
 
-    def test_both_direct_lanes_require_nonempty_exact_executed_inventory(self) -> None:
-        for lane, variable, name in (
-            ("physical", "ORDIVON_PG_TEST_DSN", "native_recovery_without_pg18_prefix"),
-            ("stage", "ORDIVON_PG_STAGE_TEST_DSN", "historical_pg_stage_is_not_an_admission_authority"),
+    def test_direct_physical_lane_requires_nonempty_exact_executed_inventory(self) -> None:
+        task = "test:postgres-registry:physical"
+        variable = "ORDIVON_PG_TEST_DSN"
+        qualified = "module::native_recovery_without_pg18_prefix"
+        trace = json.loads((ROOT / "formal/RuntimeDispatchR1.trace-r1.json").read_text())
+        required = [
+            row["path"].split("/src/")[1][:-3].replace("/", "::") + "::" + row["symbol"]
+            for row in trace["pgNativeWitnesses"] if row["evidenceMode"] == "physical-opt-in"
+        ]
+        names = [*required, qualified, "stage::historical_pg_stage_is_not_an_admission_authority"]
+        separate = [
+            "windows::windows_pg_bundle_consumer_reads_real_admission_without_claiming_process",
+            "linux::native_systemctl_missing_unit_is_explicit_negative_evidence",
+        ]
+        full_inventory = [*names, *separate]
+        inventory = "\n".join(f"{case}: test" for case in full_inventory) + f"\n{len(full_inventory)} tests, 0 benchmarks"
+        output = "\n".join(f"test {case} ... ok" for case in names) + f"\ntest result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
+        for label, listed, observed, code in (
+            ("positive", inventory, output, 0),
+            ("empty", "0 tests, 0 benchmarks", output, 0),
+            ("missing-row", inventory.replace(f"{len(full_inventory)} tests,", f"{len(full_inventory)+1} tests,"), output, 0),
+            ("zero-executed", inventory, "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s", 0),
+            ("wrong-identity", inventory, output.replace("module::", "other::"), 0),
+            ("duplicate", inventory, output + f"\ntest {qualified} ... ok", 0),
+            ("extra-failure", inventory, output + f"\ntest {qualified} ... FAILED", 0),
+            ("conflicting-result", inventory, output + "\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;", 0),
+            ("artifact-drift", inventory, output, 0),
+            ("native-failed", inventory, output, 101),
         ):
-            task = f"test:postgres-registry:{lane}"
-            qualified = f"module::{name}"
-            required = []
-            if lane == "physical":
-                trace = json.loads((ROOT / "formal/RuntimeDispatchR1.trace-r1.json").read_text())
-                required = [
-                    row["path"].split("/src/")[1][:-3].replace("/", "::") + "::" + row["symbol"]
-                    for row in trace["pgNativeWitnesses"] if row["evidenceMode"] == "physical-opt-in"
-                ]
-            names = [*required, qualified]
-            separate = (
-                ["stage::historical_pg_stage_is_not_an_admission_authority",
-                 "windows::windows_pg_bundle_consumer_reads_real_admission_without_claiming_process",
-                 "linux::native_systemctl_missing_unit_is_explicit_negative_evidence"]
-                if lane == "physical" else []
-            )
-            full_inventory = [*names, *separate]
-            inventory = "\n".join(f"{case}: test" for case in full_inventory) + f"\n{len(full_inventory)} tests, 0 benchmarks"
-            output = "\n".join(f"test {case} ... ok" for case in names) + f"\ntest result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
-            for label, listed, observed, code in (
-                ("positive", inventory, output, 0),
-                ("empty", "0 tests, 0 benchmarks", output, 0),
-                ("missing-row", inventory.replace(f"{len(full_inventory)} tests,", f"{len(full_inventory)+1} tests,"), output, 0),
-                ("zero-executed", inventory, "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s", 0),
-                ("wrong-identity", inventory, output.replace("module::", "other::"), 0),
-                ("duplicate", inventory, output + f"\ntest {qualified} ... ok", 0),
-                ("extra-failure", inventory, output + f"\ntest {qualified} ... FAILED", 0),
-                ("conflicting-result", inventory, output + "\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;", 0),
-                ("artifact-drift", inventory, output, 0),
-                ("native-failed", inventory, output, 101),
-            ):
-                with self.subTest(lane=lane, case=label):
-                    result = self._run_stub_lane(
-                        task, variable, listed, observed, exit_code=code, drift=label == "artifact-drift"
-                    )
-                    combined = result.stdout + result.stderr
-                    if label == "positive":
-                        self.assertEqual(result.returncode, 0, combined)
-                        self.assertIn(f"{lane.upper()}_PG18_PASS={len(names)}/{len(names)}", combined)
-                    else:
-                        self.assertNotEqual(result.returncode, 0, combined)
-                        self.assertNotIn("_PG18_PASS=", combined)
-                        if label == "empty":
-                            self.assertIn("inventory", result.stderr.lower())
-                        if label == "artifact-drift":
-                            self.assertIn("artifact", result.stderr.lower())
-            for omitted in required:
-                with self.subTest(lane=lane, omitted=omitted):
-                    remaining = [case for case in names if case != omitted]
-                    listed = "\n".join(f"{case}: test" for case in remaining) + f"\n{len(remaining)} tests, 0 benchmarks"
-                    observed = "\n".join(f"test {case} ... ok" for case in remaining) + f"\ntest result: ok. {len(remaining)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
-                    result = self._run_stub_lane(task, variable, listed, observed)
-                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertNotIn("PHYSICAL_PG18_PASS=", result.stdout)
-            with self.subTest(lane=lane, case="blank-dsn"):
-                result = self._run_stub_lane(task, variable, inventory, output, dsn="  ")
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn(variable, result.stderr)
+            with self.subTest(case=label):
+                result = self._run_stub_lane(
+                    task, variable, listed, observed, exit_code=code, drift=label == "artifact-drift"
+                )
+                combined = result.stdout + result.stderr
+                if label == "positive":
+                    self.assertEqual(result.returncode, 0, combined)
+                    self.assertIn(f"PHYSICAL_PG18_PASS={len(names)}/{len(names)}", combined)
+                else:
+                    self.assertNotEqual(result.returncode, 0, combined)
+                    self.assertNotIn("_PG18_PASS=", combined)
+                    if label == "empty":
+                        self.assertIn("inventory", result.stderr.lower())
+                    if label == "artifact-drift":
+                        self.assertIn("artifact", result.stderr.lower())
+        for omitted in required:
+            with self.subTest(omitted=omitted):
+                remaining = [case for case in names if case != omitted]
+                listed = "\n".join(f"{case}: test" for case in remaining) + f"\n{len(remaining)} tests, 0 benchmarks"
+                observed = "\n".join(f"test {case} ... ok" for case in remaining) + f"\ntest result: ok. {len(remaining)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
+                result = self._run_stub_lane(task, variable, listed, observed)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("PHYSICAL_PG18_PASS=", result.stdout)
+        with self.subTest(case="blank-dsn"):
+            result = self._run_stub_lane(task, variable, inventory, output, dsn="  ")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(variable, result.stderr)
 
     def test_actual_libtest_diagnostics_cannot_contaminate_execution_receipts(self):
         """Use upstream libtest, not a fake result parser or mock compiler."""
@@ -371,12 +364,6 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
         self._assert_dsn_required(
             task="test:postgres-registry:physical",
             variable="ORDIVON_PG_TEST_DSN",
-        )
-
-    def test_historical_stage_lane_cannot_run_without_stage_dsn(self) -> None:
-        self._assert_dsn_required(
-            task="test:postgres-registry:stage",
-            variable="ORDIVON_PG_STAGE_TEST_DSN",
         )
 
 
