@@ -151,6 +151,20 @@ fn windows_native_drain_event_is_current_attempt_fenced_and_never_terminal_on_it
 #[test]
 #[ignore = "requires explicit disposable ORDIVON_PG_TEST_DSN PostgreSQL instance"]
 fn windows_pg_native_journal_and_result_reach_one_verified_terminal_with_artifacts() {
+    for (status, exit_code, state, reason) in [
+        (
+            "COMPLETED",
+            0,
+            "succeeded",
+            "WINDOWS_NATIVE_TARGET_SUCCEEDED",
+        ),
+        ("FAILED", 1, "failed", "WINDOWS_NATIVE_TARGET_FAILED"),
+    ] {
+        verify_windows_pg_terminal_result(status, exit_code, state, reason);
+    }
+}
+
+fn verify_windows_pg_terminal_result(status: &str, exit_code: i32, state: &str, reason: &str) {
     use crate::pg_readback::PgJobReadback;
     use crate::pg_windows_evidence::{
         inspect_windows_pg_bundle, terminal::prepare_windows_terminal, PgWindowsWitnessIdentity,
@@ -174,12 +188,20 @@ fn windows_pg_native_journal_and_result_reach_one_verified_terminal_with_artifac
         stdout_limit_bytes: 4096,
         stderr_limit_bytes: 4096,
     };
+    let store = temp.path().join("store");
+    let workspace = temp.path().join("workspace");
+    let bundle = store.join("pg-attempts").join(&id.attempt_id);
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
     input.launch_token_digest = id.launch_token_digest.clone();
-    input.bundle_path = temp.path().to_string_lossy().into_owned();
+    input.bundle_path = bundle.to_string_lossy().into_owned();
     input.unit_name = format!("Ordivon.{}", id.attempt_id);
     input.execution_plan_json = serde_json::json!({
-        "stdoutLimitBytes":id.stdout_limit_bytes,
-        "stderrLimitBytes":id.stderr_limit_bytes,
+        "schemaVersion":1, "workspaceId":input.workspace_id, "workspacePath":workspace,
+        "cwd":workspace, "sourceRevision":"isolated", "principal":input.principal,
+        "executable":std::env::current_exe().unwrap(), "executableDigest":"test",
+        "timeoutMs":5000, "executionTarget":"windows_native",
+        "stdoutLimitBytes":id.stdout_limit_bytes, "stderrLimitBytes":id.stderr_limit_bytes,
     })
     .to_string();
     input.execution_plan_digest = format!(
@@ -197,27 +219,39 @@ fn windows_pg_native_journal_and_result_reach_one_verified_terminal_with_artifac
         PgAdmissionOutcome::Created(_)
     ));
     allocate_fixture(&mut scratch, &input);
-    // Synthetic native issued state: DOES NOT claim Windows launched.
-    db.client.execute(
-        "UPDATE attempts SET state='starting',bundle_digest=$1,row_version=row_version+1 WHERE attempt_id=$2",
-        &[&id.request_digest,&id.attempt_id],
-    ).unwrap();
-    let version: i64 = db
-        .client
-        .query_one(
-            "SELECT row_version FROM attempts WHERE attempt_id=$1",
-            &[&id.attempt_id],
+    // Record the real durable dispatch boundary. The Win32 receipts below
+    // are still synthetic: no OS process is launched by this test.
+    let source = input.expected_source_sha256.clone();
+    let now = input.created_at_ms;
+    let ready = db
+        .commit_bundle_ready_pg(&PgBundleReady {
+            attempt_id: id.attempt_id.clone(),
+            expected_row_version: 0,
+            bundle_digest: id.request_digest.clone(),
+            observed_at_ms: now + 1,
+            expected_source_sha256: source.clone(),
+        })
+        .unwrap();
+    let version = db
+        .mark_dispatch_issued_pg(
+            &PgDispatchIssued {
+                attempt_id: id.attempt_id.clone(),
+                expected_row_version: ready,
+                expected_bundle_digest: id.request_digest.clone(),
+                observed_at_ms: now + 2,
+                expected_source_sha256: source.clone(),
+            },
+            None,
+            None,
         )
-        .unwrap()
-        .get(0);
-    let source = "a".repeat(64);
+        .unwrap();
     let stdout = b"PG_TERMINAL_RESULT_R50";
     let stderr = b"";
-    std::fs::write(temp.path().join("stdout.log"), stdout).unwrap();
-    std::fs::write(temp.path().join("stderr.log"), stderr).unwrap();
+    std::fs::write(bundle.join("stdout.log"), stdout).unwrap();
+    std::fs::write(bundle.join("stderr.log"), stderr).unwrap();
     let hash = |v: &[u8]| format!("sha256:{}", hex::encode(Sha256::digest(v)));
     let write = |file: &str, value: serde_json::Value| {
-        std::fs::write(temp.path().join(file), serde_json::to_vec(&value).unwrap()).unwrap();
+        std::fs::write(bundle.join(file), serde_json::to_vec(&value).unwrap()).unwrap();
     };
     write(
         "windows-launcher-start.json",
@@ -225,7 +259,7 @@ fn windows_pg_native_journal_and_result_reach_one_verified_terminal_with_artifac
             "schemaVersion":1,"jobId":id.job_id,"attemptId":id.attempt_id,
             "launchTokenDigest":id.launch_token_digest,"requestDigest":id.request_digest,
             "launcherImageDigest":id.launcher_image_digest,"jobName":input.unit_name,
-            "launcherProcessId":200,"launcherProcessCreationTimeFileTime":300,"observedUnixMs":1
+            "launcherProcessId":200,"launcherProcessCreationTimeFileTime":300,"observedUnixMs":now + 3
         }),
     );
     write(
@@ -234,7 +268,7 @@ fn windows_pg_native_journal_and_result_reach_one_verified_terminal_with_artifac
             "schemaVersion":1,"jobId":id.job_id,"attemptId":id.attempt_id,
             "launchTokenDigest":id.launch_token_digest,"requestDigest":id.request_digest,
             "launcherImageDigest":id.launcher_image_digest,"jobName":input.unit_name,
-            "launcherProcessId":200,"launcherProcessCreationTimeFileTime":300,"observedUnixMs":2,
+            "launcherProcessId":200,"launcherProcessCreationTimeFileTime":300,"observedUnixMs":now + 4,
             "processId":400,"processCreationTimeFileTime":500
         }),
     );
@@ -243,13 +277,13 @@ fn windows_pg_native_journal_and_result_reach_one_verified_terminal_with_artifac
         serde_json::json!({
             "schemaVersion":1,"jobId":id.job_id,"attemptId":id.attempt_id,
             "taskId":id.attempt_id,"launchTokenDigest":id.launch_token_digest,
-            "status":"COMPLETED","exitCode":0,"timedOut":false,
-            "startedUnixMs":4,"finishedUnixMs":5,
+            "status":status,"exitCode":exit_code,"timedOut":false,"runtimeOwnerLost":false,
+            "startedUnixMs":now + 4,"finishedUnixMs":now + 5,
             "stdout":{"fileName":"stdout.log","digest":hash(stdout),"retainedBytes":stdout.len(),"truncated":false},
             "stderr":{"fileName":"stderr.log","digest":hash(stderr),"retainedBytes":stderr.len(),"truncated":false}
         }),
     );
-    let witness = inspect_windows_pg_bundle(temp.path(), &id).unwrap();
+    let witness = inspect_windows_pg_bundle(&bundle, &id).unwrap();
     let result_digest = witness.result_digest.clone().unwrap();
     let native = PgNativeWindowsDrainInput {
         job_id: id.job_id.clone(),
@@ -261,7 +295,7 @@ fn windows_pg_native_journal_and_result_reach_one_verified_terminal_with_artifac
         result_digest,
         launcher_process_id: 200,
         launcher_creation_file_time: 300,
-        observed_at_ms: 6,
+        observed_at_ms: now + 6,
     };
     assert!(!db.qualified_native_windows_drain(&native).unwrap());
     assert!(matches!(
@@ -271,7 +305,10 @@ fn windows_pg_native_journal_and_result_reach_one_verified_terminal_with_artifac
     // Native event is NOT terminal; PG capacity remains reserved.
     assert_eq!(scratch.count("artifacts"), 0);
     let (terminal, artifacts) =
-        prepare_windows_terminal(temp.path(), &id, &witness, &source, version).unwrap();
+        prepare_windows_terminal(&bundle, &id, &witness, &source, version).unwrap();
+    assert_eq!(terminal.terminal_state, state);
+    assert_eq!(terminal.exit_code, Some(exit_code));
+    assert_eq!(terminal.reason_code, reason);
     assert_eq!(artifacts.len(), 3);
     assert_eq!(artifacts[0].byte_length, stdout.len() as i64);
     // Direct Windows native terminal writer *without* a journal can no
@@ -365,24 +402,92 @@ fn windows_pg_native_journal_and_result_reach_one_verified_terminal_with_artifac
     assert!(matches!(
         recovered.observe_job_readonly(&id.job_id,&source).unwrap(),
         PgJobReadback::Observed(snapshot)
-            if snapshot.resolution.as_deref()==Some("succeeded")
-               && snapshot.attempt_state=="succeeded"
+            if snapshot.resolution.as_deref()==Some(state)
+               && snapshot.attempt_state==state
                && snapshot.reservation_state=="released"
                && snapshot.current_attempt_id.is_none()
                && snapshot.result_digest.as_deref()==Some(terminal.result_digest.as_str())
     ));
-    assert!(matches!(
+    assert_eq!(
         recovered
             .commit_terminal_with_artifacts(&terminal, &artifacts)
             .unwrap(),
-        PgTerminalOutcome::Existing(_)
-    ));
+        PgTerminalOutcome::Existing(id.job_id.clone()),
+    );
+    assert_eq!(
+        recovered.admit(&input).unwrap(),
+        PgAdmissionOutcome::Existing(id.job_id.clone()),
+    );
+    #[cfg(target_os = "linux")]
+    if exit_code == 1 {
+        use crate::runtime::{
+            JobCancelRequest, JobObserveRequest, JobObserveWaitUntil, JobResolution,
+            RuntimeDeliveryDisposition,
+        };
+        let rt = super::settlement_projection_cases::projection_runtime(
+            &mut scratch,
+            &store,
+            &workspace,
+            std::path::Path::new("/usr/bin/true"),
+        );
+        let projected = rt
+            .observe(
+                &input.principal,
+                &JobObserveRequest {
+                    schema_version: 1,
+                    job_id: id.job_id.clone(),
+                    wait_ms: 0,
+                    wait_until: JobObserveWaitUntil::Terminal,
+                    stdout_tail_bytes: 4096,
+                    stderr_tail_bytes: 4096,
+                    stdout_offset: None,
+                    stderr_offset: None,
+                },
+            )
+            .unwrap();
+        assert!(projected.execution_terminal && projected.result_available);
+        assert_eq!(
+            projected.attempt_id.as_deref(),
+            Some(id.attempt_id.as_str())
+        );
+        assert_eq!(projected.exit_code, Some(1));
+        assert_eq!(projected.execution_disposition, Some(JobResolution::Failed));
+        assert_eq!(projected.execution_reason_code.as_deref(), Some(reason));
+        assert_eq!(
+            projected.delivery_disposition,
+            RuntimeDeliveryDisposition::Committed,
+        );
+        assert!(!projected.recovery_required);
+        assert_eq!(
+            rt.cancel(
+                &input.principal,
+                &JobCancelRequest {
+                    schema_version: 1,
+                    job_id: id.job_id.clone(),
+                },
+            )
+            .unwrap(),
+            projected,
+        );
+    }
+    for event in ["DISPATCH_ISSUED", "PROCESS_EXITED", "JOB_TERMINAL"] {
+        assert_eq!(
+            scratch.count(&format!("job_events WHERE event_type='{event}'")),
+            1,
+            "{status} replay must not duplicate {event}",
+        );
+    }
+    assert_eq!(scratch.count("attempts"), 1);
+    assert_eq!(
+        scratch.count("job_events WHERE event_type='STOP_REQUESTED'"),
+        0
+    );
     // Strong readback checks process and terminal event digests, not merely
     // an SQL state string. This remains an SQL consumer test, NOT OS proof.
     let digest: &str = &terminal.result_digest;
     assert_eq!(
         digest,
-        hash(&std::fs::read(temp.path().join("result.json")).unwrap())
+        hash(&std::fs::read(bundle.join("result.json")).unwrap())
     );
 }
 
