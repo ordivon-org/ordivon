@@ -229,3 +229,54 @@ def test_runtime_contract_persists_windows_user_browser_binding():
     assert 'value["materializationCarrier"]' in deploy
     deploy = (ROOT / 'scripts' / 'agent_automation_mcp_deploy.py').read_text()
     assert 'value["windowsUserBrowser"]' in deploy
+
+
+def test_materialized_release_excludes_retired_browser_automation_units(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    init(repo)
+    retired = (
+        "systemd/ordivon-agent-automation-mcp.service",
+        "systemd/ordivon-agent-temporal-worker.service",
+        "scripts/agent_automation_mcp_deploy.py",
+    )
+    retained = (
+        "mise.toml",
+        "config/agent-automation-temporal-requirements.txt",
+        "src/ordivon_harness/gateway_execution_port.py",
+        "src/ordivon_harness/user_browser_gateway.py",
+    )
+    for relative in dict.fromkeys((*release.RELEASE_PATHS, *retired, *retained)):
+        target = repo / "services/harness" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"fixture:{relative}\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "release inputs still contain old units")
+    commit = git(repo, "rev-parse", "HEAD")
+
+    result = release.materialize(repo, commit, tmp_path / "releases")
+    installed = Path(result["path"])
+    present = [unit for unit in retired if (installed / unit).exists()]
+    assert not present, f"retired installer files remain in the release: {present}"
+    for relative in retained:
+        assert (installed / relative).read_text() == f"fixture:{relative}\n"
+
+
+
+def test_retired_appliance_does_not_offer_service_install_commands() -> None:
+    scripts = ROOT / "scripts"
+    retired = []
+    for script, legacy_write_option, kept_option in (
+        ("agent_automation_release.py", "--activate", "--materialize"),
+        ("agent_automation_mcp_deploy.py", "--apply", "--check"),
+        ("temporal_agent_automation_deploy.py", "--apply", "--help"),
+    ):
+        result = subprocess.run(
+            [sys.executable, "-B", str(scripts / script), "--help"],
+            capture_output=True, text=True, check=True,
+        )
+        assert kept_option in result.stdout
+        if legacy_write_option in result.stdout:
+            retired.append(f"{script}:{legacy_write_option}")
+    assert not retired, f"retired host install commands are still exposed: {retired}"
