@@ -247,6 +247,7 @@ class GovernanceAcceptanceTests(unittest.TestCase):
         project = tomllib.loads((owner / "pyproject.toml").read_text(encoding="utf-8"))
         lock = tomllib.loads((owner / "uv.lock").read_text(encoding="utf-8"))
         self.assertEqual(project["project"]["requires-python"], f"=={pin}")
+        self.assertEqual((owner / ".python-version").read_text(encoding="utf-8").strip(), pin)
         self.assertEqual(lock["requires-python"], project["project"]["requires-python"])
 
     def assert_native_project(self, path: str, verify: str, queue: str) -> None:

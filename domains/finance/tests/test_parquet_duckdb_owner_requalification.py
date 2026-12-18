@@ -20,14 +20,13 @@ def test_exact_contract_requires_distinct_parquet_producer_and_readback_engine()
     assert contract["externalFinancialWritesAllowed"] is False
 
 
-def test_r17_qualification_uses_current_declared_capital_python_version():
+def test_r17_qualification_retains_its_historical_python_version():
     import ast
 
-    current = (ROOT / ".python-version").read_text().strip()
-    assert current == "3.15.1"
     source = (ROOT / "tools/qualification/parquet_duckdb_owner_r17.py").read_text()
     parsed = ast.parse(source)
-    expected = tuple(map(int, current.split(".")))
+    # This historical verification is not the current owner toolchain.
+    expected = (3, 15, 1)
     guarded_versions = []
     for node in ast.walk(parsed):
         if isinstance(node, ast.Compare) and isinstance(node.left, ast.Subscript):
