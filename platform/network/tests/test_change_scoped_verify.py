@@ -152,3 +152,171 @@ def test_live_failure_or_unknown_is_not_a_zero_exit(checker, state, expected):
     assert checker.verification_exit(
         {"static": "PASS", "consumer": "PASS", "codexMcpTelemetry": state}, live=True,
     ) == expected
+
+
+def stub_live_runtime(checker, monkeypatch, *, change_haproxy_epoch=False, quadlet_drift=False):
+    """Substitute native I/O only; run the real lane admission and result rules."""
+    observations = 0
+    verify_calls = []
+
+    def generation(units, **_kw):
+        nonlocal observations
+        observations += 1
+        return tuple((unit, observations if change_haproxy_epoch and unit == HAPROXY else 0)
+                     for unit in units)
+
+    def command(*args, **_kw):
+        if args[0] == "task":
+            verify_calls.append(args[-1])
+            name = args[-1].split(":")[1]
+            event = {"schemaVersion": 1, "kind": f"ordivon.network-v2.{name}-readiness",
+                     "standing": "READY", "directFallback": False, "providerEffectAttempted": False}
+            return subprocess.CompletedProcess(args, 0, json.dumps(event), "")
+        if "scripts/native-sourcecut.py" in args:
+            installed_quadlet_bound = any(s.endswith("network-v2-gluetun-owned.container") for s in args)
+            return subprocess.CompletedProcess(
+                args, 0, "DRIFT" if installed_quadlet_bound and quadlet_drift else "MATCH", "",
+            )
+        pytest.fail(f"unexpected native observation: {args[0]}")
+
+    def required(*args, **kw):
+        r = command(*args, **kw)
+        assert r.returncode == 0
+        return r.stdout
+
+    monkeypatch.setattr(checker, "generation", generation)
+    monkeypatch.setattr(checker, "command", command)
+    monkeypatch.setattr(checker, "required", required)
+    monkeypatch.setattr(checker, "provider_epoch", lambda _generation: "same-container", raising=False)
+    monkeypatch.setattr(checker, "loaded_lane_files", lambda *_a: (), raising=False)
+    monkeypatch.setattr(checker, "record_codex", lambda *_args: "PASS")
+    return verify_calls
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_p1_always_checks_haproxy_epoch_even_without_operator_override(checker, monkeypatch, changed):
+    calls = stub_live_runtime(checker, monkeypatch, change_haproxy_epoch=changed)
+    result = checker.live("P1")
+    assert calls == ["consumer:windows-real-chrome:verify"]
+    assert result["consumer"] == ("UNKNOWN" if changed else "PASS")
+
+
+@pytest.mark.parametrize("lane", ["P1", "P2"])
+def test_g1_quadlet_source_drift_never_borrows_healthy_consumer(checker, monkeypatch, lane):
+    calls = stub_live_runtime(checker, monkeypatch, quadlet_drift=True)
+    result = checker.live(lane)
+    assert result["consumer"] == "UNKNOWN"
+    assert calls == []
+
+
+@pytest.mark.parametrize("dirty", [True, False])
+def test_live_no_effect_needs_exact_clean_candidate(checker, monkeypatch, repo, capsys, dirty):
+    directory, old = repo
+    monkeypatch.chdir(directory)
+    monkeypatch.setattr(checker, "NETWORK", directory / "platform/network")
+    (directory / P1).write_text("ordinary changed input")
+    if not dirty:
+        git(directory, "add", "--", P1)
+        git(directory, "commit", "-qm", "advance actual checkout")
+    monkeypatch.setattr(sys, "argv", [str(ENTRY), "--live", "--base", old, "--head", old])
+    assert checker.main() == 2
+    assert json.loads(capsys.readouterr().out)["standing"] == "UNKNOWN"
+
+
+def test_validator_reading_uncommitted_replacement_cannot_certify_commit(checker, monkeypatch, repo, capsys):
+    directory, old = repo
+    monkeypatch.chdir(directory)
+    monkeypatch.setattr(checker, "NETWORK", directory / "platform/network")
+    target = directory / P1
+    target.write_text("candidate A")
+    git(directory, "add", "--", P1)
+    git(directory, "commit", "-qm", "candidate under verification")
+    committed = git(directory, "rev-parse", "HEAD")
+    monkeypatch.setattr(sys, "argv", [str(ENTRY), "--base", old, "--head", committed])
+    native = checker.command
+
+    def validator(*args, **kwargs):
+        if args[0] == "task":
+            target.write_text("ordinary concurrent edit B")
+            assert target.read_text() == "ordinary concurrent edit B"
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return native(*args, **kwargs)
+
+    monkeypatch.setattr(checker, "command", validator)
+    assert checker.main() == 2
+    assert json.loads(capsys.readouterr().out)["standing"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("case", ["same-native-record", "previous-cycle", "group-advanced"])
+def test_codex_uses_real_record_coordinate_not_rules_wall_clock(checker, monkeypatch, tmp_path, case):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(checker, "NETWORK", tmp_path)
+    path = tmp_path / checker.CODEX_SCRAPE
+    path.parent.mkdir(parents=True)
+    target = "https://example.com/"
+    (tmp_path / "config/prometheus/prometheus.yml").write_text("global: {}\n")
+    (tmp_path / "config/prometheus/consumer.rules.yml").write_text("groups: []\n")
+    path.write_text(f"- job_name: {checker.CODEX_JOB}\n  static_configs:\n    - targets:\n        - {target}\n")
+    epoch = SimpleNamespace(started=100)
+    monkeypatch.setattr(checker, "generation", lambda _units: epoch)
+    monkeypatch.setattr(checker, "command", lambda *a, **kw: subprocess.CompletedProcess(a, 0, "MATCH", ""))
+    monkeypatch.setattr(checker, "required", lambda *a, **kw: "")
+    monkeypatch.setattr(checker.time, "time", lambda: 200.050)
+    evaluation = 0
+
+    def prometheus(route, **query):
+        nonlocal evaluation
+        if route.endswith("/rules"):
+            evaluation += 1
+            last = "1970-01-01T00:03:20.003Z" if evaluation == 1 or case != "group-advanced" else "1970-01-01T00:03:20.010Z"
+            return {"status": "success", "data": {"groups": [
+                {"name": "owned", "file": "canonical", "lastEvaluation": last, "interval": 10,
+                 "rules": [{"name": checker.RECORD, "health": "ok"}]},
+            ]}}
+        expression = query["query"]
+        at = float(query.get("time", "200.050"))
+        # Prometheus selects the native rule sample at 200.000. The API's
+        # evaluation start is observational wall time (200.003), not that point.
+        native = 190 if case == "previous-cycle" else 200
+        if expression.startswith("timestamp(" + checker.RECORD):
+            return vector(checker.CODEX_JOB, at, str(native))
+        if expression.startswith("timestamp(probe_success"):
+            return vector(checker.CODEX_JOB, at, "189.5" if native == 190 else "199.5",
+                          instance=target)
+        if at == native:
+            return vector(checker.CODEX_JOB, at, "1")
+        empty = vector(checker.CODEX_JOB, at, "1")
+        empty["data"]["result"] = []
+        return empty
+
+    monkeypatch.setattr(checker, "prometheus", prometheus)
+    assert checker.record_codex(["existing-scope"]) == ("PASS" if case == "same-native-record" else "UNKNOWN")
+
+
+def test_p2_cannot_combine_https_and_telemetry_from_different_runtime_epochs(checker, monkeypatch):
+    stub_live_runtime(checker, monkeypatch)
+    original_generation = checker.generation
+    promoted = False
+
+    def generation(units, **kw):
+        return original_generation(units, **kw), promoted
+
+    def telemetry(*_args):
+        nonlocal promoted
+        promoted = True
+        return "PASS"
+
+    monkeypatch.setattr(checker, "generation", generation)
+    monkeypatch.setattr(checker, "record_codex", telemetry)
+    result = checker.live("P2")
+    assert result["consumer"] == "UNKNOWN"
+    assert result["codexMcpTelemetry"] == "UNKNOWN"
+
+
+def test_changed_quadlet_network_does_not_inherit_an_old_materialized_network(checker, monkeypatch):
+    calls = stub_live_runtime(checker, monkeypatch)
+    result = checker.live("P2", changed_network=True)
+    assert result["withheldReason"] == "changed-quadlet-network-materialization-unbound"
+    assert result["consumer"] == "UNKNOWN"
+    assert calls == []
