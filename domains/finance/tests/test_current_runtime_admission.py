@@ -42,7 +42,7 @@ def test_actual_pg_client_version_is_installed_without_claiming_store_cutover():
     import psycopg
 
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
-    actual_python = ".".join(map(str, sys.version_info[:3]))
+    actual_python = sys.version.split()[0]
     assert project["requires-python"] == f"=={actual_python}"
     assert psycopg.__version__ == _locked_pg_client()
     # No real server or consumer state is inspected by this version probe.

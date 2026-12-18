@@ -40,7 +40,7 @@ print(json.dumps({
     "marketOwnedPythonModules": {dist: dist not in missing for dist in modules},
     "versions": versions,
 }, sort_keys=True))
-if ".".join(map(str, sys.version_info[:3])) != python_pin[1]:
+if sys.version.split()[0] != python_pin[1]:
     raise SystemExit(
         f"unexpected Market Python version: required={python_pin[1]} actual={sys.version.split()[0]}"
     )

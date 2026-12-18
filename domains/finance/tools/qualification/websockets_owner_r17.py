@@ -250,7 +250,7 @@ def _current_owner_python() -> str:
 
 async def _main(current_owner: bool = False) -> None:
     expected_python = _current_owner_python() if current_owner else "3.15.1"
-    actual_python = ".".join(map(str, sys.version_info[:3]))
+    actual_python = sys.version.split()[0]
     if actual_python != expected_python:
         raise SystemExit(f"unexpected Python runtime: required={expected_python} actual={actual_python}")
     if websockets.__version__ != "17.4":
