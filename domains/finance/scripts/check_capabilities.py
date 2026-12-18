@@ -2,6 +2,7 @@
 import importlib.metadata as metadata
 import importlib.util
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -19,7 +20,11 @@ modules = {
 # version table. Refuse ambiguous package variants rather than guessing which
 # branch a different carrier installed.
 try:
-    packages = tomllib.loads(Path("uv.lock").read_text(encoding="utf-8"))["package"]
+    lock = tomllib.loads(Path("uv.lock").read_text(encoding="utf-8"))
+    python_pin = re.fullmatch(r"==(\d+\.\d+\.\d+)", lock["requires-python"])
+    if not python_pin:
+        raise ValueError("expected one exact Python pin")
+    packages = lock["package"]
     expected = {}
     for dist in modules:
         matches = [p["version"] for p in packages if p["name"] == dist]
@@ -35,8 +40,10 @@ print(json.dumps({
     "marketOwnedPythonModules": {dist: dist not in missing for dist in modules},
     "versions": versions,
 }, sort_keys=True))
-if sys.version.split()[0] != "3.15.1":
-    raise SystemExit(f"unexpected Market Python version: {sys.version.split()[0]}")
+if ".".join(map(str, sys.version_info[:3])) != python_pin[1]:
+    raise SystemExit(
+        f"unexpected Market Python version: required={python_pin[1]} actual={sys.version.split()[0]}"
+    )
 # Installed PG client is a qualified capability, not evidence that the
 # physical Capital store has completed its one-writer consumer cutover.
 print(json.dumps({

@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,11 @@ def _run_check(tmp_path, case):
         lock = lock.replace(entry, 'name = "not-pytest"\nversion = "0.0.0"', 1)
     elif case == "ambiguous":
         lock += '\n[[package]]\nname = "pytest"\nversion = "0.0.0"\n'
+    elif case == "python-drift":
+        declared = tomllib.loads(lock)["requires-python"]
+        known = f'requires-python = "{declared}"'
+        assert lock.count(known) == 1
+        lock = lock.replace(known, 'requires-python = "==0.0.0"', 1)
     if case != "absent":
         (tmp_path / "uv.lock").write_text(lock)
     command = [sys.executable, str(scripts / "check_capabilities.py")] if os.name == "nt" else [str(check)]
@@ -50,6 +56,12 @@ def test_capabilities_reports_actual_versions_and_pending_cutover(tmp_path):
     assert first["versions"]["psycopg"] == metadata.version("psycopg")
     assert second["databaseOwner"] == "PostgreSQL"
     assert second["installedCutover"] == "PENDING"
+
+
+def test_capabilities_rejects_wrong_locked_python(tmp_path):
+    result = _run_check(tmp_path, "python-drift")
+    assert result.returncode != 0
+    assert "unexpected Market Python version: required=0.0.0" in result.stderr
 
 
 @pytest.mark.parametrize("case", ("drift", "missing", "ambiguous", "absent"))
