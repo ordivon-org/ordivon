@@ -22,10 +22,13 @@ def configured_dirs(row: dict) -> set[str]:
     return set()
 
 
-def _native_go_manifests(root: Path) -> set[str]:
-    """Exact regular, stage-zero Git paths, including a root go.mod."""
+G1_QUADLET = "platform/network/providers/gluetun/quadlet/network-v2-gluetun-owned.container"
+
+
+def _native_regular_paths(root: Path, pathspec: str) -> set[str]:
+    """Exact regular, stage-zero Git paths."""
     output = subprocess.check_output(
-        ["git", "-C", str(root), "ls-files", "--stage", "-z", "--", ":(glob)**/go.mod"],
+        ["git", "-C", str(root), "ls-files", "--stage", "-z", "--", pathspec],
     )
     manifests = set()
     for entry in output.split(b"\0"):
@@ -50,7 +53,7 @@ def _literal_paths(paths: object, *, kind: str) -> list[str]:
 
 
 def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) -> None:
-    """Admit only disjoint, complete Go coverage and existing PEP 621/Mise roles."""
+    """Admit disjoint Go coverage and exact PEP 621, Mise and G1 roles."""
     native: list[str] = []
     for row in dependabot["updates"]:
         if row["package-ecosystem"] != "gomod":
@@ -77,7 +80,22 @@ def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) ->
             ):
                 raise AssertionError(f"Renovate Go: expected canonical relative go.mod: {path!r}")
 
+    quadlet = "quadlet" in renovate
+    if quadlet:
+        section = renovate["quadlet"]
+        if (
+            not isinstance(section, dict)
+            or set(section) != {"includePaths", "pinDigests"}
+            or section["includePaths"] != [G1_QUADLET]
+            or section["pinDigests"] is not True
+        ):
+            raise AssertionError("Renovate Quadlet: expected exact G1 includePaths with pinDigests enabled")
+        if _native_regular_paths(root, G1_QUADLET) != {G1_QUADLET}:
+            raise AssertionError("Renovate Quadlet: expected one tracked regular G1 manifest")
+
     expected_managers = {"pep621", "mise"} | ({"gomod"} if external else set())
+    if quadlet:
+        expected_managers.add("quadlet")
     enabled = renovate.get("enabledManagers")
     if not isinstance(enabled, list) or not all(isinstance(value, str) for value in enabled):
         raise AssertionError("Renovate enabledManagers must be a list of unique manager names")
@@ -92,7 +110,7 @@ def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) ->
 
     managed = [*native, *external]
     actual = set(managed)
-    tracked = _native_go_manifests(root)
+    tracked = _native_regular_paths(root, ":(glob)**/go.mod")
     if actual != tracked or len(actual) != len(managed):
         raise AssertionError(
             f"Go updater ownership drift: missing={sorted(tracked - actual)} "

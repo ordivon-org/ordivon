@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
-  "enabledManagers": ["pep621", "mise"],
+  "enabledManagers": ["pep621", "mise", "quadlet"],
   "pep621": {
     "includePaths": [
       "catalogs/authorities/pyproject.toml",
@@ -12,6 +12,10 @@
       "services/harness/pyproject.toml",
       "studies/experimental-episodes/episode-store/pyproject.toml"
     ]
+  },
+  "quadlet": {
+    "includePaths": ["platform/network/providers/gluetun/quadlet/network-v2-gluetun-owned.container"],
+    "pinDigests": true
   },
   "lockFileMaintenance": {
     "enabled": true
