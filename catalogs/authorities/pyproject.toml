@@ -2,7 +2,7 @@
 name = "ordivon-authority-catalog-workspace"
 version = "0.1.0"
 description = "Source-local verification environment for the external authority catalog."
-requires-python = "==3.15.1"
+requires-python = "==3.15.3"
 dependencies = ["ordivon-composition"]
 
 [dependency-groups]
