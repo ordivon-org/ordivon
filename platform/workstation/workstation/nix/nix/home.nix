@@ -170,9 +170,6 @@ in
     slurm
     apptainer
     openmpi
-    zotero
-    fiji
-    octave
     texlive.combined.scheme-medium
   ];
 }
