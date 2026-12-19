@@ -5,10 +5,12 @@ functions to remain in a historical source file.
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 
 from tools.repo.github_governance.codeowners import active_rooted_codeowners
@@ -131,6 +133,82 @@ class GitHubGovernanceModuleContracts(unittest.TestCase):
                            check=True, stdout=subprocess.DEVNULL)
             with self.assertRaisesRegex(AssertionError, "tracked regular G1"):
                 validate_renovate_ownership(repo, {"updates": []}, config)
+
+
+    def test_node_runtime_updater_cannot_take_over_dependency_or_lock_updates(self) -> None:
+        artifact = "capabilities/artifact/artifact-delivery"
+        media = "capabilities/media"
+        packages = [f"{artifact}/node/package.json", f"{media}/package.json"]
+        idiomatic = f"{media}/.node-version"
+        selectors = [f"{artifact}/mise.toml", *packages, f"{media}/mise.toml", idiomatic]
+        dependabot = {"updates": [{
+            "package-ecosystem": "npm",
+            "directories": [f"/{artifact}/node", f"/{media}"],
+        }]}
+        config = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-qb", "main", str(repo)], check=True)
+            for rel in selectors:
+                manifest = repo / rel
+                manifest.parent.mkdir(parents=True, exist_ok=True)
+                if rel in packages:
+                    contents = '{"engines":{"node":"26.15.1"}}\n'
+                elif rel == idiomatic:
+                    contents = "26.15.1\n"
+                else:
+                    contents = '[tools]\nnode = "26.15.1"\n'
+                manifest.write_text(contents, encoding="utf-8")
+            g1 = repo / "platform/network/providers/gluetun/quadlet/network-v2-gluetun-owned.container"
+            g1.parent.mkdir(parents=True, exist_ok=True)
+            g1.write_text("[Container]\nPull=never\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "--all"], check=True)
+            validate_renovate_ownership(repo, dependabot, config)
+
+            for which, value, expected in (
+                ("npm.includePaths", ["**/package.json"], "npm.*exact"),
+                ("npm.lockFileMaintenance", {"enabled": True}, "npm.*exact"),
+                ("npm.skipArtifactsUpdate", False, "npm.*exact"),
+                ("nodenv.includePaths", ["**/.node-version"], "nodenv.*exact"),
+                ("allow.matchDepTypes", ["engines", "dependencies"], "Node.*ordered"),
+                ("allow.matchDatasources", ["node-version", "npm"], "Node.*ordered"),
+                ("group.skipArtifactsUpdate", False, "Node.*ordered"),
+                ("group.groupSlug", "unrelated-group", "Node.*ordered"),
+            ):
+                with self.subTest(mutant=which):
+                    bad = deepcopy(config)
+                    scope, key = which.split(".")
+                    entry = bad["packageRules"][-2] if scope == "allow" else (
+                        bad["packageRules"][-1] if scope == "group" else bad[scope]
+                    )
+                    entry[key] = value
+                    with self.assertRaisesRegex(AssertionError, expected):
+                        validate_renovate_ownership(repo, dependabot, bad)
+
+            omitted = deepcopy(config)
+            omitted["enabledManagers"] = [m for m in omitted["enabledManagers"] if m not in {"npm", "nodenv"}]
+            del omitted["npm"], omitted["nodenv"]
+            omitted["packageRules"] = omitted["packageRules"][:-3]
+            with self.assertRaisesRegex(AssertionError, "nodenv.*exact"):
+                validate_renovate_ownership(repo, dependabot, omitted)
+
+            wrong_order = deepcopy(config)
+            wrong_order["packageRules"].append({"matchManagers": ["npm"], "enabled": True})
+            with self.assertRaisesRegex(AssertionError, "Node.*ordered"):
+                validate_renovate_ownership(repo, dependabot, wrong_order)
+
+            with self.assertRaisesRegex(AssertionError, "Dependabot.*lock"):
+                validate_renovate_ownership(repo, {"updates": []}, config)
+
+            (repo / idiomatic).write_text("26.14.0\n", encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, "Node.*same exact"):
+                validate_renovate_ownership(repo, dependabot, config)
+
+            (repo / idiomatic).write_text("26.15.1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "rm", "--cached", "--", idiomatic],
+                           check=True, stdout=subprocess.DEVNULL)
+            with self.assertRaisesRegex(AssertionError, "Node.*tracked regular"):
+                validate_renovate_ownership(repo, dependabot, config)
 
     def test_codeql_actual_behavior_and_fault_injection(self) -> None:
         source = (ROOT / ".github/workflows/codeql.yml").read_text(encoding="utf-8")
