@@ -1,4 +1,14 @@
 ---
+- ansible.builtin.import_playbook: observability-logs.yml
+  tags: [never, observability-heavy]
+  vars:
+    ordivon_observability_scope: heavy-profile
+
+- ansible.builtin.import_playbook: observability-metrics.yml
+  tags: [never, observability-heavy]
+  vars:
+    ordivon_observability_scope: heavy-profile
+
 - name: Workstation v2 service profiles
   hosts: operations_local
   become: true
@@ -19,6 +29,7 @@
       - ordivon-tempo.service
   tasks:
     - name: Install heavy observability profile target
+      tags: [observability-heavy]
       ansible.builtin.copy:
         src: ../systemd/ordivon-observability-heavy.target
         dest: /etc/systemd/system/ordivon-observability-heavy.target
@@ -28,6 +39,7 @@
       register: heavy_observability_target
 
     - name: Ensure heavy observability service drop-in directories exist
+      tags: [observability-heavy]
       ansible.builtin.file:
         path: "/etc/systemd/system/{{ item }}.d"
         state: directory
@@ -40,6 +52,7 @@
         - vector.service
 
     - name: Bind heavy observability services to the opt-in profile target
+      tags: [observability-heavy]
       ansible.builtin.copy:
         src: "../systemd/service-profiles/{{ item }}.d/20-ordivon-observability-heavy.conf"
         dest: "/etc/systemd/system/{{ item }}.d/20-ordivon-observability-heavy.conf"
@@ -53,6 +66,7 @@
       register: heavy_observability_dropins
 
     - name: Reload systemd after service profile changes
+      tags: [observability-heavy]
       ansible.builtin.systemd_service:
         daemon_reload: true
       when:
@@ -73,13 +87,19 @@
         state: stopped
       when: not ansible_check_mode
 
+    - name: Read which cold-default services exist before reconciling them
+      ansible.builtin.service_facts:
+      when: not ansible_check_mode
+
     - name: Keep Workstation-owned observability services disabled and cold by default
       ansible.builtin.systemd_service:
         name: "{{ item }}"
         enabled: false
         state: stopped
       loop: "{{ default_cold_observability_services }}"
-      when: not ansible_check_mode
+      when:
+        - not ansible_check_mode
+        - ansible_facts.services.get(item, {}).get("status", "not-found") != "not-found"
 
     - name: Keep Grafana cold by default
       ansible.builtin.systemd_service:
@@ -100,4 +120,13 @@
         name: docker.service
         enabled: false
         state: stopped
+      when: not ansible_check_mode
+
+
+    - name: Start the heavyweight observability profile only when explicitly selected
+      tags: [never, observability-heavy]
+      ansible.builtin.systemd_service:
+        name: ordivon-observability-heavy.target
+        state: started
+        daemon_reload: true
       when: not ansible_check_mode

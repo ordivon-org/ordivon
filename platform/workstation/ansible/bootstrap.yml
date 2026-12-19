@@ -7,10 +7,8 @@
     operations_v2_packages:
       - opentofu
       - prometheus-node-exporter
-      - vector
       - osquery
       - open-policy-agent
-      - loki
   tasks:
     - name: Install mature external operations substrate from Arch repositories
       community.general.pacman:
