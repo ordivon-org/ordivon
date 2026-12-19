@@ -10,6 +10,8 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
+from tools.repo.github_governance.dependency_coverage import validate_renovate_ownership
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -138,8 +140,10 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
         self.assertEqual(primary | residual, tracked)
         self.assertIn("pep621", renovate["enabledManagers"])
         self.assertTrue(renovate["lockFileMaintenance"]["enabled"])
+        # Remove only the exact Node-only rules that the ownership checker validated.
+        # Unknown or cross-manager rules remain visible to this strict assertion.
         self.assertEqual(
-            renovate["packageRules"],
+            validate_renovate_ownership(ROOT, config, renovate),
             [
                 {"matchManagers": ["pep621"], "groupName": "Python {{depName}}"},
                 {"matchManagers": ["mise"], "groupName": "Mise {{depName}}"},

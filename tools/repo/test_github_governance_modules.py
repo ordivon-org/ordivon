@@ -163,7 +163,18 @@ class GitHubGovernanceModuleContracts(unittest.TestCase):
             g1.parent.mkdir(parents=True, exist_ok=True)
             g1.write_text("[Container]\nPull=never\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repo), "add", "--all"], check=True)
-            validate_renovate_ownership(repo, dependabot, config)
+            ordinary_rules = validate_renovate_ownership(repo, dependabot, config)
+            self.assertEqual(ordinary_rules, [
+                {"matchManagers": ["pep621"], "groupName": "Python {{depName}}"},
+                {"matchManagers": ["mise"], "groupName": "Mise {{depName}}"},
+            ])
+            overlapping = deepcopy(config)
+            mixed_rule = {"matchManagers": ["mise", "npm"], "groupName": "Mixed scope"}
+            overlapping["packageRules"].insert(0, mixed_rule)
+            self.assertEqual(
+                validate_renovate_ownership(repo, dependabot, overlapping),
+                [mixed_rule, *ordinary_rules],
+            )
 
             for which, value, expected in (
                 ("npm.includePaths", ["**/package.json"], "npm.*exact"),

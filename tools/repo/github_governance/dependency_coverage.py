@@ -64,8 +64,8 @@ _NODE_SELECTORS = sorted([*_NODE_MISE_MANIFESTS, *_NODE_NPM_MANIFESTS, _NODE_VER
 
 
 def _validate_node_updater(
-    root: Path, dependabot: dict, renovate: dict, tracked: set[str],
-) -> None:
+    root: Path, dependabot: dict, renovate: dict, tracked: set[str], rules: list[dict],
+) -> list[dict]:
     if renovate.get("nodenv") != {"includePaths": [_NODE_VERSION_FILE]}:
         raise AssertionError("Renovate nodenv: expected exactly the Media version file")
     expected_npm = {
@@ -100,8 +100,7 @@ def _validate_node_updater(
             "skipArtifactsUpdate": True,
         },
     ]
-    rules = renovate.get("packageRules")
-    if not isinstance(rules, list) or rules[-3:] != expected_tail or (
+    if rules[-3:] != expected_tail or (
         rules[-3]["enabled"] is not False
         or rules[-2]["enabled"] is not True
         or rules[-1]["skipArtifactsUpdate"] is not True
@@ -129,10 +128,14 @@ def _validate_node_updater(
         for version in versions
     ):
         raise AssertionError("Renovate Node: all five selectors must agree on the same exact version")
+    return rules[:-len(expected_tail)]
 
 
-def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) -> None:
-    """Admit disjoint Go coverage and exact native updater roles."""
+def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) -> list[dict]:
+    """Validate updater roles and return rules outside the verified Node-only group."""
+    rules = renovate.get("packageRules", [])
+    if not isinstance(rules, list) or not all(isinstance(rule, dict) for rule in rules):
+        raise AssertionError("Renovate packageRules must be a list of mappings")
     native: list[str] = []
     for row in dependabot["updates"]:
         if row["package-ecosystem"] != "gomod":
@@ -187,7 +190,7 @@ def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) ->
     node_managers = {"nodenv", "npm"}
     tracked_selectors = _native_regular_paths(root, *_NODE_SELECTORS)
     if tracked_selectors or node_managers & (set(enabled) | set(renovate)):
-        _validate_node_updater(root, dependabot, renovate, tracked_selectors)
+        rules = _validate_node_updater(root, dependabot, renovate, tracked_selectors, rules)
         expected_managers |= node_managers
     if len(enabled) != len(expected_managers) or set(enabled) != expected_managers:
         raise AssertionError("Renovate enabledManagers must match the assigned manifests")
@@ -200,3 +203,4 @@ def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) ->
             f"Go updater ownership drift: missing={sorted(tracked - actual)} "
             f"untracked={sorted(actual - tracked)} duplicate={len(actual) != len(managed)}"
         )
+    return rules
