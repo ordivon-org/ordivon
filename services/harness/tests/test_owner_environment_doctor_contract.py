@@ -54,7 +54,7 @@ def _fake_checkout(tmp_path: Path) -> Path:
     ("source", "original", "replacement", "expected"),
     [
         ("mise.toml", None, 'python = "0.0.0"', "Harness requires Python 0.0.0"),
-        ("pyproject.toml", 'ruff==0.17.2', 'ruff==0.0.0', "unexpected Ruff version"),
+        ("pyproject.toml", "ruff", 'ruff==0.0.0', "unexpected Ruff version"),
         ("pyproject.toml", 'pytest==9.1.1', 'pytest==0.0.0', "unexpected pytest version"),
     ],
 )
@@ -67,6 +67,12 @@ def test_doctor_fails_on_declared_manifest_drift(
     if original is None:
         python = tomllib.loads(before)["tools"]["python"]
         original = f'python = "{python}"'
+    elif original == "ruff":
+        [original] = [
+            dependency
+            for dependency in tomllib.loads(before)["dependency-groups"]["dev"]
+            if dependency.startswith("ruff==")
+        ]
     assert before.count(original) == 1
     path.write_text(before.replace(original, replacement, 1))
     env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
