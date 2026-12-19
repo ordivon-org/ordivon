@@ -7,7 +7,7 @@ dependencies = ["ordivon-composition"]
 
 [dependency-groups]
 test = ["pytest==9.2.0"]
-quality = ["ruff==0.17.7"]
+quality = ["ruff==0.17.8"]
 authority = ["check-jsonschema==0.40.0"]
 security = ["bandit==1.9.4"]
 
