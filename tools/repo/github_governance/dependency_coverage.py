@@ -181,6 +181,8 @@ def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) ->
     enabled = renovate.get("enabledManagers")
     if not isinstance(enabled, list) or not all(isinstance(value, str) for value in enabled):
         raise AssertionError("Renovate enabledManagers must be a list of unique manager names")
+    if len(set(enabled)) != len(enabled):
+        raise AssertionError("Renovate enabledManagers must not repeat a manager")
     if "pep621" not in enabled:
         raise AssertionError("Renovate must own Python PEP 621 manifests")
     if "mise" not in enabled:
@@ -192,7 +194,7 @@ def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) ->
     if tracked_selectors or node_managers & (set(enabled) | set(renovate)):
         rules = _validate_node_updater(root, dependabot, renovate, tracked_selectors, rules)
         expected_managers |= node_managers
-    if len(enabled) != len(expected_managers) or set(enabled) != expected_managers:
+    if set(enabled) != expected_managers:
         raise AssertionError("Renovate enabledManagers must match the assigned manifests")
 
     managed = [*native, *external]
