@@ -1,4 +1,5 @@
 [Unit]
 Description=Ordivon heavy observability profile
-Wants=netdata.service loki.service vector.service ordivon-grafana.service ordivon-tempo.service
+Requires=netdata.service loki.service vector.service
+Wants=ordivon-grafana.service ordivon-tempo.service
 After=netdata.service loki.service vector.service ordivon-grafana.service ordivon-tempo.service

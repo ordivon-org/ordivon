@@ -3,6 +3,14 @@
   hosts: operations_local
   become: true
   gather_facts: false
+  pre_tasks:
+    - name: Install the packages for this explicit observability slice
+      community.general.pacman:
+        name:
+          - netdata
+        state: present
+        update_cache: false
+
   tasks:
     - name: Ensure Netdata systemd drop-in directory exists
       ansible.builtin.file:
@@ -24,12 +32,14 @@
         - Try-restart Netdata if profile is active
 
     - name: Keep Netdata cold by default
+      when: (ordivon_observability_scope | default('standalone')) == 'standalone'
       ansible.builtin.systemd_service:
         name: netdata.service
         enabled: false
         state: stopped
 
     - name: Install Operations v2 Prometheus configuration
+      when: (ordivon_observability_scope | default('standalone')) == 'standalone'
       ansible.builtin.copy:
         src: ../observability/prometheus.yml
         dest: /etc/prometheus/prometheus.yml
@@ -39,6 +49,7 @@
       notify: Try-restart Operations Prometheus if active
 
     - name: Bind Operations Prometheus to loopback on its own port
+      when: (ordivon_observability_scope | default('standalone')) == 'standalone'
       ansible.builtin.copy:
         src: ../observability/prometheus.conf
         dest: /etc/conf.d/prometheus
@@ -48,6 +59,7 @@
       notify: Try-restart Operations Prometheus if active
 
     - name: Keep Operations Prometheus cold by default
+      when: (ordivon_observability_scope | default('standalone')) == 'standalone'
       ansible.builtin.systemd_service:
         name: prometheus.service
         enabled: false

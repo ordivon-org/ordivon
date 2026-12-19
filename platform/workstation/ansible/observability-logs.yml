@@ -3,6 +3,15 @@
   hosts: operations_local
   become: true
   gather_facts: false
+  pre_tasks:
+    - name: Install the packages for this explicit observability slice
+      community.general.pacman:
+        name:
+          - loki
+          - vector
+        state: present
+        update_cache: false
+
   tasks:
     - name: Install loopback-only Loki configuration
       ansible.builtin.copy:
@@ -36,6 +45,7 @@
         - Try-restart Loki if profile is active
 
     - name: Keep Loki cold by default
+      when: (ordivon_observability_scope | default('standalone')) == 'standalone'
       ansible.builtin.systemd_service:
         name: loki.service
         enabled: false
@@ -76,6 +86,7 @@
       failed_when: false
 
     - name: Keep Vector cold by default
+      when: (ordivon_observability_scope | default('standalone')) == 'standalone'
       ansible.builtin.systemd_service:
         name: vector.service
         enabled: false
