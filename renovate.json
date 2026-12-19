@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
-  "enabledManagers": ["pep621", "mise", "quadlet"],
+  "enabledManagers": ["pep621", "mise", "quadlet", "nodenv", "npm"],
   "pep621": {
     "includePaths": [
       "catalogs/authorities/pyproject.toml",
@@ -17,12 +17,50 @@
     "includePaths": ["platform/network/providers/gluetun/quadlet/network-v2-gluetun-owned.container"],
     "pinDigests": true
   },
+  "nodenv": {
+    "includePaths": ["capabilities/media/.node-version"]
+  },
+  "npm": {
+    "includePaths": [
+      "capabilities/artifact/artifact-delivery/node/package.json",
+      "capabilities/media/package.json"
+    ],
+    "lockFileMaintenance": {"enabled": false},
+    "skipArtifactsUpdate": true
+  },
   "lockFileMaintenance": {
     "enabled": true
   },
   "prConcurrentLimit": 4,
   "packageRules": [
     {"matchManagers": ["pep621"], "groupName": "Python {{depName}}"},
-    {"matchManagers": ["mise"], "groupName": "Mise {{depName}}"}
+    {"matchManagers": ["mise"], "groupName": "Mise {{depName}}"},
+    {"matchManagers": ["npm"], "enabled": false},
+    {
+      "matchManagers": ["npm"],
+      "matchFileNames": [
+        "capabilities/artifact/artifact-delivery/node/package.json",
+        "capabilities/media/package.json"
+      ],
+      "matchDepTypes": ["engines"],
+      "matchDatasources": ["node-version"],
+      "matchPackageNames": ["node"],
+      "enabled": true
+    },
+    {
+      "matchManagers": ["mise", "nodenv", "npm"],
+      "matchDatasources": ["node-version"],
+      "matchPackageNames": ["node"],
+      "matchFileNames": [
+        "capabilities/artifact/artifact-delivery/mise.toml",
+        "capabilities/artifact/artifact-delivery/node/package.json",
+        "capabilities/media/.node-version",
+        "capabilities/media/mise.toml",
+        "capabilities/media/package.json"
+      ],
+      "groupName": "Artifact Delivery and Media Node.js",
+      "groupSlug": "node-artifact-delivery-media",
+      "skipArtifactsUpdate": true
+    }
   ]
 }

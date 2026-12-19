@@ -2905,8 +2905,25 @@ exit 0
             ),
             (
                 "duplicate_npm_manager",
-                mutated("enabledManagers", ["pep621", "mise", "npm"]),
-                "Renovate must not duplicate Dependabot",
+                mutated("enabledManagers", [*baseline["enabledManagers"], "npm"]),
+                "Renovate enabledManagers must not repeat a manager",
+            ),
+            (
+                "npm_without_linked_nodenv_manager",
+                mutated("enabledManagers", [
+                    manager for manager in baseline["enabledManagers"] if manager != "nodenv"
+                ]),
+                "Renovate enabledManagers must match the assigned manifests",
+            ),
+            (
+                "renovate_npm_lock_maintenance_overlaps_dependabot",
+                mutated("npm", {**baseline["npm"], "lockFileMaintenance": {"enabled": True}}),
+                "Renovate npm: expected exact engine scope without lock or artifact writes",
+            ),
+            (
+                "renovate_npm_scope_expands_beyond_the_two_engines",
+                mutated("npm", {**baseline["npm"], "includePaths": ["**/package.json"]}),
+                "Renovate npm: expected exact engine scope without lock or artifact writes",
             ),
             ("lock_maintenance_off", mutated("lockFileMaintenance", {"enabled": False}), "Renovate must refresh uv.lock"),
             ("automerge_without_owner_cdc", mutated("automerge", True), "Python dependency upgrades require consumer verification"),

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
+import re
 import subprocess
+import tomllib
 from pathlib import Path, PurePosixPath
 
 
@@ -25,10 +28,10 @@ def configured_dirs(row: dict) -> set[str]:
 G1_QUADLET = "platform/network/providers/gluetun/quadlet/network-v2-gluetun-owned.container"
 
 
-def _native_regular_paths(root: Path, pathspec: str) -> set[str]:
+def _native_regular_paths(root: Path, *pathspecs: str) -> set[str]:
     """Exact regular, stage-zero Git paths."""
     output = subprocess.check_output(
-        ["git", "-C", str(root), "ls-files", "--stage", "-z", "--", pathspec],
+        ["git", "-C", str(root), "ls-files", "--stage", "-z", "--", *pathspecs],
     )
     manifests = set()
     for entry in output.split(b"\0"):
@@ -52,8 +55,87 @@ def _literal_paths(paths: object, *, kind: str) -> list[str]:
     return paths
 
 
-def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) -> None:
-    """Admit disjoint Go coverage and exact PEP 621, Mise and G1 roles."""
+_ARTIFACT_DELIVERY = "capabilities/artifact/artifact-delivery"
+_MEDIA = "capabilities/media"
+_NODE_MISE_MANIFESTS = [f"{_ARTIFACT_DELIVERY}/mise.toml", f"{_MEDIA}/mise.toml"]
+_NODE_NPM_MANIFESTS = [f"{_ARTIFACT_DELIVERY}/node/package.json", f"{_MEDIA}/package.json"]
+_NODE_VERSION_FILE = f"{_MEDIA}/.node-version"
+_NODE_SELECTORS = sorted([*_NODE_MISE_MANIFESTS, *_NODE_NPM_MANIFESTS, _NODE_VERSION_FILE])
+
+
+def _validate_node_updater(
+    root: Path, dependabot: dict, renovate: dict, tracked: set[str], rules: list[dict],
+) -> list[dict]:
+    if renovate.get("nodenv") != {"includePaths": [_NODE_VERSION_FILE]}:
+        raise AssertionError("Renovate nodenv: expected exactly the Media version file")
+    expected_npm = {
+        "includePaths": _NODE_NPM_MANIFESTS,
+        "lockFileMaintenance": {"enabled": False},
+        "skipArtifactsUpdate": True,
+    }
+    npm = renovate.get("npm")
+    if npm != expected_npm or (
+        npm["lockFileMaintenance"]["enabled"] is not False
+        or npm["skipArtifactsUpdate"] is not True
+    ):
+        raise AssertionError("Renovate npm: expected exact engine scope without lock or artifact writes")
+    # Renovate merges matched rules in order and skips artifacts only if every grouped upgrade does.
+    expected_tail = [
+        {"matchManagers": ["npm"], "enabled": False},
+        {
+            "matchManagers": ["npm"],
+            "matchFileNames": _NODE_NPM_MANIFESTS,
+            "matchDepTypes": ["engines"],
+            "matchDatasources": ["node-version"],
+            "matchPackageNames": ["node"],
+            "enabled": True,
+        },
+        {
+            "matchManagers": ["mise", "nodenv", "npm"],
+            "matchDatasources": ["node-version"],
+            "matchPackageNames": ["node"],
+            "matchFileNames": _NODE_SELECTORS,
+            "groupName": "Artifact Delivery and Media Node.js",
+            "groupSlug": "node-artifact-delivery-media",
+            "skipArtifactsUpdate": True,
+        },
+    ]
+    if rules[-3:] != expected_tail or (
+        rules[-3]["enabled"] is not False
+        or rules[-2]["enabled"] is not True
+        or rules[-1]["skipArtifactsUpdate"] is not True
+    ):
+        raise AssertionError("Renovate Node: expected ordered npm deny, engine-only allow and lock-free group")
+    native_npm = [row for row in dependabot["updates"] if row["package-ecosystem"] == "npm"]
+    required_dirs = {"/" + PurePosixPath(path).parent.as_posix() for path in _NODE_NPM_MANIFESTS}
+    if len(native_npm) != 1 or not required_dirs <= configured_dirs(native_npm[0]):
+        raise AssertionError("Dependabot must retain npm lock ownership for both Node projects")
+    if tracked != set(_NODE_SELECTORS):
+        raise AssertionError("Renovate Node: all five selectors must be tracked regular files")
+    try:
+        versions = [
+            *(tomllib.loads((root / path).read_text(encoding="utf-8"))["tools"]["node"]
+              for path in _NODE_MISE_MANIFESTS),
+            *(json.loads((root / path).read_text(encoding="utf-8"))["engines"]["node"]
+              for path in _NODE_NPM_MANIFESTS),
+            (root / _NODE_VERSION_FILE).read_text(encoding="utf-8").strip(),
+        ]
+    except (KeyError, ValueError, TypeError) as exc:
+        raise AssertionError("Renovate Node: cannot read the five exact Node selectors") from exc
+    if not all(
+        isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+        and version == versions[0]
+        for version in versions
+    ):
+        raise AssertionError("Renovate Node: all five selectors must agree on the same exact version")
+    return rules[:-len(expected_tail)]
+
+
+def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) -> list[dict]:
+    """Validate updater roles and return rules outside the verified Node-only group."""
+    rules = renovate.get("packageRules", [])
+    if not isinstance(rules, list) or not all(isinstance(rule, dict) for rule in rules):
+        raise AssertionError("Renovate packageRules must be a list of mappings")
     native: list[str] = []
     for row in dependabot["updates"]:
         if row["package-ecosystem"] != "gomod":
@@ -99,13 +181,20 @@ def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) ->
     enabled = renovate.get("enabledManagers")
     if not isinstance(enabled, list) or not all(isinstance(value, str) for value in enabled):
         raise AssertionError("Renovate enabledManagers must be a list of unique manager names")
+    if len(set(enabled)) != len(enabled):
+        raise AssertionError("Renovate enabledManagers must not repeat a manager")
     if "pep621" not in enabled:
         raise AssertionError("Renovate must own Python PEP 621 manifests")
     if "mise" not in enabled:
         raise AssertionError("Renovate must own Mise toolchain version manifests")
-    if set(enabled) & {"npm", "cargo", "nix"}:
-        raise AssertionError("Renovate must not duplicate Dependabot npm/Cargo/Nix ownership")
-    if len(enabled) != len(expected_managers) or set(enabled) != expected_managers:
+    if set(enabled) & {"cargo", "nix"}:
+        raise AssertionError("Renovate must not duplicate Dependabot Cargo/Nix ownership")
+    node_managers = {"nodenv", "npm"}
+    tracked_selectors = _native_regular_paths(root, *_NODE_SELECTORS)
+    if tracked_selectors or node_managers & (set(enabled) | set(renovate)):
+        rules = _validate_node_updater(root, dependabot, renovate, tracked_selectors, rules)
+        expected_managers |= node_managers
+    if set(enabled) != expected_managers:
         raise AssertionError("Renovate enabledManagers must match the assigned manifests")
 
     managed = [*native, *external]
@@ -116,3 +205,4 @@ def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) ->
             f"Go updater ownership drift: missing={sorted(tracked - actual)} "
             f"untracked={sorted(actual - tracked)} duplicate={len(actual) != len(managed)}"
         )
+    return rules
