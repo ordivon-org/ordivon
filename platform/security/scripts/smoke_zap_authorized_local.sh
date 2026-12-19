@@ -23,7 +23,11 @@ if [[ "$VERSION" != "$EXPECTED_VERSION" ]]; then
   exit 65
 fi
 
-if ss -lnt | grep -Eq ":(18080|${PROXY_PORT})\\b"; then
+if ! LISTENING_SOCKETS=$(ss -lnt); then
+  echo "could not inspect required local acceptance ports" >&2
+  exit 66
+fi
+if grep -Eq ":(18080|${PROXY_PORT})\\b" <<<"$LISTENING_SOCKETS"; then
   echo "required local acceptance port is already in use" >&2
   exit 66
 fi
