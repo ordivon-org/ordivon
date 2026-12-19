@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools==84.2.1"]
-build-backend = "setuptools.build_meta"
+requires = ["uv_build>=0.14.0,<0.15"]
+build-backend = "uv_build"
 
 [project]
 name = "ordivon-security-v2"
@@ -9,8 +9,6 @@ description = "External-first security evidence and policy waist for Ordivon"
 requires-python = "==3.15.3"
 dependencies = []
 
-[tool.setuptools.packages.find]
-where = ["src"]
 
 [dependency-groups]
 dev = [
