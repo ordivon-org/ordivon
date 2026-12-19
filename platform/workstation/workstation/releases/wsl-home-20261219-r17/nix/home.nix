@@ -146,7 +146,6 @@ in
     # Broad research workstation profile. These are reusable workstation tools, not
     # Research E2E semantic owners; Research activates them only for real workloads.
     pandoc
-    quarto
     R
     python3Packages.jupyterlab
     python3Packages.marimo
