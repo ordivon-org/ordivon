@@ -53,7 +53,6 @@ def verify_step_solid(
     lock = load_lock()
     free = lock["freecad"]
     occ = lock["occtInspector"]
-    app = Path(free["appImagePath"])
     root = Path(free["rootPath"])
     cmd = root / free["freecadCmdPath"]
     part_module = root / free["partModulePath"]
@@ -62,7 +61,6 @@ def verify_step_solid(
     inspector = Path(occ["path"])
     source = ROOT / occ["sourcePath"]
     for p, n in (
-        (app, "FreeCAD AppImage"),
         (cmd, "FreeCAD CLI"),
         (part_module, "FreeCAD Part module"),
         (app_lib, "FreeCAD App library"),
@@ -73,8 +71,35 @@ def verify_step_solid(
         if not p.is_file():
             failures.append(f"required external tool unavailable: {n} {p}")
     if not failures:
+        native_package = subprocess.run(
+            ["/usr/bin/pacman", "-Q", "--", "freecad"],
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=15,
+        )
+        if (
+            free.get("provider") != "arch-alpm"
+            or native_package.returncode != 0
+            or native_package.stdout.strip() != free.get("package")
+        ):
+            failures.append("system FreeCAD package identity differs from lock")
+        for provider_file in (cmd, part_module, app_lib, base_lib):
+            owner = subprocess.run(
+                ["/usr/bin/pacman", "-Qqo", "--", str(provider_file)],
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=15,
+            )
+            if (
+                provider_file.resolve() != provider_file
+                or not provider_file.is_relative_to(root)
+                or owner.returncode != 0
+                or owner.stdout.strip() != "freecad"
+            ):
+                failures.append("locked FreeCAD executable or module not owned by ALPM FreeCAD package")
         locked = (
-            (app, free["appImageSha256"], "FreeCAD AppImage"),
             (cmd, free["freecadCmdSha256"], "FreeCAD CLI"),
             (part_module, free["partModuleSha256"], "FreeCAD Part module"),
             (app_lib, free["freecadAppLibrarySha256"], "FreeCAD App library"),
@@ -114,10 +139,8 @@ def verify_step_solid(
     )
     env = os.environ.copy()
     env["ARTIFACT_CAD_STEP_SUBJECT"] = str(subject)
-    env["LD_LIBRARY_PATH"] = f"{root}/usr/lib:{root}/usr/lib/x86_64-linux-gnu:" + env.get(
-        "LD_LIBRARY_PATH", ""
-    )
-    env["PYTHONHOME"] = str(root / "usr")
+    for override in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH"):
+        env.pop(override, None)
     free_proc = subprocess.run(
         [str(cmd), str(script)], text=True, capture_output=True, check=False, timeout=90, env=env
     )
@@ -144,7 +167,10 @@ def verify_step_solid(
         "contract": fact(contract_path),
         "tools": {
             "freecad": {
-                "appImage": fact(app),
+                "provider": free["provider"],
+                "path": str(cmd.resolve()),
+                "sha256": free["freecadCmdSha256"],
+                "package": free["package"],
                 "command": fact(cmd),
                 "partModule": fact(part_module),
                 "appLibrary": fact(app_lib),
@@ -152,6 +178,8 @@ def verify_step_solid(
                 "version": free["version"],
             },
             "occtInspector": {
+                "path": str(inspector.resolve()),
+                "sha256": occ["binarySha256"],
                 "binary": fact(inspector),
                 "source": fact(source),
                 "occtPackage": occ["occtPackage"],
@@ -160,7 +188,7 @@ def verify_step_solid(
         "occtReadback": occ_json,
         "freecadReadback": free_json,
         "failures": failures,
-        "boundary": "PASS proves exact STEP bytes import as a valid single-solid BREP in official FreeCAD 1.1.3 and system OCCT 7.9.3, and both readbacks match the request-bound metric topology/bbox/volume contract. FreeCAD and the system inspector share OCCT lineage, so PASS is not cross-kernel proof and does not prove feature-history preservation, assemblies, PMI/GD&T, BIM, manufacturing feasibility, tolerances, safety or fitness.",
+        "boundary": "PASS proves exact STEP bytes import as a valid single-solid BREP through the locked ALPM FreeCAD command and separate system OCCT inspector, and both readbacks match the request-bound metric topology/bbox/volume contract. FreeCAD and the system inspector share OCCT lineage, so PASS is not cross-kernel proof and does not prove feature-history preservation, assemblies, PMI/GD&T, BIM, manufacturing feasibility, tolerances, safety or fitness.",
     }
 
 

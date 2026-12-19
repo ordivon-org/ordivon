@@ -1,17 +1,17 @@
 {
   "freecad": {
-    "appImagePath": "/opt/ordivon/external/freecad/1.1.3/FreeCAD_1.1.3-Linux-x86_64-py311.AppImage",
-    "appImageSha256": "3a853eb69ee595f779f2255dbf80a765926981d8ff68903cefee4dfb03a8f5ef",
-    "freecadAppLibraryPath": "usr/lib/libFreeCADApp.so",
-    "freecadAppLibrarySha256": "5c55278b18bbd155c2e822a77527c537b588b4e124d2670ab0302ae6633ffdf3",
-    "freecadBaseLibraryPath": "usr/lib/libFreeCADBase.so",
-    "freecadBaseLibrarySha256": "47f0d886c4e3423d3cfba835b85cf26bbb7efae875aeec27e262f8ea9b15d950",
-    "freecadCmdPath": "usr/bin/freecadcmd",
-    "freecadCmdSha256": "26390efaa5f21653c583315bf67124e31a2767165cbfcd29aaf96370a868d153",
-    "partModulePath": "usr/lib/Part.so",
-    "partModuleSha256": "6041e6c34c3f668433f5d26a24994731a6e00c89a6676de4b4abab857dba5b18",
-    "rootPath": "/opt/ordivon/external/freecad/1.1.3/root",
-    "version": "1.1.3"
+    "freecadAppLibraryPath": "lib/libFreeCADApp.so",
+    "freecadAppLibrarySha256": "87be4890dc84c6cfd8ab113c289ff3bb769e248f64565dbe670c053faa62f1c5",
+    "freecadBaseLibraryPath": "lib/libFreeCADBase.so",
+    "freecadBaseLibrarySha256": "2caf2a7a4c15a8b04df8e7da1e6e4dcecf877ac122fa7ab8f7b5517e85671f32",
+    "freecadCmdPath": "bin/FreeCADCmd",
+    "freecadCmdSha256": "59efe792841d36de1f3876f266efeff30e16e9deccd2bfebeaa04c370f17df94",
+    "package": "freecad 26.3-2",
+    "partModulePath": "lib/Part.so",
+    "partModuleSha256": "38954d0fbed3d8a1509a875c2b2c370756ddc897ea54093c6ec226e350a4646f",
+    "provider": "arch-alpm",
+    "rootPath": "/usr/lib/freecad",
+    "version": "26.3.0"
   },
   "kind": "artifact-cad-toolchain-lock",
   "occtInspector": {
