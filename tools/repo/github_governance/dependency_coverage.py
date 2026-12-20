@@ -28,6 +28,9 @@ def configured_dirs(row: dict) -> set[str]:
 G1_QUADLET = "platform/network/providers/gluetun/quadlet/network-v2-gluetun-owned.container"
 
 
+_WORKSTATION_GALAXY_REQUIREMENTS = "platform/workstation/ansible/requirements.ansible.yml"
+
+
 def _native_regular_paths(root: Path, *pathspecs: str) -> set[str]:
     """Exact regular, stage-zero Git paths."""
     output = subprocess.check_output(
@@ -194,6 +197,16 @@ def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) ->
     if tracked_selectors or node_managers & (set(enabled) | set(renovate)):
         rules = _validate_node_updater(root, dependabot, renovate, tracked_selectors, rules)
         expected_managers |= node_managers
+    galaxy = "ansible-galaxy"
+    tracked_galaxy = _WORKSTATION_GALAXY_REQUIREMENTS in _native_regular_paths(
+        root, _WORKSTATION_GALAXY_REQUIREMENTS,
+    )
+    if tracked_galaxy or galaxy in enabled or galaxy in renovate:
+        if renovate.get(galaxy) != {"includePaths": [_WORKSTATION_GALAXY_REQUIREMENTS]}:
+            raise AssertionError("Renovate Galaxy: expected the exact Workstation requirements path")
+        if not tracked_galaxy:
+            raise AssertionError("Renovate Galaxy: expected one tracked regular Workstation manifest")
+        expected_managers.add(galaxy)
     if set(enabled) != expected_managers:
         raise AssertionError("Renovate enabledManagers must match the assigned manifests")
 

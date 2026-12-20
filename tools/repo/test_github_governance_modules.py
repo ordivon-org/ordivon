@@ -135,6 +135,49 @@ class GitHubGovernanceModuleContracts(unittest.TestCase):
                 validate_renovate_ownership(repo, {"updates": []}, config)
 
 
+    def test_galaxy_updater_owns_only_the_tracked_workstation_requirements(self) -> None:
+        requirements = "platform/workstation/ansible/requirements.ansible.yml"
+        base = {"enabledManagers": ["pep621", "mise"]}
+        scope = {"includePaths": [requirements]}
+        config = {
+            "enabledManagers": [*base["enabledManagers"], "ansible-galaxy"],
+            "ansible-galaxy": scope,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-qb", "main", str(repo)], check=True)
+            manifest = repo / requirements
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text("collections: []\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "--", requirements], check=True)
+            self.assertEqual(validate_renovate_ownership(repo, {"updates": []}, config), [])
+
+            for bad, expected in (
+                (base, "Galaxy.*exact"),
+                ({**base, "ansible-galaxy": scope}, "enabledManagers"),
+                ({**config, "ansible-galaxy": {"includePaths": ["**/requirements.ansible.yml"]}},
+                 "Galaxy.*exact"),
+                ({**config, "ansible-galaxy": {"includePaths": [requirements, "other/galaxy.yml"]}},
+                 "Galaxy.*exact"),
+            ):
+                with self.subTest(bad=bad), self.assertRaisesRegex(AssertionError, expected):
+                    validate_renovate_ownership(repo, {"updates": []}, bad)
+
+            subprocess.run(["git", "-C", str(repo), "rm", "--cached", "--", requirements],
+                           check=True, stdout=subprocess.DEVNULL)
+            with self.assertRaisesRegex(AssertionError, "Galaxy.*tracked regular"):
+                validate_renovate_ownership(repo, {"updates": []}, config)
+            self.assertEqual(validate_renovate_ownership(repo, {"updates": []}, base), [])
+
+            manifest.unlink()
+            manifest.mkdir()
+            unrelated = manifest / "unrelated.txt"
+            unrelated.touch()
+            subprocess.run(["git", "-C", str(repo), "add", "--", str(unrelated)], check=True)
+            with self.assertRaisesRegex(AssertionError, "Galaxy.*tracked regular"):
+                validate_renovate_ownership(repo, {"updates": []}, config)
+            self.assertEqual(validate_renovate_ownership(repo, {"updates": []}, base), [])
+
     def test_node_runtime_updater_cannot_take_over_dependency_or_lock_updates(self) -> None:
         artifact = "capabilities/artifact/artifact-delivery"
         media = "capabilities/media"
@@ -162,6 +205,9 @@ class GitHubGovernanceModuleContracts(unittest.TestCase):
             g1 = repo / "platform/network/providers/gluetun/quadlet/network-v2-gluetun-owned.container"
             g1.parent.mkdir(parents=True, exist_ok=True)
             g1.write_text("[Container]\nPull=never\n", encoding="utf-8")
+            galaxy = repo / config["ansible-galaxy"]["includePaths"][0]
+            galaxy.parent.mkdir(parents=True)
+            galaxy.write_text("collections: []\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repo), "add", "--all"], check=True)
             ordinary_rules = validate_renovate_ownership(repo, dependabot, config)
             self.assertEqual(ordinary_rules, [

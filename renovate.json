@@ -1,7 +1,10 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
-  "enabledManagers": ["pep621", "mise", "quadlet", "nodenv", "npm"],
+  "enabledManagers": ["pep621", "mise", "quadlet", "nodenv", "npm", "ansible-galaxy"],
+  "ansible-galaxy": {
+    "includePaths": ["platform/workstation/ansible/requirements.ansible.yml"]
+  },
   "pep621": {
     "includePaths": [
       "catalogs/authorities/pyproject.toml",
