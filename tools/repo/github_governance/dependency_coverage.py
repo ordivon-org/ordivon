@@ -198,7 +198,9 @@ def validate_renovate_ownership(root: Path, dependabot: dict, renovate: dict) ->
         rules = _validate_node_updater(root, dependabot, renovate, tracked_selectors, rules)
         expected_managers |= node_managers
     galaxy = "ansible-galaxy"
-    tracked_galaxy = _native_regular_paths(root, _WORKSTATION_GALAXY_REQUIREMENTS)
+    tracked_galaxy = _WORKSTATION_GALAXY_REQUIREMENTS in _native_regular_paths(
+        root, _WORKSTATION_GALAXY_REQUIREMENTS,
+    )
     if tracked_galaxy or galaxy in enabled or galaxy in renovate:
         if renovate.get(galaxy) != {"includePaths": [_WORKSTATION_GALAXY_REQUIREMENTS]}:
             raise AssertionError("Renovate Galaxy: expected the exact Workstation requirements path")

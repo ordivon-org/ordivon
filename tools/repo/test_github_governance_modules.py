@@ -169,6 +169,15 @@ class GitHubGovernanceModuleContracts(unittest.TestCase):
                 validate_renovate_ownership(repo, {"updates": []}, config)
             self.assertEqual(validate_renovate_ownership(repo, {"updates": []}, base), [])
 
+            manifest.unlink()
+            manifest.mkdir()
+            unrelated = manifest / "unrelated.txt"
+            unrelated.touch()
+            subprocess.run(["git", "-C", str(repo), "add", "--", str(unrelated)], check=True)
+            with self.assertRaisesRegex(AssertionError, "Galaxy.*tracked regular"):
+                validate_renovate_ownership(repo, {"updates": []}, config)
+            self.assertEqual(validate_renovate_ownership(repo, {"updates": []}, base), [])
+
     def test_node_runtime_updater_cannot_take_over_dependency_or_lock_updates(self) -> None:
         artifact = "capabilities/artifact/artifact-delivery"
         media = "capabilities/media"
