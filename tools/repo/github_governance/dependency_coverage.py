@@ -60,8 +60,20 @@ def _literal_paths(paths: object, *, kind: str) -> list[str]:
 
 _ARTIFACT_DELIVERY = "capabilities/artifact/artifact-delivery"
 _MEDIA = "capabilities/media"
-_NODE_MISE_MANIFESTS = [f"{_ARTIFACT_DELIVERY}/mise.toml", f"{_MEDIA}/mise.toml"]
-_NODE_NPM_MANIFESTS = [f"{_ARTIFACT_DELIVERY}/node/package.json", f"{_MEDIA}/package.json"]
+_WEB = "apps/web"
+_SECURITY = "platform/security"
+_WORKSTATION = "platform/workstation"
+_NODE_MISE_MANIFESTS = [
+    f"{owner}/mise.toml" for owner in (_WEB, _ARTIFACT_DELIVERY, _MEDIA, _SECURITY, _WORKSTATION)
+]
+_NODE_NPM_MANIFESTS = [
+    f"{_WEB}/package.json",
+    f"{_ARTIFACT_DELIVERY}/node/package.json",
+    f"{_MEDIA}/package.json",
+    f"{_SECURITY}/contracts/agent-request-verifier-v1/package.json",
+    f"{_SECURITY}/labs/agent-admission-rs/package.json",
+    f"{_WORKSTATION}/providers/cloudflare/package.json",
+]
 _NODE_VERSION_FILE = f"{_MEDIA}/.node-version"
 _NODE_SELECTORS = sorted([*_NODE_MISE_MANIFESTS, *_NODE_NPM_MANIFESTS, _NODE_VERSION_FILE])
 
@@ -98,7 +110,7 @@ def _validate_node_updater(
             "matchDatasources": ["node-version"],
             "matchPackageNames": ["node"],
             "matchFileNames": _NODE_SELECTORS,
-            "groupName": "Artifact Delivery and Media Node.js",
+            "groupName": "Ordivon Node.js toolchain",
             "groupSlug": "node-artifact-delivery-media",
             "skipArtifactsUpdate": True,
         },
@@ -112,9 +124,9 @@ def _validate_node_updater(
     native_npm = [row for row in dependabot["updates"] if row["package-ecosystem"] == "npm"]
     required_dirs = {"/" + PurePosixPath(path).parent.as_posix() for path in _NODE_NPM_MANIFESTS}
     if len(native_npm) != 1 or not required_dirs <= configured_dirs(native_npm[0]):
-        raise AssertionError("Dependabot must retain npm lock ownership for both Node projects")
+        raise AssertionError("Dependabot must retain npm lock ownership for every grouped Node project")
     if tracked != set(_NODE_SELECTORS):
-        raise AssertionError("Renovate Node: all five selectors must be tracked regular files")
+        raise AssertionError("Renovate Node: all grouped selectors must be tracked regular files")
     try:
         versions = [
             *(tomllib.loads((root / path).read_text(encoding="utf-8"))["tools"]["node"]
@@ -124,13 +136,13 @@ def _validate_node_updater(
             (root / _NODE_VERSION_FILE).read_text(encoding="utf-8").strip(),
         ]
     except (KeyError, ValueError, TypeError) as exc:
-        raise AssertionError("Renovate Node: cannot read the five exact Node selectors") from exc
+        raise AssertionError("Renovate Node: cannot read the exact Node selectors") from exc
     if not all(
         isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
         and version == versions[0]
         for version in versions
     ):
-        raise AssertionError("Renovate Node: all five selectors must agree on the same exact version")
+        raise AssertionError("Renovate Node: all grouped selectors must agree on the same exact version")
     return rules[:-len(expected_tail)]
 
 
