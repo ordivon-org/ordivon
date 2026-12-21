@@ -109,7 +109,7 @@ wheels = [
 
 [[package]]
 name = "crosshair-tool"
-version = "0.0.112"
+version = "0.0.118"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
@@ -119,15 +119,17 @@ dependencies = [
     { name = "typing-inspect" },
     { name = "z3-solver" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/29/9c/8d74a4511e352e098397e42d77b312eff3dfe9cbb683eea47363d32cf3d7/crosshair_tool-0.0.112.tar.gz", hash = "sha256:050ec13a4012cff58124e2265c3746d19839bd33116b3eda15d968b46e5475eb", size = 566825, upload-time = "2026-10-23T03:36:12.036Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/37/05/7e472adb75645a43d662686bbb4b4471b312b4ee45b77f8254acb018f713/crosshair_tool-0.0.118.tar.gz", hash = "sha256:2a2ace36e6b20e9b3a0d1485b0c93cc2b2342408050417e51bc45251f4088baa", size = 621342, upload-time = "2026-12-11T19:10:25.544Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6f/eb/5b6b05649ce84b9ead25699dd1cfa722f85eea6a52e98348bd77c0a14793/crosshair_tool-0.0.112-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:7346a61d7711eb9e51d82a2a1da6c6dc8d7c873c3f71be9380e5ebc8b902007a", size = 680074, upload-time = "2026-10-23T03:35:55.11Z" },
-    { url = "https://files.pythonhosted.org/packages/05/cf/40b4e4064bd870c582c9bfe215bcd8cdc31c2667f65342a9e3011ca0ea72/crosshair_tool-0.0.112-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:23bdf0a275096d3449ea434dfdec3ec973cf5221d81c3d0aa6478a6cf1f3a0eb", size = 661844, upload-time = "2026-10-23T03:35:56.537Z" },
-    { url = "https://files.pythonhosted.org/packages/b9/18/a0c5430b8c6b2297df86b774e38fabbae606f788ce62fe9113c9450caed4/crosshair_tool-0.0.112-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:6065eea226a583887a2f2a1411f1d19fef8eb9ea4367ab86a417418cbbb680ba", size = 662496, upload-time = "2026-10-23T03:35:57.834Z" },
-    { url = "https://files.pythonhosted.org/packages/eb/be/491ba181b0c43310fca99e3206d312074d4e69fb1cdd949c84575b06bfa8/crosshair_tool-0.0.112-cp315-cp315-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:4ad357713706e0997d36fbd2a9baffaf7911e5c6c3dacc5f10e8df46f3082e70", size = 762802, upload-time = "2026-10-23T03:35:59.108Z" },
-    { url = "https://files.pythonhosted.org/packages/29/48/0c99f2787d08beee68e6bd9487db794b7e1e56f025c6527697004b83513a/crosshair_tool-0.0.112-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:2b233b5fbc12666e45b010354e44507898c0ab5732c04aaf4e52e80e9653acee", size = 760443, upload-time = "2026-10-23T03:36:00.306Z" },
-    { url = "https://files.pythonhosted.org/packages/43/b0/32eb6103a29af17749bb14589054d3d2b74097aa03fe679c3681bc59dfeb/crosshair_tool-0.0.112-cp315-cp315-win32.whl", hash = "sha256:c32addad0c216c84c0af0f2e56860fadc873f22f29d37d81d53c286725068a46", size = 659036, upload-time = "2026-10-23T03:36:01.592Z" },
-    { url = "https://files.pythonhosted.org/packages/a4/b5/79d1b41e2efb781bafa5cef7d762ae99813ff51cf57acf0b0bc344fa5f66/crosshair_tool-0.0.112-cp315-cp315-win_amd64.whl", hash = "sha256:b93297479e5cb4a7604efbc189522827aaca6a24c0be545cc8f46869e75ac28a", size = 660426, upload-time = "2026-10-23T03:36:02.697Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/93/63c1821ba0d2f9f086bab55a42a1c4a28d8f770f4e441555c263bdb99965/crosshair_tool-0.0.118-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:782a1f63c967489c17fe1f79ea9d47add50199a3311097ecad72a4ab0719b648", size = 740864, upload-time = "2026-12-11T19:10:03.543Z" },
+    { url = "https://files.pythonhosted.org/packages/a0/b8/4eb6afa1be5cdbc39f9c24891c3fd0363b6e862f5fbc242d0478f2c9f70a/crosshair_tool-0.0.118-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:82195386d4966d62549c1f477e8c85ac31f81fa720668979d31716e4acbb9463", size = 722641, upload-time = "2026-12-11T19:10:05.146Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/b3/d8285a408eff01f726b15d08a0ac4bb7d06e51c45a4d647ba8b1d833b508/crosshair_tool-0.0.118-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:9d4e304813786ff218c3b114d79de69fe21e5c0f8a017640ba7750454bafc8b6", size = 723302, upload-time = "2026-12-11T19:10:06.363Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/4e/3a1948db2440c9a534dcb0bd2b5b0c964da89cdaff7eff979788f57e04c8/crosshair_tool-0.0.118-cp315-cp315-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:550070d0b34b474c93a9eb78665fc789ec2245e1adb824c9ebc57314938f2635", size = 823620, upload-time = "2026-12-11T19:10:07.472Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/fa/83f220931bd4e954b8d282b0a4af1e98d6a53dd5104c944f94c500296cf4/crosshair_tool-0.0.118-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:846aef5cc918519cee3c1d8fe07dc6c3e430172c4fea1bca9c6ed6b9fc8779f2", size = 823598, upload-time = "2026-12-11T19:10:08.638Z" },
+    { url = "https://files.pythonhosted.org/packages/df/7c/1fd8dc2ad7c19fdf4ceeb3636efa6b47807566b455989059dc112c95ad63/crosshair_tool-0.0.118-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:dc6cc31719fe1d447071ac7c01d72aae9cb99da9eeeac158da38cf38b3809cea", size = 821023, upload-time = "2026-12-11T19:10:09.795Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/d5/1b3f91958c15e56ac11a7f17b942b0ec08a125e7a9f1b6db74f4bc2bc152/crosshair_tool-0.0.118-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:7d9493945404077aa6631ed70f890ff851e176016063233a0999ebe240b9212a", size = 821259, upload-time = "2026-12-11T19:10:11.024Z" },
+    { url = "https://files.pythonhosted.org/packages/63/b6/d35f75483ba734bf5d09c012f41fbadf963083839c1085fae6526a8489ce/crosshair_tool-0.0.118-cp315-cp315-win32.whl", hash = "sha256:268c376bb57bab639c3a4a33ab5ff2f359fd4a244f73eb18ae8d104eed5be2dc", size = 719887, upload-time = "2026-12-11T19:10:12.202Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/09/ee49e2c0ecba68dbfd0d8adf8f938293351a7d0cf9c7fce9dd5d9f57208b/crosshair_tool-0.0.118-cp315-cp315-win_amd64.whl", hash = "sha256:1e0df2180ba8a729c8e3cdc7c1b0ea5c99b073eeb95172fc0dcd8e831d63c4dc", size = 721275, upload-time = "2026-12-11T19:10:13.319Z" },
 ]
 
 [[package]]
@@ -457,7 +459,7 @@ provides-extras = ["mcp"]
 [package.metadata.requires-dev]
 build = [{ name = "setuptools", specifier = ">=68" }]
 dev = [{ name = "ruff", specifier = "==0.17.8" }]
-formal = [{ name = "crosshair-tool", specifier = "==0.0.112" }]
+formal = [{ name = "crosshair-tool", specifier = "==0.0.118" }]
 test = [
     { name = "hypothesis", specifier = ">=6,<7" },
     { name = "mcp", specifier = "==2.3.0" },
