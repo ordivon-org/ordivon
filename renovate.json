@@ -25,8 +25,12 @@
   },
   "npm": {
     "includePaths": [
+      "apps/web/package.json",
       "capabilities/artifact/artifact-delivery/node/package.json",
-      "capabilities/media/package.json"
+      "capabilities/media/package.json",
+      "platform/security/contracts/agent-request-verifier-v1/package.json",
+      "platform/security/labs/agent-admission-rs/package.json",
+      "platform/workstation/providers/cloudflare/package.json"
     ],
     "lockFileMaintenance": {"enabled": false},
     "skipArtifactsUpdate": true
@@ -42,8 +46,12 @@
     {
       "matchManagers": ["npm"],
       "matchFileNames": [
+        "apps/web/package.json",
         "capabilities/artifact/artifact-delivery/node/package.json",
-        "capabilities/media/package.json"
+        "capabilities/media/package.json",
+        "platform/security/contracts/agent-request-verifier-v1/package.json",
+        "platform/security/labs/agent-admission-rs/package.json",
+        "platform/workstation/providers/cloudflare/package.json"
       ],
       "matchDepTypes": ["engines"],
       "matchDatasources": ["node-version"],
@@ -55,13 +63,20 @@
       "matchDatasources": ["node-version"],
       "matchPackageNames": ["node"],
       "matchFileNames": [
+        "apps/web/mise.toml",
+        "apps/web/package.json",
         "capabilities/artifact/artifact-delivery/mise.toml",
         "capabilities/artifact/artifact-delivery/node/package.json",
         "capabilities/media/.node-version",
         "capabilities/media/mise.toml",
-        "capabilities/media/package.json"
+        "capabilities/media/package.json",
+        "platform/security/contracts/agent-request-verifier-v1/package.json",
+        "platform/security/labs/agent-admission-rs/package.json",
+        "platform/security/mise.toml",
+        "platform/workstation/mise.toml",
+        "platform/workstation/providers/cloudflare/package.json"
       ],
-      "groupName": "Artifact Delivery and Media Node.js",
+      "groupName": "Ordivon Node.js toolchain",
       "groupSlug": "node-artifact-delivery-media",
       "skipArtifactsUpdate": true
     }

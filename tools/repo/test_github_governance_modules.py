@@ -181,12 +181,23 @@ class GitHubGovernanceModuleContracts(unittest.TestCase):
     def test_node_runtime_updater_cannot_take_over_dependency_or_lock_updates(self) -> None:
         artifact = "capabilities/artifact/artifact-delivery"
         media = "capabilities/media"
-        packages = [f"{artifact}/node/package.json", f"{media}/package.json"]
+        web = "apps/web"
+        security = "platform/security"
+        workstation = "platform/workstation"
+        verifier = f"{security}/contracts/agent-request-verifier-v1/package.json"
+        admission = f"{security}/labs/agent-admission-rs/package.json"
+        packages = [
+            f"{web}/package.json", f"{artifact}/node/package.json", f"{media}/package.json",
+            verifier, admission, f"{workstation}/providers/cloudflare/package.json",
+        ]
         idiomatic = f"{media}/.node-version"
-        selectors = [f"{artifact}/mise.toml", *packages, f"{media}/mise.toml", idiomatic]
+        selectors = [
+            *packages, idiomatic,
+            *(f"{owner}/mise.toml" for owner in (web, artifact, media, security, workstation)),
+        ]
         dependabot = {"updates": [{
             "package-ecosystem": "npm",
-            "directories": [f"/{artifact}/node", f"/{media}"],
+            "directories": [f"/{Path(manifest).parent.as_posix()}" for manifest in packages],
         }]}
         config = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as tmp:
@@ -224,6 +235,13 @@ class GitHubGovernanceModuleContracts(unittest.TestCase):
 
             for which, value, expected in (
                 ("npm.includePaths", ["**/package.json"], "npm.*exact"),
+                ("npm.includePaths", [
+                    path for path in config["npm"]["includePaths"] if path != verifier
+                ], "npm.*exact"),
+                ("group.matchFileNames", [
+                    path for path in config["packageRules"][-1]["matchFileNames"]
+                    if path != f"{web}/mise.toml"
+                ], "Node.*ordered"),
                 ("npm.lockFileMaintenance", {"enabled": True}, "npm.*exact"),
                 ("npm.skipArtifactsUpdate", False, "npm.*exact"),
                 ("nodenv.includePaths", ["**/.node-version"], "nodenv.*exact"),
@@ -262,6 +280,11 @@ class GitHubGovernanceModuleContracts(unittest.TestCase):
                 validate_renovate_ownership(repo, dependabot, config)
 
             (repo / idiomatic).write_text("26.15.1\n", encoding="utf-8")
+            (repo / admission).write_text('{"engines":{"node":"26.12.1"}}\n', encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, "Node.*same exact"):
+                validate_renovate_ownership(repo, dependabot, config)
+            (repo / admission).write_text('{"engines":{"node":"26.15.1"}}\n', encoding="utf-8")
+
             subprocess.run(["git", "-C", str(repo), "rm", "--cached", "--", idiomatic],
                            check=True, stdout=subprocess.DEVNULL)
             with self.assertRaisesRegex(AssertionError, "Node.*tracked regular"):
