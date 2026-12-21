@@ -79,6 +79,10 @@ def test_a_zero_exit_without_a_payload_is_never_observed() -> None:
     if sys.platform.startswith("linux") or sys.platform == "win32":
         assert result["values"]["state"] == "UNKNOWN"
         assert result["facts"]["nativeObservation"] == "unknown"
+        replay = result["values"]["localDiagnosticReplay"]
+        assert replay["argv"] == result["values"]["nativeArgv"]
+        assert replay["identity"] == "same_local_caller" and not replay["nativeStderrIncluded"]
+        assert replay["env"]["MISE_AUTO_INSTALL"] == "false"
 
 
 def test_nonexistent_service_differs_from_loaded_oneshot() -> None:
@@ -98,3 +102,48 @@ def test_linux_system_receipt_uses_the_native_current_kernel() -> None:
     assert result["values"]["state"] == "OBSERVED"
     assert result["values"]["native"]["kernelRelease"] == platform.release()
     assert_bound(result)
+
+
+def test_same_argv_and_catalog_do_not_bind_a_changed_normalizer(tmp_path: Path) -> None:
+    source = ENTRY.read_text(encoding="utf-8")
+    mutation = source.replace('{"kernelRelease": release}', '{"kernelRelease": release.lower()}')
+    assert mutation != source
+    alternative = tmp_path / ENTRY.name
+    alternative.write_text(mutation, encoding="utf-8")
+    (tmp_path / "sources.json").write_bytes(ENTRY.with_name("sources.json").read_bytes())
+
+    def receipt(module: dict) -> dict:
+        function = module["observe"]
+        with patch.dict(function.__globals__, {
+            "capture": lambda argv: (0, "Upper-Kernel\n"),
+            "native_os": lambda: "linux", "scope": lambda: "wsl",
+        }):
+            return function("system", None)
+
+    initial = receipt(load())
+    changed = receipt(runpy.run_path(str(alternative)))
+    assert initial["values"]["nativeArgv"] == changed["values"]["nativeArgv"]
+    assert initial["values"]["claimBoundary"] == changed["values"]["claimBoundary"]
+    assert initial["values"]["native"] != changed["values"]["native"]
+    assert initial["binding"]["context"] == changed["binding"]["context"]
+    assert initial["binding"]["source"] != changed["binding"]["source"]
+
+
+def test_discovery_distinguishes_owner_checkout_from_monorepo(tmp_path: Path) -> None:
+    monorepo = load()["discover"]()["invocation"]
+    assert monorepo["argv"][-1] == "maintenance:readback"
+    assert Path(monorepo["cwd"]) == ROOT
+    assert monorepo["monorepo"]["argv"][-1] == "//platform/workstation:maintenance:readback"
+    assert Path(monorepo["monorepo"]["cwd"]) == ROOT.parents[1]
+
+    stage = tmp_path / "standalone"
+    inventory = stage / "inventory"
+    inventory.mkdir(parents=True)
+    alternative = inventory / ENTRY.name
+    alternative.write_bytes(ENTRY.read_bytes())
+    (inventory / "sources.json").write_bytes(ENTRY.with_name("sources.json").read_bytes())
+    isolated = runpy.run_path(str(alternative))["discover"]()["invocation"]
+    assert isolated["argv"][-1] == "maintenance:readback"
+    assert Path(isolated["cwd"]) == stage
+    assert isolated["monorepo"]["cwd"] is None
+    assert not isolated["monorepo"]["availableInThisCheckout"]

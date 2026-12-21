@@ -144,7 +144,7 @@
     },
     "hardware": {
       "windows": {
-        "readScope": "Current BIOS metadata and present display driver records.",
+        "readScope": "Current BIOS version. Present driver inspection is an explicit native follow-up.",
         "target": null,
         "next": [
           {"argv": ["pnputil.exe", "/enum-devices", "/connected", "/class", "Display", "/drivers"], "effects": ["read"], "requires": []}

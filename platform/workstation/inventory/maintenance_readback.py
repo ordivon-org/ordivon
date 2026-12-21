@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 SOURCES = Path(__file__).with_name("sources.json")
+IMPLEMENTATION_DIGEST = "sha256:" + hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 TASK = "//platform/workstation:maintenance:readback"
 CATEGORIES = ("system", "hardware", "toolchains", "configuration",
               "services", "storage", "compute", "network")
@@ -101,14 +102,11 @@ def probe_for(category: str, target: str | None) -> Probe | None:
         )
     if category == "hardware":
         return windows(
-            "$b=Get-CimInstance Win32_BIOS; "
-            "$p=@(Get-PnpDevice -PresentOnly -Class Display | Select-Object -ExpandProperty InstanceId); "
-            "$d=@(Get-CimInstance Win32_PnPSignedDriver -Filter \"DeviceClass='DISPLAY'\" "
-            "| Where-Object {$p -contains $_.DeviceID} "
-            "| Select-Object DriverVersion,IsSigned); "
-            "if ($null -ne $b) {@{biosVersion=$b.SMBIOSBIOSVersion;displayDrivers=$d} "
-            "| ConvertTo-Json -Depth 4 -Compress}",
-            "reported_bios_and_present_display_driver_metadata_not_functional_acceptance",
+            "$v=Get-ItemPropertyValue -LiteralPath "
+            "'Registry::HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\BIOS' "
+            "-Name BIOSVersion; if ($v) "
+            "{@{biosVersion=[string]$v} | ConvertTo-Json -Compress}",
+            "reported_bios_version_not_driver_binding_or_functional_acceptance",
         )
     if category == "compute":
         return windows(
@@ -207,14 +205,25 @@ def route(category: str, data: dict) -> dict:
 
 def discover() -> dict:
     data = manifest()
+    owner = Path(__file__).resolve().parents[1]
+    repo = (owner.parents[1] if (owner.name == "workstation" and owner.parent.name == "platform"
+                                and (owner.parents[1] / "mise.toml").is_file()) else None)
+    prefix = ["mise", "run", "--skip-tools", "--raw"]
+    observe_args = ["--", "--observe", "<category>"]
     return {
         "kind": "ordivon.workstation.maintenance-discovery", "schemaVersion": 1,
         "scope": scope(), "effects": ["read"],
         "invocation": {
-            "argv": ["mise", "run", "--skip-tools", TASK, "--", "--observe", "<category>"],
+            "argv": [*prefix, "maintenance:readback"],
+            "cwd": str(owner),
+            "cwdScope": "workstation_owner_root",
+            "observeArgs": observe_args,
             "directArgv": ["python", "-I", "-B", "inventory/maintenance_readback.py"],
             "requiredEnv": NO_INSTALL,
-            "cwd": "platform/workstation",
+            "monorepo": {"argv": [*prefix, TASK], "cwd": str(repo) if repo else None,
+                         "cwdScope": "ordivon_repository_root", "observeArgs": observe_args,
+                         "ownerRelativePath": "platform/workstation",
+                         "availableInThisCheckout": repo is not None},
         },
         "categories": [route(category, data) for category in CATEGORIES],
         "authorityGranted": False, "consumerAcceptanceEstablished": False,
@@ -268,15 +277,21 @@ def observe(category: str, target: str | None) -> dict:
     binding = {
         "owner": "workstation", "operation": "native.maintenance.observe",
         "subject": ":".join((scope(), category, target or "default")),
-        "source": digest([catalog, command, spec.claim if spec else None]),
+        "source": digest([IMPLEMENTATION_DIGEST, catalog, command, spec.claim if spec else None]),
         "context": digest([scope(), socket.gethostname(), str(Path.cwd()), account,
                            getattr(os, "geteuid", lambda: None)(), os.environ.get("PATH")]),
     }
+    replay = None
+    if state == "UNKNOWN" and command is not None:
+        replay = {"argv": command, "env": NO_INSTALL | {"LC_ALL": "C"},
+                  "cwd": str(Path.cwd()), "identity": "same_local_caller",
+                  "effects": ["read"], "nativeStderrIncluded": False}
     result = {
         "kind": "ordivon.interface-readback", "schemaVersion": 1, "binding": binding,
         "effects": ["read"], "facts": facts,
         "values": {**details, "scope": scope(), "state": state, "reasonCode": reason,
                    "nativeExitCode": code, "nativeArgv": command, "native": native,
+                   "localDiagnosticReplay": replay, "implementationDigest": IMPLEMENTATION_DIGEST,
                    "claimBoundary": spec.claim if spec else None,
                    "observedAt": datetime.now(UTC).isoformat(), "standing": facts["nativeObservation"]},
     }
