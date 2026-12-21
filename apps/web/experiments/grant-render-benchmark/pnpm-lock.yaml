@@ -167,8 +167,8 @@ importers:
   .:
     dependencies:
       '@solidjs/web':
-        specifier: 2.0.3
-        version: 2.0.3(solid-js@2.0.3)
+        specifier: 2.0.5
+        version: 2.0.5(solid-js@2.0.3)
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -181,7 +181,7 @@ importers:
     devDependencies:
       '@solidjs/vite-plugin':
         specifier: 3.0.1
-        version: 3.0.1(@solidjs/web@2.0.3(solid-js@2.0.3))(solid-js@2.0.3)(vite@8.3.5)
+        version: 3.0.1(@solidjs/web@2.0.5(solid-js@2.0.3))(solid-js@2.0.3)(vite@8.3.5)
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
@@ -543,11 +543,11 @@ packages:
       '@testing-library/jest-dom':
         optional: true
 
-  '@solidjs/web@2.0.3':
-    resolution: {integrity: sha512-XYl9JGOtQ8yJSZRnd6uC+5gYXsYvnIRNxhn89m+F1v6D4d4ZFdTJY2Lq/8XJ3YcjckkCrK/mNfd3kIiqqgnG7w==}
+  '@solidjs/web@2.0.5':
+    resolution: {integrity: sha512-Ko6SGud0TeytNFpho1jw4O86cUjZkSUdOqY8OR150LSzqTu8e5CsA1fWZdcSwrH9hmqM3Ky9wRr/E+yG+LiDrg==}
     engines: {node: '>=22.12.0'}
     peerDependencies:
-      solid-js: ^2.0.3
+      solid-js: ^2.0.5
 
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
@@ -1143,18 +1143,18 @@ snapshots:
 
   '@solidjs/signals@2.0.3': {}
 
-  '@solidjs/vite-plugin@3.0.1(@solidjs/web@2.0.3(solid-js@2.0.3))(solid-js@2.0.3)(vite@8.3.5)':
+  '@solidjs/vite-plugin@3.0.1(@solidjs/web@2.0.5(solid-js@2.0.3))(solid-js@2.0.3)(vite@8.3.5)':
     dependencies:
       '@ampproject/remapping': 2.3.0
       '@solidjs/compiler': 2.0.2
-      '@solidjs/web': 2.0.3(solid-js@2.0.3)
+      '@solidjs/web': 2.0.5(solid-js@2.0.3)
       magic-string: 0.30.21
       merge-anything: 5.1.7
       solid-js: 2.0.3
       vite: 8.3.5
       vitefu: 1.1.4(vite@8.3.5)
 
-  '@solidjs/web@2.0.3(solid-js@2.0.3)':
+  '@solidjs/web@2.0.5(solid-js@2.0.3)':
     dependencies:
       csstype: 3.2.4
       seroval: 1.8.2
