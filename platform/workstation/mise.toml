@@ -90,3 +90,7 @@ uv run --locked python -m pytest -o addopts= -q -s tests/test_backup_transition.
 
 [tasks.readback]
 run = "python -I -B inventory/dependency_readback.py"
+
+[tasks."maintenance:readback"]
+description = "Read-only Workstation maintenance discovery; set MISE_AUTO_INSTALL=false"
+run = "python -I -B inventory/maintenance_readback.py"

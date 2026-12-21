@@ -123,5 +123,140 @@
     "global_health",
     "network_provider_meaning",
     "domain_success"
-  ]
+  ],
+  "maintenance": {
+    "system": {
+      "windows": {
+        "readScope": "Current Windows build from CIM; no update scan.",
+        "target": null,
+        "next": [
+          {"argv": ["explorer.exe", "ms-settings:windowsupdate"], "effects": ["interactive"], "requires": ["operator-selected-update"]}
+        ]
+      },
+      "linux": {
+        "readScope": "Current kernel; not an available-update claim.",
+        "target": null,
+        "next": [
+          {"argv": ["checkupdates"], "effects": ["network", "scratch-db-write"], "requires": ["explicit-refresh"]},
+          {"argv": ["pacman", "-Syu"], "effects": ["network", "system-package-write"], "requires": ["administrative-authority", "approved-system-transaction"]}
+        ]
+      }
+    },
+    "hardware": {
+      "windows": {
+        "readScope": "Current BIOS metadata and present display driver records.",
+        "target": null,
+        "next": [
+          {"argv": ["pnputil.exe", "/enum-devices", "/connected", "/class", "Display", "/drivers"], "effects": ["read"], "requires": []}
+        ]
+      },
+      "linux": {
+        "readScope": "WSL does not establish the Windows host driver or firmware version.",
+        "target": null,
+        "next": [
+          {"argv": ["pnputil.exe", "/enum-devices", "/connected", "/class", "Display", "/drivers"], "effects": ["read"], "requires": ["windows-host-execution"]}
+        ]
+      }
+    },
+    "toolchains": {
+      "windows": {
+        "readScope": "Current project mise selection, separate from execution and lock acceptance.",
+        "target": null,
+        "next": [
+          {"argv": ["mise", "which", "<tool>"], "effects": ["read"], "requires": ["named-tool", "auto-install-disabled"]},
+          {"argv": ["uv", "sync", "--locked", "--offline", "--check"], "effects": ["read"], "requires": ["exact-owner-project", "native-uv"]}
+        ]
+      },
+      "linux": {
+        "readScope": "Current project mise selection, separate from execution and lock acceptance.",
+        "target": null,
+        "next": [
+          {"argv": ["mise", "which", "<tool>"], "effects": ["read"], "requires": ["named-tool", "auto-install-disabled"]},
+          {"argv": ["uv", "sync", "--locked", "--offline", "--check"], "effects": ["read"], "requires": ["exact-owner-project", "native-uv"]}
+        ]
+      }
+    },
+    "configuration": {
+      "windows": {
+        "readScope": "No configuration is selected. A DSC result is scoped to its resources.",
+        "target": "approved DSC configuration",
+        "next": [
+          {"argv": ["dsc", "config", "test", "-f", "<approved-config>", "-o", "json"], "effects": ["read"], "requires": ["explicit-config", "approved-read-only-resources"]}
+        ]
+      },
+      "linux": {
+        "readScope": "A configuration result must bind to a particular owner declaration.",
+        "target": "approved unit configuration",
+        "next": [
+          {"argv": ["systemd-analyze", "verify", "<approved-unit-file>"], "effects": ["read"], "requires": ["explicit-unit-file"]}
+        ]
+      }
+    },
+    "services": {
+      "windows": {
+        "readScope": "One SCM service under the calling principal.",
+        "target": "exact SCM service name",
+        "next": [
+          {"argv": ["Get-ScheduledTaskInfo", "-TaskName", "<name>", "-TaskPath", "<path>"], "effects": ["read"], "requires": ["PowerShell", "named-task"]},
+          {"argv": ["Restart-Service", "-Name", "<service>"], "effects": ["service-restart"], "requires": ["native-service-authority", "approved-service"]}
+        ]
+      },
+      "linux": {
+        "readScope": "One systemd unit under the calling principal.",
+        "target": "exact systemd unit name",
+        "next": [
+          {"argv": ["systemctl", "show", "--property=LoadState,ActiveState,SubState,Result", "--", "<unit>"], "effects": ["read"], "requires": ["named-system-unit"]},
+          {"argv": ["systemctl", "restart", "--", "<unit>"], "effects": ["service-restart"], "requires": ["native-unit-authority", "approved-unit"]}
+        ]
+      }
+    },
+    "storage": {
+      "windows": {
+        "readScope": "One Windows volume, system volume unless specified. Not VHDX allocation.",
+        "target": "optional Windows volume letter",
+        "next": [
+          {"argv": ["Get-Volume", "-DriveLetter", "<letter>"], "effects": ["read"], "requires": ["PowerShell", "named-volume"]}
+        ]
+      },
+      "linux": {
+        "readScope": "Guest root filesystem only. Not Windows capacity or VHDX allocation.",
+        "target": null,
+        "next": [
+          {"argv": ["findmnt", "--json", "--target", "/"], "effects": ["read"], "requires": []}
+        ]
+      }
+    },
+    "compute": {
+      "windows": {
+        "readScope": "Point-in-time host memory, not a diagnosis or pressure measurement.",
+        "target": null,
+        "next": [
+          {"argv": ["Get-CimInstance", "Win32_PerfFormattedData_PerfOS_Memory"], "effects": ["read"], "requires": ["PowerShell"]}
+        ]
+      },
+      "linux": {
+        "readScope": "Point-in-time guest memory. Do not add to host availability.",
+        "target": null,
+        "next": [
+          {"argv": ["cat", "/proc/pressure/memory"], "effects": ["read"], "requires": []}
+        ]
+      }
+    },
+    "network": {
+      "windows": {
+        "readScope": "Local adapter states only; no remote probe by default.",
+        "target": null,
+        "next": [
+          {"argv": ["Test-NetConnection", "-ComputerName", "<host>", "-Port", "<port>"], "effects": ["network"], "requires": ["PowerShell", "explicit-approved-destination"]}
+        ]
+      },
+      "linux": {
+        "readScope": "Link states in this namespace only; no remote probe by default.",
+        "target": null,
+        "next": [
+          {"argv": ["curl", "--head", "--max-time", "5", "--", "<url>"], "effects": ["network"], "requires": ["explicit-approved-destination"]}
+        ]
+      }
+    }
+  }
 }
