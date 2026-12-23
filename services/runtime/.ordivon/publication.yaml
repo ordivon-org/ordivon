@@ -1,10 +1,10 @@
 schemaVersion: 1
 kind: ordivon.repository-publication
-repository: ordivon-org/ordivon-runtime
+repository: ordivon-org/ordivon
 visibilityPolicy: public-by-default
 currentRemoteStanding: PUBLIC_NATIVE
 prePublicationGateRequired: true
-organizationPolicy: https://github.com/ordivon-org/.github/blob/main/PUBLICATION_POLICY.md
+organizationPolicy: https://github.com/ordivon-org/ordivon/blob/main/CONTRIBUTING.md#ground-rules
 privateOrEmbargoedExceptions:
   - live-secrets-and-authentication-material
   - raw-or-linkable-personal-data
@@ -13,6 +13,7 @@ privateOrEmbargoedExceptions:
   - responsible-disclosure-security-material
   - patent-sensitive-work-before-publication-decision
   - operational-details-whose-disclosure-creates-unnecessary-risk
+# Historical audit of the standalone component, not a monorepo audit.
 lastAuditedBaseRevision: 853266ea75430b9f8dd142bd40df0811cda9a2d8
 publicationBoundary:
   includes:

@@ -10,7 +10,7 @@ edition = "2021"
 license = "Apache-2.0"
 version = "0.3.11"
 rust-version = "1.95"
-repository = "https://github.com/zycxfyh/ordivon-runtime"
+repository = "https://github.com/ordivon-org/ordivon"
 homepage = "https://ordivon.com"
 
 [workspace.dependencies]

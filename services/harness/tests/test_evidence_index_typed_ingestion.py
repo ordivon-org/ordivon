@@ -706,6 +706,35 @@ class EvidenceIndexTypedIngestionTests(unittest.TestCase):
         finally:
             check_evidence._historical_source_checkout.cache_clear()
 
+    def test_cold_fetch_selects_pinned_source_instead_of_remote_head(self) -> None:
+        from unittest.mock import patch
+
+        # Neither a local copy of the historical graph nor network is required.
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "carrier"
+            subprocess.run(["git", "init", "-q", str(source)], check=True)
+
+            def git(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                    cwd=source, text=True,
+                ).strip()
+
+            package = source / "src/ordivon_harness"
+            package.mkdir(parents=True)
+            (package / "__init__.py").touch()
+            git("add", "src")
+            git("commit", "-qm", "source")
+            cut = git("rev-parse", "HEAD")
+            git("commit", "--allow-empty", "-qm", "unrelated tip")
+            destination = Path(tmp) / "cold"
+            with (
+                patch.object(check_evidence, "_HARNESS_ORIGINAL_SOURCE_REPO", str(source)),
+                patch.object(check_evidence, "_HARNESS_ORIGINAL_SOURCE_CUT", cut),
+            ):
+                self.assertTrue(check_evidence._pinned_original_source_graph(destination, remote=True))
+            self.assertEqual(git("-C", str(destination), "rev-parse", "HEAD"), cut)
+
     def test_unrelated_monorepo_git_cut_cannot_impersonate_original_source_offline(self) -> None:
         from unittest.mock import patch
 
@@ -755,7 +784,7 @@ class EvidenceIndexTypedIngestionTests(unittest.TestCase):
             with patch.object(
                 check_evidence.subprocess, "run", side_effect=inject_shallow_boundary
             ):
-                accepted = check_evidence._local_pinned_original_source_graph(destination)
+                accepted = check_evidence._pinned_original_source_graph(destination)
             self.assertEqual(inserted, [destination])
             self.assertFalse(accepted, "shallow original graph cannot prove its full ancestors")
 

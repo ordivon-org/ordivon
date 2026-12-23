@@ -70,7 +70,7 @@
     },
     {
       "parameters": {
-        "url": "https://api.github.com/repos/ordivon-org/ordivon-runtime/issues/72",
+        "url": "https://api.github.com/repos/ordivon-org/ordivon/issues/3288",
         "options": {
           "timeout": 10000
         }
@@ -88,7 +88,7 @@
       "parameters": {
         "mode": "runOnceForAllItems",
         "language": "javaScript",
-        "jsCode": "const issue = $input.first().json;\nconst event = $('Validate Distribution Event').first().json;\nif (issue.number !== 72 || !issue.id || !issue.node_id) throw new Error('GitHub readback identity mismatch');\nreturn [{ json: { specversion: '1.0', id: `${event.id}:n8n-readback`, source: 'urn:ordivon:integration:n8n', type: 'io.ordivon.integration.distribution.readback.v1', subject: event.id, time: new Date().toISOString(), datacontenttype: 'application/json', correlationid: event.id, data: { admissionAction: event.data.decision.action, requestedEffect: event.data.intent?.effectName ?? null, provider: 'github', providerCalled: true, externalMethod: 'GET', observedObject: { kind: 'issue', number: issue.number, id: issue.id, nodeId: issue.node_id, state: issue.state }, externalEffectPerformed: false } } }];"
+        "jsCode": "const issue = $input.first().json;\nconst event = $('Validate Distribution Event').first().json;\nif (issue.number !== 3288 || issue.id !== 6894862310 || issue.node_id !== 'I_kwDOUj5xYs8AAAABmvc_5g' || issue.pull_request) throw new Error('GitHub readback identity mismatch');\nreturn [{ json: { specversion: '1.0', id: `${event.id}:n8n-readback`, source: 'urn:ordivon:integration:n8n', type: 'io.ordivon.integration.distribution.readback.v1', subject: event.id, time: new Date().toISOString(), datacontenttype: 'application/json', correlationid: event.id, data: { admissionAction: event.data.decision.action, requestedEffect: event.data.intent?.effectName ?? null, provider: 'github', providerCalled: true, externalMethod: 'GET', observedObject: { kind: 'issue', number: issue.number, id: issue.id, nodeId: issue.node_id, state: issue.state }, externalEffectPerformed: false } } }];"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,

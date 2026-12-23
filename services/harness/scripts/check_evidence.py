@@ -37,7 +37,7 @@ _HARNESS_HISTORICAL_IMPORT = "a548b7884bd8981548ff63e8976e484501ee0c52"
 # Pinned native Git witness from the ORIGINAL independent Harness repository.
 # The old source tree is not a monorepo ancestor; never fetch mutable HEAD as
 # an authority substitute, and never use this historical proof as CURRENT.
-_HARNESS_ORIGINAL_SOURCE_REPO = "https://github.com/ordivon-org/ordivon-harness.git"
+_HARNESS_ORIGINAL_SOURCE_REPO = "https://github.com/ordivon-org/ordivon.git"
 _HARNESS_ORIGINAL_SOURCE_CUT = "62ebeb00728ea0b16bbf644734b8928438ff7cd1"
 _INDEX_REVISION_HINT_FIELDS = (
     "implementationSourceRevision",
@@ -461,8 +461,8 @@ def _original_source_git_environment() -> dict[str, str]:
     }
 
 
-def _local_pinned_original_source_graph(directory: Path) -> bool:
-    """Build an isolated, complete original Git DAG from pinned local objects.
+def _pinned_original_source_graph(directory: Path, *, remote: bool = False) -> bool:
+    """Build an isolated, complete original Git DAG from the exact source cut.
 
     This does NOT turn a monorepo ancestry check into a source proof. Git
     transfers exactly the hardcoded original *commit object* (including its
@@ -473,13 +473,40 @@ def _local_pinned_original_source_graph(directory: Path) -> bool:
     environment = _original_source_git_environment()
     environment["GIT_NO_LAZY_FETCH"] = "1"
     try:
-        source = subprocess.check_output(
+        # The monorepo carries the original objects, but its HEAD has a
+        # different root. Fetch only the pinned commit, even on cold CI.
+        source = _HARNESS_ORIGINAL_SOURCE_REPO if remote else subprocess.check_output(
             ["git", "--no-replace-objects", "rev-parse", "--show-toplevel"],
             cwd=ROOT,
             env=environment,
             text=True,
             timeout=12,
         ).strip()
+        subprocess.run(
+            ["git", "init", "--bare", "-q", str(directory)],
+            env=environment,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=12,
+        )
+        subprocess.run(
+            [
+                "git",
+                *([] if remote else ["-c", "protocol.file.allow=always"]),
+                "fetch",
+                "--no-tags",
+                "--quiet",
+                source,
+                _HARNESS_ORIGINAL_SOURCE_CUT,
+            ],
+            cwd=directory,
+            env=environment,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=110 if remote else 70,
+        )
         subprocess.run(
             [
                 "git",
@@ -488,7 +515,7 @@ def _local_pinned_original_source_graph(directory: Path) -> bool:
                 "-e",
                 f"{_HARNESS_ORIGINAL_SOURCE_CUT}^{{tree}}",
             ],
-            cwd=source,
+            cwd=directory,
             env=environment,
             check=True,
             stdout=subprocess.DEVNULL,
@@ -505,7 +532,7 @@ def _local_pinned_original_source_graph(directory: Path) -> bool:
                 "-e",
                 f"{_HARNESS_ORIGINAL_SOURCE_CUT}:src/ordivon_harness",
             ],
-            cwd=source,
+            cwd=directory,
             env=environment,
             check=True,
             stdout=subprocess.DEVNULL,
@@ -520,7 +547,7 @@ def _local_pinned_original_source_graph(directory: Path) -> bool:
                 "-e",
                 f"{_HARNESS_ORIGINAL_SOURCE_CUT}:services/harness/src/ordivon_harness",
             ],
-            cwd=source,
+            cwd=directory,
             env=environment,
             check=False,
             stdout=subprocess.DEVNULL,
@@ -529,32 +556,6 @@ def _local_pinned_original_source_graph(directory: Path) -> bool:
         )
         if imported.returncode == 0:
             raise ValueError("pinned original source is a monorepo-root object")
-        subprocess.run(
-            ["git", "init", "--bare", "-q", str(directory)],
-            env=environment,
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            timeout=12,
-        )
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                "protocol.file.allow=always",
-                "fetch",
-                "--no-tags",
-                "--quiet",
-                source,
-                _HARNESS_ORIGINAL_SOURCE_CUT,
-            ],
-            cwd=directory,
-            env=environment,
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            timeout=70,
-        )
         subprocess.run(
             ["git", "update-ref", "refs/heads/pinned-original", _HARNESS_ORIGINAL_SOURCE_CUT],
             cwd=directory,
@@ -609,8 +610,8 @@ def _local_pinned_original_source_graph(directory: Path) -> bool:
             raise ValueError("pinned original Git DAG has an unqualified shallow boundary")
         return True
     except OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError:
-        # A missing/incomplete local *original* graph is not permission to
-        # substitute a monorepo commit. Retain remote pinned-source fallback.
+        if remote:
+            raise
         return False
 
 
@@ -619,28 +620,9 @@ def _historical_source_checkout() -> Path:
     """Read-only native Git snapshot. Missing original source is NOT a PASS."""
     directory = Path(tempfile.mkdtemp(prefix="ordivon-harness-historical-git-"))
     try:
-        if not _local_pinned_original_source_graph(directory):
-            # An unavailable immutable local original-DAG object graph must
-            # not produce false acceptance. Fall back to the existing remote
-            # original-source origin and *same* exact commit identity.
+        if not _pinned_original_source_graph(directory):
             shutil.rmtree(directory)
-            subprocess.run(
-                [
-                    "git",
-                    "-c",
-                    "protocol.version=2",
-                    "clone",
-                    "--filter=blob:none",
-                    "--single-branch",
-                    "--no-checkout",
-                    _HARNESS_ORIGINAL_SOURCE_REPO,
-                    str(directory),
-                ],
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                timeout=110,
-            )
+            _pinned_original_source_graph(directory, remote=True)
         observed = subprocess.check_output(
             ["git", "--no-replace-objects", "rev-parse", "HEAD"],
             cwd=directory,

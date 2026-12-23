@@ -38,7 +38,7 @@ import json
 b=json.load(open('/tmp/n8n-dist-blocked.json'));r=json.load(open('/tmp/n8n-dist-readback.json'))
 assert b['data']['providerCalled'] is False and b['data']['externalEffectPerformed'] is False
 assert r['data']['providerCalled'] is True and r['data']['externalMethod']=='GET' and r['data']['externalEffectPerformed'] is False
-assert r['data']['observedObject']['number']==72
+assert r['data']['observedObject']['number']==3288
 print('PASS blocked branch omitted provider node; readback branch executed GitHub GET only')
 PY
 printf 'blockedExecutionId=%s readbackExecutionId=%s\n' "$BLOCK" "$READ"

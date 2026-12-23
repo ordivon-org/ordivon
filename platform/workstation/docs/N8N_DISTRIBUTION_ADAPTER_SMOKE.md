@@ -18,7 +18,7 @@ The workflow implementation ID is `ordivon-dist-adapter-smoke-v1`; domain contra
 
 An Artifact-backed Distribution decision with `artifact_release_not_ready` is routed to `Build Blocked Result`. The persisted n8n execution must not contain `GitHub Provider Readback`. The result reports `providerCalled=false` and `externalEffectPerformed=false`.
 
-The positive branch is deliberately read-only. `preflight_ready` causes a GitHub public `GET` of the already-existing `ordivon-runtime` issue 72. The result reports `providerCalled=true`, `externalMethod=GET`, and still `externalEffectPerformed=false`.
+The positive branch is deliberately read-only. `preflight_ready` causes a GitHub public `GET` of [Ordivon issue #3288](https://github.com/ordivon-org/ordivon/issues/3288). Both the workflow and its caller verify the issue number, numeric ID and node ID. The result reports `providerCalled=true`, `externalMethod=GET`, and still `externalEffectPerformed=false`.
 
 This proves branching and provider reachability only. It does **not** implement or authorize GitHub release creation, issue creation, upload, mutation, or any other provider write.
 
@@ -33,4 +33,4 @@ See [N8N_SERVICE.md](N8N_SERVICE.md).
 - invocation: `scripts/invoke-n8n-distribution-adapter-smoke.py`
 - persisted-execution acceptance: `scripts/accept-n8n-distribution-adapter-smoke.sh`
 
-The acceptance script uses the real Distribution R7 development Artifact intent by default only as a negative input. Distribution remains the owner of admission semantics; Operations/n8n only consumes its result.
+The acceptance script uses the real Distribution R7 development Artifact intent by default only as a negative input. Its historical carrier account is never used to select a URL or authorize a write. Distribution remains the owner of admission semantics; Operations/n8n only consumes its result.

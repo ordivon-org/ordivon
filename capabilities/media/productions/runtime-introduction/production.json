@@ -13,7 +13,7 @@
   "sourceBindings": [
     {
       "id": "runtime",
-      "repository": "https://github.com/zycxfyh/ordivon-runtime",
+      "repository": "https://github.com/ordivon-org/ordivon",
       "revision": "5dd206c74a2b9151fb0a87579ba2200aaf892633",
       "role": "product-facts-and-executable-demonstration"
     }

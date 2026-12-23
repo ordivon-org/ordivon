@@ -18,9 +18,8 @@ Media does **not** own the underlying domain truth being mediated.
 ## Current source authority and historical Media project
 
 The active source repository for Media is `ordivon-org/ordivon`, with this owner at
-`capabilities/media/`. The former standalone repository
-`ordivon-org/ordivon-media` is **archived and read-only**; it is a historical
-source carrier, not a second live release target. Within this owner, the canonical
+`capabilities/media/`. The standalone repository was deleted. Historical
+publication records preserve the original source identities. The canonical
 research navigation root remains `research/media/`.
 
 The earlier Studio-to-Media project inversion is historical. It established

@@ -1,7 +1,7 @@
 schema_version: 1
 id: ordivon-runtime
 name: Ordivon Runtime
-repository: https://github.com/zycxfyh/ordivon-runtime
+repository: https://github.com/ordivon-org/ordivon
 kind: engineering
 default_profiles:
   - engineering
@@ -28,5 +28,5 @@ managed_paths:
 enforcement: strict
 maintainers:
   - zycxfyh
-public_projection: ordivon-web
+public_projection: apps/web
 description: Trusted-local effect execution, evidence, cancellation, reconciliation, and recovery.
