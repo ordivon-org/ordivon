@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-number=72
-expected_id=5036001838
-expected_node='I_kwDOSEmM188AAAABLCtKLg'
+number=3288
+expected_id=6894862310
+expected_node='I_kwDOUj5xYs8AAAABmvc_5g'
 body="$(mktemp)"
 trap 'rm -f "$body"' EXIT
-gh api "repos/ordivon-org/ordivon-runtime/issues/$number" > "$body"
+gh api "repos/ordivon-org/ordivon/issues/$number" > "$body"
 actual_id="$(jq -r '.id' "$body")"
 actual_node="$(jq -r '.node_id' "$body")"
 actual_number="$(jq -r '.number' "$body")"

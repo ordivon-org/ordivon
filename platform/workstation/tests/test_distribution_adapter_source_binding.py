@@ -54,3 +54,34 @@ def test_r7_readback_event_does_not_fabricate_provider_authority() -> None:
     assert event["data"]["decision"]["action"] == "preflight_ready"
     assert event["data"]["decision"]["externalEffectPerformed"] is False
     assert event["data"]["intent"]["effectName"] == "provider_readback"
+
+
+def test_github_readback_rejects_substituted_issue_identity() -> None:
+    import json
+    import subprocess
+
+    workflow = ROOT / "n8n/workflows/ordivon-distribution-adapter-smoke-v1.json"
+    params = {n["name"]: n["parameters"] for n in json.loads(workflow.read_text())["nodes"]}
+    request = params["GitHub Provider Readback"]
+    assert request.get("method", "GET") == "GET"
+    assert request["url"] == "https://api.github.com/repos/ordivon-org/ordivon/issues/3288"
+    # Exercise the shipped Code node with n8n's two input lookups.
+    subprocess.run(
+        [
+            "node",
+            "-e",
+            """
+            const assert = require('node:assert/strict');
+            const build = new Function('$input', '$', process.argv[1]);
+            const item = json => ({first: () => ({json})});
+            const event = {id: 'probe', data: {decision: {action: 'preflight_ready'}}};
+            const issue = {number: 3288, id: 6894862310, node_id: 'I_kwDOUj5xYs8AAAABmvc_5g'};
+            const run = patch => build(item({...issue, ...patch}), () => item(event));
+            assert.equal(run({})[0].json.data.observedObject.nodeId, issue.node_id);
+            for (const patch of [{number: 1}, {id: 1}, {node_id: 'wrong'}, {pull_request: {}}])
+                assert.throws(() => run(patch), /identity mismatch/);
+            """,
+            params["Build Provider Readback Result"]["jsCode"],
+        ],
+        check=True,
+    )

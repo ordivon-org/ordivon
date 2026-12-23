@@ -23,7 +23,7 @@ def main():
     validate('distribution-admission-data.schema.json',admission)
     blocked={'admissionAction':'artifact_release_not_ready','provider':'github','providerCalled':False,'externalEffectPerformed':False,'reason':'blocked'}
     validate('distribution-integration-result-data.schema.json',blocked)
-    readback={'admissionAction':'preflight_ready','provider':'github','providerCalled':True,'externalEffectPerformed':False,'externalMethod':'GET','observedObject':{'number':72}}
+    readback={'admissionAction':'preflight_ready','provider':'github','providerCalled':True,'externalEffectPerformed':False,'externalMethod':'GET','observedObject':{'number':3288}}
     validate('distribution-integration-result-data.schema.json',readback)
     for bad in ({**blocked,'externalEffectPerformed':True},{**readback,'externalEffectPerformed':True}):
         try:validate('distribution-integration-result-data.schema.json',bad)

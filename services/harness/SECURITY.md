@@ -6,7 +6,7 @@ Do not open a public Issue, Discussion or pull request for a suspected vulnerabi
 
 Use GitHub private vulnerability reporting:
 
-- `https://github.com/zycxfyh/ordivon-harness/security/advisories/new`
+- `https://github.com/ordivon-org/ordivon/security/advisories/new`
 
 Include the affected Harness, Host, Protocol and Runtime revisions; Provider adapter; reproduction steps; expected and observed authority boundaries; persisted-state impact; and whether credentials, prompts, source, Tool effects, Provider Calls or Runtime Jobs may be exposed.
 

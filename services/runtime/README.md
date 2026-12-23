@@ -214,9 +214,11 @@ Read [`CONTRIBUTING.md`](CONTRIBUTING.md). A change must identify an observed fa
 
 ## Project family
 
-- [Public project directory](https://ordivon.com/projects) — reader-facing role, maturity, and next steps.
-- Current project-family migration/classification is maintained in Ordivon Next; until that repository has a public source URL, use the public project directory above plus owner-native repositories as authority.
-- Related owners: `ordivon-host-v2` preserves current work-management state locally; [Ordivon Harness](https://github.com/ordivon-org/ordivon-harness) owns bounded Agent Runs. Host v1 is archived historical source, not a Runtime dependency.
+The [Ordivon monorepo](https://github.com/ordivon-org/ordivon) contains
+[Runtime](https://github.com/ordivon-org/ordivon/tree/main/services/runtime),
+[Host](https://github.com/ordivon-org/ordivon/tree/main/services/host) and
+[Harness](https://github.com/ordivon-org/ordivon/tree/main/services/harness).
+Host maintains work state and Harness owns bounded Agent Runs.
 
 ## License
 

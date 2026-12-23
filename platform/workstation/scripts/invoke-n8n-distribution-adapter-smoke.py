@@ -36,6 +36,10 @@ def main()->int:
         if result.get('type')!='io.ordivon.integration.distribution.blocked.v1' or data.get('providerCalled') is not False: raise RuntimeError(f'bad blocked result: {result!r}')
     else:
         if result.get('type')!='io.ordivon.integration.distribution.readback.v1' or data.get('providerCalled') is not True or data.get('externalMethod')!='GET': raise RuntimeError(f'bad readback result: {result!r}')
-        if (data.get('observedObject') or {}).get('number')!=72: raise RuntimeError('unexpected GitHub readback object')
+        observed = data.get('observedObject') or {}
+        if (observed.get('kind'), observed.get('number'), observed.get('id'), observed.get('nodeId')) != (
+            'issue', 3288, 6894862310, 'I_kwDOUj5xYs8AAAABmvc_5g'
+        ):
+            raise RuntimeError('unexpected GitHub readback object')
     print(json.dumps(result,indent=2 if a.pretty else None,sort_keys=True));return 0
 if __name__=='__main__':raise SystemExit(main())

@@ -32,6 +32,6 @@ The footage is a deterministic **receipt-derived explanation**, not an impersona
 
 The historic demonstration concerns owner-trusted local execution. It does **not** prove hostile-code isolation, semantic task completion, distributed scheduling, or exactly-once effects against arbitrary external systems. An identified Job cannot by itself guarantee that a financial transfer or other third-party effect is safe to repeat.
 
-**Source:** Ordivon canonical monorepo, and historical Runtime binding from repository zycxfyh/ordivon-runtime at revision 5dd206c74a2b9151fb0a87579ba2200aaf892633.
+**Source:** [Historical Runtime revision 5dd206c74a2b9151fb0a87579ba2200aaf892633](https://github.com/ordivon-org/ordivon/commit/5dd206c74a2b9151fb0a87579ba2200aaf892633).
 
 **What is verified:** artifact bytes, full decoding, subtitle timing, and publication access are technical facts. No claim of human comprehension, popularity, voice preference or commercial effectiveness follows from those tests.
