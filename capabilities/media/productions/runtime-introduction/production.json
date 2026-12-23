@@ -72,7 +72,7 @@
       "status": "approved",
       "profile": "web-en",
       "outputCarrier": "publish/runtime-introduction-en.md",
-      "blobDigest": "sha256:2eb4045c5140d93799c496ef65dc76aa7e36845b1b11413794d16055f1dc8a55"
+      "blobDigest": "sha256:397af2d4cf836fdd83b79459d0549026b35a6bce78ef300f9ff63deea6e599cb"
     },
     {
       "id": "runtime-film-en-landscape",
