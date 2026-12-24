@@ -358,3 +358,21 @@ tests:
       - expr: 'ALERTS{job="blackbox-vpn-pypi",alertstate="firing",alertname=~"NetworkVPNPyPIUnavailable|NetworkConsumerEvidenceMissing|NetworkConsumerLatencyHigh"}'
         eval_time: 4m
         exp_samples: *pypi_missing
+
+  - name: observation recording excludes Windows lanes in a unified collector
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-fixture",instance="fixture-wsl"}'
+        values: '1x4'
+      - series: 'probe_duration_seconds{job="blackbox-fixture",instance="fixture-wsl"}'
+        values: '2x4'
+      - series: 'probe_success{job="network-fixture",instance="fixture-windows",lane="native"}'
+        values: '1x4'
+      - series: 'probe_duration_seconds{job="network-fixture",instance="fixture-windows",lane="native"}'
+        values: '9x4'
+    promql_expr_test:
+      - expr: 'network:probe_observed_duration_seconds'
+        eval_time: 4m
+        exp_samples:
+          - labels: 'network:probe_observed_duration_seconds{job="blackbox-fixture",instance="fixture-wsl"}'
+            value: 2

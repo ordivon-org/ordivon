@@ -257,28 +257,56 @@ def test_correlated_outage_can_try_allowed_history_even_without_kernel_endpoint(
     assert "/usr/bin/curl" in calls
 
 
-def test_raw_failure_gate_queries_one_prometheus_range_vector_not_replayed_steps(monkeypatch):
+def test_raw_failure_gate_queries_exact_job_range_vectors_not_replayed_steps(monkeypatch):
     from urllib.parse import urlsplit,parse_qs
     import io,json
     now=t()
     calls=[]
     class Wire:
+        def __init__(self, job): self.job=job
         def __enter__(self):return io.BytesIO(json.dumps({"status":"success","data":{
-          "resultType":"matrix","result":[{"metric":{"job":history.JOBS[0]},
+          "resultType":"matrix","result":[{"metric":{"job":self.job},
           "values":[[now.timestamp()-90,"0"],[now.timestamp()-30,"0"]]}]}}).encode())
         def __exit__(self,*args):return False
     def fake_urlopen(url,timeout):
-        calls.append(url)
-        return Wire()
+        calls.append((url,timeout))
+        q=parse_qs(urlsplit(url).query)["query"][0]
+        job=next(j for j in history.JOBS if f'job="{j}"' in q)
+        return Wire(job)
     monkeypatch.setattr(history,"urlopen",fake_urlopen)
     rows=history.http_raw_samples("probe_success",now)
-    assert rows[0]["values"][-1][1]=="0"
-    assert len(calls)==1
-    parsed=urlsplit(calls[0])
-    assert parsed.path.endswith("/api/v1/query")
-    q=parse_qs(parsed.query)["query"][0]
-    assert "probe_success{" in q and q.endswith("[7m]")
-    assert "/query_range" not in calls[0]
+    assert [r["metric"]["job"] for r in rows]==list(history.JOBS)
+    assert all(row["values"][-1][1]=="0" for row in rows)
+    assert len(calls)==3
+    for j,(url,timeout) in zip(history.JOBS,calls):
+        parsed=urlsplit(url)
+        q=parse_qs(parsed.query)
+        assert parsed.path.endswith("/api/v1/query")
+        assert q["query"]==[f'probe_success{{job="{j}"}}[7m]']
+        assert q["time"]==[str(now.timestamp())]
+        assert 0 < timeout <= history.RAW_SAMPLE_TIMEOUT
+        assert "/query_range" not in url
+
+
+def test_exact_job_bridge_failure_never_returns_partial_evidence(monkeypatch):
+    from urllib.parse import urlsplit,parse_qs
+    import io,json
+    class Wire:
+        def __init__(self, job):self.job=job
+        def __enter__(self):
+            return io.BytesIO(json.dumps({"status":"success","data":{"resultType":"matrix",
+              "result":[{"metric":{"job":self.job},"values":[]}]}}).encode())
+        def __exit__(self,*args):return False
+    calls=[]
+    def fake_urlopen(url,timeout):
+        calls.append(url)
+        # After a valid first lane, a mismatched second lane must not yield partial evidence.
+        q=parse_qs(urlsplit(url).query)["query"][0]
+        return Wire(history.JOBS[0])
+    monkeypatch.setattr(history,"urlopen",fake_urlopen)
+    with pytest.raises(ValueError, match="source differs"):
+        history.http_raw_samples("probe_success",t())
+    assert len(calls)==2
 
 
 
@@ -581,12 +609,14 @@ def test_history_reads_original_range_vector_not_evaluation_grid(monkeypatch):
         return Wire()
     monkeypatch.setattr(history,"urlopen",fake_urlopen)
     assert history.http_query("probe_success",start,t()) == []
-    assert len(calls) == 1
-    parsed = urlsplit(calls[0])
-    assert parsed.path.endswith("/api/v1/query")
-    q = parse_qs(parsed.query)
-    assert "step" not in q and "time" in q
-    assert q["query"][0].endswith("s]")
+    assert len(calls) == len(history.JOBS)
+    for job, url in zip(history.JOBS, calls):
+        parsed = urlsplit(url)
+        assert parsed.path.endswith("/api/v1/query")
+        q = parse_qs(parsed.query)
+        assert "step" not in q and "time" in q
+        assert q["query"][0].startswith(f'probe_success{{job="{job}"}}[')
+        assert q["query"][0].endswith("s]")
 
 def test_historical_pairing_preserves_identity_and_exact_scrape_coordinates():
     start = t() - timedelta(hours=1)
@@ -722,3 +752,14 @@ def test_recovery_requires_aligned_post_readback_samples_from_all_outage_lanes(
         return rows
     monkeypatch.setattr(history, "http_raw_samples", raw)
     assert history.recovery_lane_sample(after, now) == expected
+
+
+def test_native_prometheus_source_is_explicit_and_loopback_only(monkeypatch):
+    monkeypatch.delenv(history.PROMETHEUS_PORT_ENV, raising=False)
+    assert history.prometheus_endpoint() == "http://127.0.0.1:29090"
+    monkeypatch.setenv(history.PROMETHEUS_PORT_ENV, "39090")
+    assert history.prometheus_endpoint() == "http://127.0.0.1:39090"
+    for invalid in ("", "29091", "39090/path", "https://example.invalid"):
+        monkeypatch.setenv(history.PROMETHEUS_PORT_ENV, invalid)
+        with pytest.raises(ValueError):
+            history.prometheus_endpoint()
