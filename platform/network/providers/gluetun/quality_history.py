@@ -11,11 +11,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
 import math
+import os
 from pathlib import Path
 import re
 import statistics
 import subprocess
 import sys
+import time
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -26,7 +28,14 @@ from historical_observation import (
     path_compliance, summarize_samples, window_coverage,
 )
 
-PROM = "http://127.0.0.1:29090"
+PROMETHEUS_PORT_ENV = "ORDIVON_NETWORK_PROMETHEUS_PORT"
+
+def prometheus_endpoint() -> str:
+    """Select only a supported native loopback source; no arbitrary URL."""
+    port = os.environ.get(PROMETHEUS_PORT_ENV, "29090")
+    if port not in {"29090", "39090"}:
+        raise ValueError("Unsupported native Prometheus source port")
+    return f"http://127.0.0.1:{port}"
 # Three native Prometheus Blackbox jobs scrape every 30 seconds.
 # Keep this one-shot admission bound to genuinely fresh, contiguous raw data.
 # These thresholds fail closed on missed or stale scrapes; they are not a
@@ -335,20 +344,36 @@ def decision(
 
 
 def _http_range_vector(metric: str, end: datetime, window: str, timeout: int) -> list[dict]:
-    """The native instant range-vector API preserves original scrape timestamps."""
-    expr = metric+'{job=~"'+ "|".join(JOBS)+'"}['+window+']'
-    url = PROM + "/api/v1/query?" + urlencode({
-        "query": expr, "time": end.timestamp(),
-    })
-    with urlopen(url, timeout=timeout) as response:
-        data = json.load(response)
-    envelope = data.get("data") if isinstance(data, dict) else None
-    if (not isinstance(envelope, dict) or data.get("status") != "success"
-            or data.get("warnings") or envelope.get("resultType") != "matrix"
-            or not isinstance(envelope.get("result"), list)):
-        raise ValueError("Raw Prometheus range-vector observation invalid")
-    return envelope["result"]
+    """Read exact job range vectors; scoped native remote-read uses equality matchers.
 
+    One shared deadline prevents three lane reads from multiplying the
+    caller's evidence budget. Missing/malformed lanes fail closed downstream.
+    The successful result retains original timestamps and complete labels.
+    """
+    endpoint = prometheus_endpoint()
+    deadline = time.monotonic() + timeout
+    rows: list[dict] = []
+    for job in JOBS:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Raw Prometheus evidence deadline expired")
+        expr = metric+'{job="'+ job +'"}['+window+']'
+        url = endpoint + "/api/v1/query?" + urlencode({
+            "query": expr, "time": end.timestamp(),
+        })
+        with urlopen(url, timeout=remaining) as response:
+            data = json.load(response)
+        envelope = data.get("data") if isinstance(data, dict) else None
+        if (not isinstance(envelope, dict) or data.get("status") != "success"
+                or data.get("warnings") or envelope.get("resultType") != "matrix"
+                or not isinstance(envelope.get("result"), list)):
+            raise ValueError("Raw Prometheus range-vector observation invalid")
+        for row in envelope["result"]:
+            if (not isinstance(row, dict) or not isinstance(row.get("metric"), dict)
+                    or row["metric"].get("job") != job):
+                raise ValueError("Raw Prometheus range-vector source differs from exact job")
+            rows.append(row)
+    return rows
 
 def http_query(metric: str, start: datetime, end: datetime) -> list[dict]:
     """Read the original historical scrape series, not lookback-replayed steps."""

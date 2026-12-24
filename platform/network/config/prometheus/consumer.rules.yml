@@ -245,14 +245,14 @@ groups:
     rules:
       - record: network:probe_observed_duration_seconds
         expr: |
-          (probe_duration_seconds >= 0)
-          and on (job) (probe_success == 1)
-          and on (job) (count by (job) (probe_success) == 1)
-          and on (job) (count by (job) (probe_duration_seconds) == 1)
+          (probe_duration_seconds{job=~"blackbox-.*"} >= 0)
+          and on (job) (probe_success{job=~"blackbox-.*"} == 1)
+          and on (job) (count by (job) (probe_success{job=~"blackbox-.*"}) == 1)
+          and on (job) (count by (job) (probe_duration_seconds{job=~"blackbox-.*"}) == 1)
           and on (job)
-          (timestamp(probe_duration_seconds) == timestamp(probe_success))
-          and on (job) (time() - timestamp(probe_success) < 90)
-          and on (job) (time() - timestamp(probe_success) >= 0)
+          (timestamp(probe_duration_seconds{job=~"blackbox-.*"}) == timestamp(probe_success{job=~"blackbox-.*"}))
+          and on (job) (time() - timestamp(probe_success{job=~"blackbox-.*"}) < 90)
+          and on (job) (time() - timestamp(probe_success{job=~"blackbox-.*"}) >= 0)
       # Gauge observations are diagnostic; they are NOT request counters.
   - name: network-slo-recording
     rules:
