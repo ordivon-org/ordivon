@@ -589,3 +589,25 @@ def test_native_retirement_has_no_static_prometheus_dependency():
     assert "WantedBy=network-v2-r0.target" in unit
     assert "enabled network-v2-prometheus.service enabled" in task
     assert "systemctl enable network-v2-prometheus.service" in task
+
+
+def test_native_status_projection_omits_false_but_not_true():
+    # Prometheus v3.17.0 Config.String yaml.Marshal: false FilterExternalLabels
+    # is omitted, while loaded true is serialized. The disk config has a
+    # different contract (omission defaults true); this is loaded status only.
+    owner, expected, pools, targets = _native_target_fixture()
+    for row in targets["data"]["activeTargets"]:
+        row["health"]="up"
+    old_pools={"data":{"scrapePools":[]}}
+    old_targets={"data":{"activeTargets":[]}}
+    old_rules={"data":{"groups":[]}}
+    reads=[{"url":"http://127.0.0.1:29090/api/v1/read",
+            "required_matchers":{"job":job},"read_recent":True}
+           for job in owner.BRIDGE_JOBS]
+    args=[expected,old_pools,old_targets,old_rules,pools,targets,reads]
+    assert owner.verify_history_only_graph(*args)==len(expected)
+    for value in (True, None, "false", 0, []):
+        mutated=[dict(row) for row in reads]
+        mutated[0]["filter_external_labels"]=value
+        with pytest.raises(ValueError,match="exact historical bridge"):
+            owner.verify_history_only_graph(*args[:-1],mutated)
