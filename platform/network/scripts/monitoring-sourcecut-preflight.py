@@ -310,11 +310,14 @@ def verify_history_only_graph(expected, old_pools, old_targets, old_rules,
     if not isinstance(remote_reads, list) or any(not isinstance(item, dict) or not isinstance(item.get("required_matchers"), dict) for item in remote_reads):
         raise ValueError("invalid exact historical bridge")
     selected = remote_reads
+    # Only the process-loaded /status/config projection: v3.17.0
+    # Config.String marshals FilterExternalLabels bool with yaml omitempty.
+    # Thus missing means loaded false here, not the disk-config default true.
     if (len(selected) != len(BRIDGE_JOBS)
         or {item["required_matchers"].get("job") for item in selected} != BRIDGE_JOBS
         or any(item.get("url") != "http://127.0.0.1:29090/api/v1/read"
                or item.get("read_recent") is not True
-               or item.get("filter_external_labels") is not False
+               or item.get("filter_external_labels", False) is not False
                or set(item["required_matchers"]) != {"job"} for item in selected)):
         raise ValueError("new primary missing exact historical bridge")
     return count
