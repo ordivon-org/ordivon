@@ -4,6 +4,7 @@ ConditionPathExists=/etc/network-v2/gluetun/m4-owned-mode.selected
 After=network-online.target
 
 [Service]
+EnvironmentFile=-/etc/network-v2/gluetun-native-observer.env
 Type=oneshot
 # An explicitly disabled provider target means operator maintenance, not recovery.
 ExecCondition=/usr/bin/systemctl is-enabled --quiet network-v2-gluetun-owned.target

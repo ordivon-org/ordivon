@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import statistics
+import stat
 import subprocess
 import sys
 import time
@@ -29,13 +30,39 @@ from historical_observation import (
 )
 
 PROMETHEUS_PORT_ENV = "ORDIVON_NETWORK_PROMETHEUS_PORT"
+PROMETHEUS_PORT_FILE = Path("/etc/network-v2/gluetun-native-observer.env")
+
+
+def read_prometheus_port_file(path: Path | None = None, *, owner_uid: int = 0) -> str | None:
+    """One optional native systemd EnvironmentFile, strictly one nonsecret key."""
+    path = PROMETHEUS_PORT_FILE if path is None else path
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        st = os.fstat(stream.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != owner_uid or st.st_mode & 0o022:
+            raise ValueError("Unsafe native Prometheus observer environment file")
+        raw = stream.read(128)
+    for port in ("29090", "39090"):
+        line = (PROMETHEUS_PORT_ENV + "=" + port).encode("ascii")
+        if raw in (line, line + b"\n"):
+            return port
+    raise ValueError("Invalid native Prometheus observer environment file")
+
 
 def prometheus_endpoint() -> str:
-    """Select only a supported native loopback source; no arbitrary URL."""
-    port = os.environ.get(PROMETHEUS_PORT_ENV, "29090")
+    """Select one native loopback source, never an arbitrary URL."""
+    configured = read_prometheus_port_file()
+    explicit = os.environ.get(PROMETHEUS_PORT_ENV)
+    if configured is not None and explicit is not None and configured != explicit:
+        raise ValueError("Loaded native Prometheus observer environment differs from file")
+    port = configured if configured is not None else explicit if explicit is not None else "29090"
     if port not in {"29090", "39090"}:
         raise ValueError("Unsupported native Prometheus source port")
     return f"http://127.0.0.1:{port}"
+
 # Three native Prometheus Blackbox jobs scrape every 30 seconds.
 # Keep this one-shot admission bound to genuinely fresh, contiguous raw data.
 # These thresholds fail closed on missed or stale scrapes; they are not a

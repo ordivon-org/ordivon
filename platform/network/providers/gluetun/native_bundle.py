@@ -49,6 +49,7 @@ FILES = (
 )
 EFFECT = str(DEST / "native_generation.py")
 PUBLISH_UNIT = "network-v2-gluetun-native-publish"
+OBSERVER_ENV_FILE = "/etc/network-v2/gluetun-native-observer.env"
 MAINTENANCE_CONDITION = ["/usr/bin/systemctl", "is-enabled", "--quiet", "network-v2-gluetun-owned.target"]
 PUBLICATION_CONDITION = ["/usr/bin/python3", EFFECT, "--recover-publication"]
 LEGACY_ATTEMPT = Path("/run/network-v2-gluetun-native-switch-last-attempt")
@@ -112,6 +113,9 @@ def require_equal_bytes(source: Path, installed: Path) -> None:
 
 def validate_source() -> dict[str, object]:
     content = SOURCE_SVC.read_text(encoding="utf-8")
+    envfiles = [line.removeprefix("EnvironmentFile=") for line in content.splitlines() if line.startswith("EnvironmentFile=")]
+    if envfiles != ["-" + OBSERVER_ENV_FILE]:
+        raise ValueError("Unexpected native observer environment source")
     clause = f"ExecStartPost=/usr/bin/python3 {EFFECT} --recover"
     if content.splitlines().count(clause) != 1:
         raise ValueError("Native reconcile does not invoke exactly one official-switch consumer")
@@ -164,6 +168,11 @@ def verify(*, dest: Path = DEST, verify_systemd: bool = True,
             for prop in UNIT_PROPERTIES:
                 args.extend(("-p", prop))
             require_loaded_identity(run(*args), fragment)
+        envfiles = read_unit_property(SVC_NAME, "Service", "EnvironmentFiles")
+        if envfiles != {"type": "a(sb)", "data": [[OBSERVER_ENV_FILE, True]]}:
+            raise ValueError("Loaded native observer environment source differs")
+        import quality_history as history
+        history.read_prometheus_port_file()
         conditions = read_unit_property(SVC_NAME, "Service", "ExecCondition")
         rows = conditions.get("data") if isinstance(conditions, dict) else None
         if not isinstance(rows, list) or len(rows) != 2:
@@ -309,6 +318,8 @@ def install(*, prepaused: dict | None = None) -> dict[str, object]:
     assert store.root == DEST
     if prepaused is not None:
         require_prepaused(prepaused, store, initial=True)
+    import quality_history as history
+    history.read_prometheus_port_file()
     # An installed credential file is not enough: require the running
     # official upstream process to actually accept authenticated GET.
     run("/usr/bin/python3", str(SOURCE / "native_profile.py"), "--verify")
