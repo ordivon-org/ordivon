@@ -101,10 +101,10 @@ def verify_loaded_active_targets(live: Path, pool_data: dict, target_data: dict)
     return verify_active_targets(_all_scrape_jobs(live), pool_data, target_data)
 
 
-def _api_payload(path: str) -> dict:
+def _api_payload(path: str, port: int = 29090) -> dict:
     # A local observation must not inherit a developer-shell HTTP proxy.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(f"http://127.0.0.1:29090{path}", timeout=8) as response:
+    with opener.open(f"http://127.0.0.1:{port}{path}", timeout=8) as response:
         value = json.load(response, object_pairs_hook=_no_duplicate_keys)
     if value.get("status") != "success":
         raise ValueError(f"Prometheus native API unsuccessful: {path}")
@@ -221,6 +221,155 @@ def verify(source: Path, live: Path) -> str:
     return "IDENTICAL_SOURCECUT"
 
 
+
+HISTORY_CONFIG = "/etc/network-v2/prometheus-history.yml"
+LOCAL_CONFIG = "/etc/network-v2/prometheus/prometheus.yml"
+HISTORY_DROPIN = "/etc/systemd/system/network-v2-prometheus.service.d/90-history-only.conf"
+BRIDGE_JOBS = frozenset(("blackbox-scoped-claude-api", "blackbox-scoped-codex-mcp", "blackbox-vpn-pypi"))
+
+
+def collector_role(properties: dict[str, str], history_dropin_present: bool) -> str:
+    """Use native systemd loaded launch identity, not a separate role registry."""
+    if properties.get("NeedDaemonReload") != "no":
+        raise ValueError("Prometheus unit reload standing unknown or stale")
+    dropins = properties.get("DropInPaths", "").split()
+    command = properties.get("ExecStart", "")
+    loaded = properties.get("LoadState")
+    if loaded == "not-found" and not history_dropin_present and not dropins and not command:
+        return "FIRST_INSTALL"
+    if loaded != "loaded":
+        raise ValueError("Prometheus unit load standing unknown")
+    # systemctl displays argv in a native escaped ExecStart property; accept
+    # exactly one known config.file operand, not a substring inside another.
+    import re
+    operands = re.findall(r"(?:^|\s)--config\.file=([^\s;{}]+)", command)
+    if operands == [LOCAL_CONFIG] and not history_dropin_present and HISTORY_DROPIN not in dropins:
+        return "LOCAL_COLLECTOR"
+    if operands == [HISTORY_CONFIG] and history_dropin_present and dropins == [HISTORY_DROPIN]:
+        if (properties.get("ActiveState") == "inactive" and properties.get("UnitFileState") == "disabled"
+                and properties.get("R0WantsPrometheus") == "no"):
+            return "HISTORY_RETIRED"
+        return "HISTORY_ONLY"
+    raise ValueError("Prometheus launch/profile is inconsistent or foreign")
+
+
+def native_collector_role() -> str:
+    proc = subprocess.run(["systemctl", "show", "network-v2-prometheus.service",
+                           "-p", "LoadState", "-p", "NeedDaemonReload",
+                           "-p", "DropInPaths", "-p", "ExecStart", "-p", "ActiveState",
+                           "-p", "UnitFileState"],
+                          capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise ValueError("cannot read native Prometheus unit properties")
+    props = _no_duplicate_keys([line.split("=", 1) for line in proc.stdout.splitlines()
+                                if "=" in line])
+    wants = subprocess.run(["systemctl", "show", "network-v2-r0.target", "-p", "Wants", "--value"],
+                           capture_output=True, text=True, check=False)
+    if wants.returncode != 0:
+        raise ValueError("cannot read native R0 dependencies")
+    props["R0WantsPrometheus"] = "yes" if "network-v2-prometheus.service" in wants.stdout.split() else "no"
+    path = Path(HISTORY_DROPIN)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("unmanaged history-only dropin")
+    return collector_role(props, path.is_file())
+
+
+def require_native_collector() -> str:
+    role = native_collector_role()
+    if role in {"HISTORY_ONLY", "HISTORY_RETIRED"}:
+        raise ValueError(f"{role}: generic collector installation/verification is inapplicable; use the explicit external-primary sourcecut")
+    return role
+
+
+def verify_history_only_graph(expected, old_pools, old_targets, old_rules,
+                              new_pools, new_targets, remote_reads, *, retired: bool = False) -> int:
+    for value, key in ((old_pools, "scrapePools"), (old_targets, "activeTargets"),
+                       (old_rules, "groups")):
+        if value.get("data", {}).get(key) != []:
+            raise ValueError("historic source retains active producer or rule")
+    names = {job["job_name"] for job in expected}
+    if not BRIDGE_JOBS <= names or "windows-native-network" in names:
+        raise ValueError("incomplete native WSL source contract")
+    observed_pools = new_pools.get("data", {}).get("scrapePools")
+    observed_targets = new_targets.get("data", {}).get("activeTargets")
+    if not isinstance(observed_pools, list) or not isinstance(observed_targets, list):
+        raise ValueError("new primary lacks native graph data")
+    if "windows-native-network" in observed_pools:
+        raise ValueError("new primary has obsolete federation producer")
+    subset = [target for target in observed_targets
+              if target.get("scrapePool") in names or target.get("labels", {}).get("job") in names]
+    if any(target.get("health") != "up" for target in subset):
+        raise ValueError("new primary WSL scrape health unproved")
+    count = verify_active_targets(expected,
+        {"data": {"scrapePools": [p for p in observed_pools if p in names]}},
+        {"data": {"activeTargets": subset}})
+    if retired:
+        if remote_reads:
+            raise ValueError("retired history still referenced by primary")
+        return count
+    if not isinstance(remote_reads, list) or any(not isinstance(item, dict) or not isinstance(item.get("required_matchers"), dict) for item in remote_reads):
+        raise ValueError("invalid exact historical bridge")
+    selected = remote_reads
+    if (len(selected) != len(BRIDGE_JOBS)
+        or {item["required_matchers"].get("job") for item in selected} != BRIDGE_JOBS
+        or any(item.get("url") != "http://127.0.0.1:29090/api/v1/read"
+               or item.get("read_recent") is not True
+               or item.get("filter_external_labels") is not False
+               or set(item["required_matchers"]) != {"job"} for item in selected)):
+        raise ValueError("new primary missing exact historical bridge")
+    return count
+
+
+def _loaded_yaml(port: int) -> dict:
+    raw = _api_payload("/api/v1/status/config", port).get("data", {}).get("yaml")
+    if not isinstance(raw, str):
+        raise ValueError("missing loaded Prometheus YAML")
+    result = subprocess.run(["yq", "-o=json", ".", "-"], input=raw, text=True,
+                            capture_output=True, check=False)
+    if result.returncode:
+        raise ValueError("invalid loaded Prometheus YAML")
+    data = json.loads(result.stdout, object_pairs_hook=_no_duplicate_keys)
+    if not isinstance(data, dict):
+        raise ValueError("invalid loaded Prometheus object")
+    return data
+
+
+def verify_history_only_local(source: Path, live: Path, *, retired: bool = False) -> int:
+    if native_collector_role() != ("HISTORY_RETIRED" if retired else "HISTORY_ONLY"):
+        raise ValueError("history-only role not installed and loaded")
+    # Exact source profile and launch bytes are independent of canonical
+    # collector files. The native sourcecut never rewrites them.
+    for expected, actual in ((source / "prometheus-history.yml", Path(HISTORY_CONFIG)),
+                             (source.parent / "systemd/network-v2-prometheus-history-only.conf",
+                              Path(HISTORY_DROPIN))):
+        if actual.is_symlink() or not actual.is_file() or expected.read_bytes() != actual.read_bytes():
+            raise ValueError("history-only source bytes differ")
+    if retired:
+        expected = [job for job in _all_scrape_jobs(live) if job["job_name"] != "windows-native-network"]
+        return verify_history_only_graph(expected, {"data":{"scrapePools":[]}},
+            {"data":{"activeTargets":[]}}, {"data":{"groups":[]}},
+            _api_payload("/api/v1/scrape_pools", 39090), _api_payload("/api/v1/targets?state=active", 39090),
+            _loaded_yaml(39090).get("remote_read", []), retired=True)
+    old = _loaded_yaml(29090)
+    if any(old.get(name) for name in ("scrape_configs", "scrape_config_files", "rule_files", "remote_write", "remote_read")):
+        raise ValueError("historic source contains a producer or another remote store")
+    flags = _api_payload("/api/v1/status/flags", 29090).get("data", {})
+    if (flags.get("config.file") != HISTORY_CONFIG
+        or flags.get("storage.tsdb.path") != "/var/lib/network-v2-prometheus"
+        or flags.get("storage.tsdb.retention.time") not in {"7d", "1w"}):
+        raise ValueError("historic source storage/launch identity differs")
+    expected = [job for job in _all_scrape_jobs(live)
+                if job["job_name"] != "windows-native-network"]
+    new = _loaded_yaml(39090)
+    return verify_history_only_graph(expected,
+        _api_payload("/api/v1/scrape_pools", 29090),
+        _api_payload("/api/v1/targets?state=active", 29090),
+        _api_payload("/api/v1/rules", 29090),
+        _api_payload("/api/v1/scrape_pools", 39090),
+        _api_payload("/api/v1/targets?state=active", 39090),
+        new.get("remote_read", []))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Path("config"))
@@ -229,8 +378,18 @@ def main() -> int:
                         help="read-only compare process-loaded Prometheus config to disk")
     parser.add_argument("--check-edges", action="store_true",
                         help="validate exact Prometheus to Blackbox module/target bindings")
+    parser.add_argument("--require-native-collector", action="store_true")
+    parser.add_argument("--check-history-only", action="store_true")
+    parser.add_argument("--check-history-retired", action="store_true")
     args = parser.parse_args()
     try:
+        if args.require_native_collector:
+            print(f"MONITORING_ROLE={require_native_collector()}")
+            return 0
+        if args.check_history_only or args.check_history_retired:
+            count = verify_history_only_local(args.source, args.live, retired=args.check_history_retired)
+            print(f"MONITORING_ROLE={'HISTORY_RETIRED' if args.check_history_retired else 'HISTORY_ONLY'} primaryWslScrapeJobs={count}")
+            return 0
         if args.check_loaded_prometheus:
             count = verify_loaded_prometheus_local(args.live)
             print(f"MONITORING_LOADED_CONSUMER_GRAPH=MATCHED scrapeJobs={count}")

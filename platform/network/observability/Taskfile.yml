@@ -14,6 +14,7 @@ tasks:
   observability:systemd:sourcecut:
     desc: Compare package exporter and loaded native Prometheus against exact source
     cmds:
+      - python3 scripts/monitoring-sourcecut-preflight.py --require-native-collector
       - cmp -s config/prometheus/node-exporter.env /etc/conf.d/prometheus-node-exporter
       - cmp -s config/prometheus/consumer.rules.yml /etc/network-v2/prometheus/consumer.rules.yml
       - cmp -s config/prometheus/consumers/systemd-targets.yml /etc/network-v2/prometheus/consumers/systemd-targets.yml
@@ -36,6 +37,7 @@ tasks:
       - |
         if flock -n -E 75 /run/lock/ordivon-network-v2-converge.lock /bin/sh -s <<'NATIVE_SYSTEMD_OBSERVABILITY'; then
         set -eu
+        python3 scripts/monitoring-sourcecut-preflight.py --require-native-collector
         envfile=/etc/conf.d/prometheus-node-exporter
         src=config/prometheus/node-exporter.env
         old='NODE_EXPORTER_ARGS="--web.listen-address=127.0.0.1:29100"'
@@ -87,3 +89,15 @@ tasks:
           fi
           exit "$result"
         fi
+
+
+  observability:history-only:sourcecut:
+    desc: Verify loaded native history-only profile and real primary WSL scrape edges
+    cmds:
+      - python3 scripts/monitoring-sourcecut-preflight.py --check-history-only
+
+
+  observability:history-retired:sourcecut:
+    desc: Verify native history unit retired and live primary has no historic remote read
+    cmds:
+      - python3 scripts/monitoring-sourcecut-preflight.py --check-history-retired
