@@ -288,7 +288,6 @@ class BrowserlessPodmanDeploymentTests(unittest.TestCase):
         self.assertIn('"activationUnit": "ordivon-browser-agent.target"', source)
         self.assertIn('"idleStopUnits": [', source)
         self.assertIn('"browserlessIdleTtlSeconds": 900', source)
-        self.assertIn("WARM_CHATGPT_INSTANCES = (11,)", source)
         self.assertIn('ordivon-browserless-idle-reaper.timer', source)
 
         browser = deploy.render_browser_use_config(self.binding(), browser_use_executable="/bin/true")
@@ -304,22 +303,72 @@ class BrowserlessPodmanDeploymentTests(unittest.TestCase):
             ],
         )
 
-    def test_warm_chatgpt_instance_materializes_quadlet_template_instance(self):
+    def _apply_without_host_effects(self, deploy, directory):
+        destinations = {
+            name: directory / name
+            for name in (
+                "DISPLAY_DEST", "IDLE_REAPER_DEST", "IDLE_REAPER_TIMER_DEST",
+                "HUMAN_VNC_DEST", "BROWSER_AGENT_TARGET_DEST",
+                "HUMAN_WEB_DEST",
+            )
+        }
+        original_is_file = Path.is_file
+        commands = []
+
+        def run_command(argv, **kwargs):
+            commands.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
+
+        # Keep the file/symlink transition real; isolate all external host mutations.
+        with (
+            mock.patch.multiple(deploy, **destinations),
+            mock.patch.object(Path, "is_file", lambda p: p == Path("/usr/bin/podman") or original_is_file(p)),
+            mock.patch.object(deploy, "resolve_network_binding", return_value=self.binding()),
+            mock.patch.object(deploy, "prepare"),
+            mock.patch.object(deploy, "token", return_value=b"fixture"),
+            mock.patch.object(deploy, "human_transport_materialization", return_value={"current": True}),
+            mock.patch.object(deploy, "refresh_network_binding"),
+            mock.patch.object(deploy, "secret_exists", return_value=True),
+            mock.patch.object(deploy, "render_human_web_unit", return_value="[Unit]\n"),
+            mock.patch.object(deploy, "run", side_effect=run_command),
+            mock.patch.object(deploy, "plan", return_value={}),
+        ):
+            deploy.apply()
+        return commands
+
+    def test_apply_retires_only_legacy_warm_alias_and_never_starts_carrier(self):
         import browserless_podman_deploy as deploy
 
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             template = root / "ordivon-browserless@.container"
             template.write_text("[Container]\nImage=example\n")
-            with mock.patch.object(deploy, "QUADLET_DEST", template):
-                first = deploy.converge_warm_quadlet_instance(11)
-                second = deploy.converge_warm_quadlet_instance(11)
-
             instance = root / "ordivon-browserless@11.container"
-            self.assertTrue(first)
-            self.assertFalse(second)
-            self.assertTrue(instance.is_symlink())
-            self.assertEqual(instance.readlink(), Path(template.name))
+            instance.symlink_to(template.name)
+            unrelated = root / "ordivon-browserless@12.container"
+            unrelated.symlink_to(template.name)
+
+            with mock.patch.object(deploy, "QUADLET_DEST", template):
+                first = self._apply_without_host_effects(deploy, root)
+                second = self._apply_without_host_effects(deploy, root)
+
+            self.assertFalse(instance.is_symlink())
+            self.assertTrue(unrelated.is_symlink())
+            self.assertTrue(template.is_file())
+            self.assertFalse(any(cmd[:2] == ["/usr/bin/systemctl", "start"] for cmd in first + second))
+
+    def test_apply_refuses_to_replace_an_independent_legacy_named_unit(self):
+        import browserless_podman_deploy as deploy
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            template = root / "ordivon-browserless@.container"
+            template.write_text("[Container]\nImage=example\n")
+            instance = root / "ordivon-browserless@11.container"
+            instance.write_text("independent unit")
+            with mock.patch.object(deploy, "QUADLET_DEST", template):
+                with self.assertRaises(RuntimeError):
+                    self._apply_without_host_effects(deploy, root)
+            self.assertEqual(instance.read_text(), "independent unit")
 
     def test_agent_birth_config_projects_verified_cloudflare_handoff_origins(self):
         import browserless_podman_deploy as deploy
@@ -334,12 +383,11 @@ class BrowserlessPodmanDeploymentTests(unittest.TestCase):
             },
         )
 
-    def test_only_declared_warm_chatgpt_instance_is_boot_materialized(self):
+    def test_carrier_config_defaults_to_no_warm_endpoints(self):
         import browserless_podman_deploy as deploy
 
-        self.assertEqual(deploy.WARM_CHATGPT_INSTANCES, (11,))
         cfg = deploy.render_config(self.binding())
-        self.assertEqual(cfg["browserlessWarmEndpointIds"], ["chatgpt-carrier-11"])
+        self.assertEqual(cfg["browserlessWarmEndpointIds"], [])
 
     def test_browserless_executes_podman_without_docker_execution_path(self):
         source = (ROOT / "scripts/browserless_podman_deploy.py").read_text()
