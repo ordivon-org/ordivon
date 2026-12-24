@@ -121,17 +121,42 @@ def test_every_nonaccepted_observed_status_remains_a_hold(tmp_path, status):
     assert caught.value.diagnostic == evidence
 
 
-def test_cli_activation_hold_exposes_diagnostic_without_claiming_success(tmp_path, capsys):
+@pytest.mark.parametrize("other_args", [[], ["--plan"], ["--materialize"]])
+def test_cli_rejects_retired_activate_without_release_effect(tmp_path, capsys, other_args):
+    import sys
+
+    assert not hasattr(release, "activate")
+    with (
+        patch.object(sys, "argv", ["release", "--repo", str(tmp_path), *other_args, "--activate"]),
+        patch.object(release, "plan") as plan,
+        patch.object(release, "materialize") as materialize,
+        patch.object(release, "observe_live_mcp_surface") as observe,
+        patch.object(release, "release_admission_fence") as fence,
+        pytest.raises(SystemExit) as rejected,
+    ):
+        release.main()
+    assert rejected.value.code == 2
+    assert capsys.readouterr().out == ""
+    plan.assert_not_called()
+    materialize.assert_not_called()
+    observe.assert_not_called()
+    fence.assert_not_called()
+
+
+def test_cli_plan_hold_exposes_diagnostic_without_claiming_success(tmp_path, capsys):
     import json
     import sys
 
     evidence = {"status": "BREAKING_NAME_OR_FIELD_SUBTRACTION_DETECTED",
                 "releaseQualified": False, "removedLiveToolNames": ["fixture.read"]}
     with (
-        patch.object(sys, "argv", ["release", "--repo", str(tmp_path), "--activate"]),
-        patch.object(release, "activate", side_effect=release.McpSurfaceHold(evidence)),
+        patch.object(sys, "argv", ["release", "--repo", str(tmp_path), "--plan", "--verify-live-surface"]),
+        patch.object(release, "plan", side_effect=release.McpSurfaceHold(evidence)) as plan,
+        patch.object(release, "materialize") as materialize,
     ):
         assert release.main() == 75
+    plan.assert_called_once_with(tmp_path, "main", verify_live_surface=True)
+    materialize.assert_not_called()
     result = json.loads(capsys.readouterr().out)
     assert result["standing"] == "HOLD"
     assert result["mcpSurface"] == evidence
