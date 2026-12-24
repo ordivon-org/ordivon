@@ -165,6 +165,8 @@ def test_native_loaded_identity_accepts_exact_metadata_without_claiming_executio
         return f"NeedDaemonReload=no\nDropInPaths=\nFragmentPath={fragment}\nLoadState=loaded"
     monkeypatch.setattr(bundle, "run", fake_run)
     def typed_property(unit, interface, prop):
+        if prop == "EnvironmentFiles":
+            return {"type":"a(sb)","data":[[bundle.OBSERVER_ENV_FILE,True]]}
         if prop == "ExecCondition":
             return typed_commands(bundle.MAINTENANCE_CONDITION, bundle.PUBLICATION_CONDITION)
         if prop == "ExecStartPost":
@@ -176,6 +178,17 @@ def test_native_loaded_identity_accepts_exact_metadata_without_claiming_executio
     assert receipt["loadedIdentityChecked"] is True
     assert receipt["consumerExecutionProved"] is False
     assert bundle.verify(dest=dest, verify_systemd=False)["loadedIdentityChecked"] is False
+    for malformed in (
+        {"type":"a(sb)","data":[]},
+        {"type":"a(sb)","data":[["/etc/foreign.env",True]]},
+        {"type":"a(sb)","data":[[bundle.OBSERVER_ENV_FILE,False]]},
+        {"type":"a(sb)","data":[[bundle.OBSERVER_ENV_FILE,True],["/etc/extra.env",True]]},
+    ):
+        monkeypatch.setattr(bundle,"read_unit_property",
+            lambda unit, interface, prop: malformed if prop=="EnvironmentFiles"
+            else typed_property(unit,interface,prop))
+        with pytest.raises(ValueError,match="environment source differs"):
+            bundle.verify(dest=dest)
 
 
 @pytest.mark.parametrize("cut", range(len(bundle.FILES) + 2))
@@ -242,7 +255,7 @@ def test_loaded_contract_rejects_substring_only_match(published_bundle, monkeypa
         return f"LoadState=loaded\nFragmentPath={fragment}\nDropInPaths=\nNeedDaemonReload=no"
     monkeypatch.setattr(bundle, "run", fake_run)
     monkeypatch.setattr(bundle, "read_unit_property",
-        lambda unit, interface, prop: {"type":"a(sasbttttuii)","data":commands}
+        lambda unit, interface, prop: {"type":"a(sb)","data":[[bundle.OBSERVER_ENV_FILE,True]]} if prop=="EnvironmentFiles" else {"type":"a(sasbttttuii)","data":commands}
         if prop=="ExecStartPost" else conditions if prop=="ExecCondition"
         else {"type":"a(sst)","data":calendar}, raising=False)
     with pytest.raises(ValueError):

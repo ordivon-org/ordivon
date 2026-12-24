@@ -763,3 +763,32 @@ def test_native_prometheus_source_is_explicit_and_loopback_only(monkeypatch):
         monkeypatch.setenv(history.PROMETHEUS_PORT_ENV, invalid)
         with pytest.raises(ValueError):
             history.prometheus_endpoint()
+
+
+def test_native_observer_file_is_one_strict_port_key(tmp_path, monkeypatch):
+    import os
+    p=tmp_path/"observer.env"
+    read=lambda: history.read_prometheus_port_file(p, owner_uid=os.getuid())
+    assert read() is None
+    p.write_text("ORDIVON_NETWORK_PROMETHEUS_PORT=39090\n")
+    assert read()=="39090"
+    monkeypatch.setattr(history,"read_prometheus_port_file",lambda: "39090")
+    monkeypatch.delenv(history.PROMETHEUS_PORT_ENV,raising=False)
+    assert history.prometheus_endpoint()=="http://127.0.0.1:39090"
+    monkeypatch.setenv(history.PROMETHEUS_PORT_ENV,"29090")
+    with pytest.raises(ValueError,match="differs"):
+        history.prometheus_endpoint()
+
+
+def test_observer_file_rejects_foreign_keys_values_and_writable(tmp_path):
+    import os
+    p=tmp_path/"observer.env"
+    for raw in ("OTHER=39090", "ORDIVON_NETWORK_PROMETHEUS_PORT=39091",
+                "ORDIVON_NETWORK_PROMETHEUS_PORT=39090\nOTHER=1"):
+        p.write_text(raw)
+        with pytest.raises(ValueError):
+            history.read_prometheus_port_file(p,owner_uid=os.getuid())
+    p.write_text("ORDIVON_NETWORK_PROMETHEUS_PORT=29090")
+    p.chmod(0o666)
+    with pytest.raises(ValueError,match="Unsafe"):
+        history.read_prometheus_port_file(p,owner_uid=os.getuid())
