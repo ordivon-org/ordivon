@@ -100,6 +100,7 @@ tasks:
     cmds:
       - |
         set -u
+        python3 scripts/monitoring-sourcecut-preflight.py --require-native-collector >&2 || exit 2
         drift=0
         unknown() { echo UNKNOWN >&2; exit 2; }
         compare() {
@@ -157,7 +158,7 @@ tasks:
         enabled network-v2-dnsproxy.service disabled
         enabled network-v2-singbox.service disabled
         enabled network-v2-blackbox.service disabled
-        enabled network-v2-prometheus.service disabled
+        enabled network-v2-prometheus.service enabled
         # Installed bytes can match while systemd still holds a stale unit.
         # A failed systemd readback is UNKNOWN, never a restart admission.
         for unit in network-v2-r0.target network-v2-dnsproxy.service network-v2-singbox.service network-v2-blackbox.service network-v2-prometheus.service; do
@@ -209,7 +210,8 @@ tasks:
       - for: { var: R0_SYSTEMD_UNITS }
         cmd: install -m 0644 {{.ITEM}} /etc/systemd/system/{{base .ITEM}}
       - systemctl daemon-reload
-      - systemctl disable network-v2-dnsproxy.service network-v2-singbox.service network-v2-blackbox.service network-v2-prometheus.service >/dev/null 2>&1 || true
+      - systemctl disable network-v2-dnsproxy.service network-v2-singbox.service network-v2-blackbox.service >/dev/null 2>&1 || true
+      - systemctl enable network-v2-prometheus.service
       - systemctl enable network-v2-r0.target
       - systemctl restart network-v2-r0.target
 

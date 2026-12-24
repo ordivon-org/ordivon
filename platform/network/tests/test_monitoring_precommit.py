@@ -536,3 +536,56 @@ def test_core_converge_reaches_verification_under_legal_source_state(tmp_path, s
                      "network-v2-blackbox.service network-v2-prometheus.service", "verify"]
     assert trace.read_text().splitlines() == expected, result.stderr
     assert (result.returncode == 0) == (source_state != "UNKNOWN" and external_ok), result.stderr
+
+
+def test_native_history_role_exact_launch_and_stale_guards():
+    owner = _load()
+    def props(path, dropin=""):
+        return {"LoadState": "loaded", "NeedDaemonReload": "no", "DropInPaths": dropin,
+                "ExecStart": "{ argv[]=/usr/bin/prometheus --config.file="+path+" ; }"}
+    assert owner.collector_role(props(owner.LOCAL_CONFIG), False) == "LOCAL_COLLECTOR"
+    assert owner.collector_role(props(owner.HISTORY_CONFIG, owner.HISTORY_DROPIN), True) == "HISTORY_ONLY"
+    retired = {**props(owner.HISTORY_CONFIG, owner.HISTORY_DROPIN), "ActiveState":"inactive",
+               "UnitFileState":"disabled", "R0WantsPrometheus":"no"}
+    assert owner.collector_role(retired, True) == "HISTORY_RETIRED"
+    assert owner.collector_role({**retired,"R0WantsPrometheus":"yes"}, True) == "HISTORY_ONLY"
+    assert owner.collector_role({"LoadState":"not-found","NeedDaemonReload":"no"},False) == "FIRST_INSTALL"
+    for changed, exists in [(props(owner.LOCAL_CONFIG), True),
+                            (props(owner.HISTORY_CONFIG, owner.HISTORY_DROPIN), False),
+                            ({**props(owner.HISTORY_CONFIG, owner.HISTORY_DROPIN),"NeedDaemonReload":"yes"},True)]:
+        with pytest.raises(ValueError):
+            owner.collector_role(changed, exists)
+
+
+def test_history_only_graph_rejects_duplicate_producer_and_incomplete_bridge():
+    owner, expected, pools, targets = _native_target_fixture()
+    for row in targets["data"]["activeTargets"]:
+        row["health"]="up"
+    old_pools={"data":{"scrapePools":[]}}
+    old_targets={"data":{"activeTargets":[]}}
+    old_rules={"data":{"groups":[]}}
+    reads=[{"url":"http://127.0.0.1:29090/api/v1/read",
+            "required_matchers":{"job":job},"read_recent":True,"filter_external_labels":False} for job in owner.BRIDGE_JOBS]
+    args=[expected,old_pools,old_targets,old_rules,pools,targets,reads]
+    assert owner.verify_history_only_graph(*args)==len(expected)
+    assert owner.verify_history_only_graph(*args[:-1], [], retired=True)==len(expected)
+    with pytest.raises(ValueError, match="retired history"):
+        owner.verify_history_only_graph(*args, retired=True)
+    for index, invalid in [(1,{"data":{"scrapePools":["duplicate"]}}),
+                            (3,{"data":{"groups":[{}]}}),(6,reads[:-1]),
+                            (6,reads[:-1]+[{"required_matchers":{},"url":"http://127.0.0.1:29090/api/v1/read"}]),
+                            (6,reads+[{"required_matchers":{},"url":"http://127.0.0.1:29090/api/v1/read"}])]:
+        altered=args[:];altered[index]=invalid
+        with pytest.raises(ValueError):
+            owner.verify_history_only_graph(*altered)
+
+
+def test_native_retirement_has_no_static_prometheus_dependency():
+    target=(ROOT/"systemd/network-v2-r0.target").read_text()
+    unit=(ROOT/"systemd/network-v2-prometheus.service").read_text()
+    task=(ROOT/"Taskfile.yml").read_text()
+    assert all("network-v2-prometheus.service" not in line
+               for line in target.splitlines() if line.startswith(("Wants=", "Requires=")))
+    assert "WantedBy=network-v2-r0.target" in unit
+    assert "enabled network-v2-prometheus.service enabled" in task
+    assert "systemctl enable network-v2-prometheus.service" in task
