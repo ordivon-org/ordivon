@@ -189,6 +189,75 @@ class ProjectRoleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "regular Git file"):
             MODULE.select_changes((gap,), repo=self.repo, revision=indirect)
 
+    def test_explicit_workspace_discovery_needs_no_git_and_never_claims_a_commit(self):
+        import os
+        import shutil
+
+        for name in ("affected_owners.py", "selector_source_contract.py", "ci_mise_source_witness.py"):
+            shutil.copyfile(MODULE_PATH.with_name(name), self.policy.with_name(name))
+        script = self.policy.with_name("affected_owners.py")
+        project = self.repo / "services/runtime/mise.toml"
+        project.write_text(
+            '[tasks.verify]\nrun="touch forbidden"\n'
+            '[tasks.queue]\nalias="ci:verify"\nrun="touch forbidden"\n'
+            'sources=["../../shared/input"]\noutputs=[]\n'
+        )
+        task = self.repo / "services/extra/mise-tasks/verify"
+        task.parent.mkdir(parents=True)
+        task.write_text("#!/bin/sh\ntouch forbidden\n")
+        task.chmod(0o755)
+        revision = self.snapshot()
+        expected = json.loads(subprocess.check_output(
+            [sys.executable, "-ESB", str(script), "--all", "--head", revision]
+        ))
+        self.assertEqual(len(expected["owners"]), 2)
+
+        def local(*args):
+            return subprocess.run(
+                [sys.executable, "-ESB", str(script), *args], cwd=self.repo,
+                env={**os.environ, "PATH": ""}, text=True, capture_output=True,
+            )
+
+        # The Git file can exist even when its external object store is not visible.
+        (self.repo / ".git").rename(self.repo / "hidden")
+        (self.repo / ".git").write_text("gitdir: unavailable\n")
+        result = local("--workspace", "--all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "owners": expected["owners"], "changedPaths": [], "sourceCut": None,
+            "projectRevision": None, "selectionBasis": "WORKSPACE_DECLARATIONS",
+        })
+        args = ("--workspace", "--changed-file", "shared/input")
+        for fmt, value in (("names", "//services/runtime"), ("tasks", "//services/runtime:verify"),
+                           ("queue-tasks", "//services/runtime:queue")):
+            result = local(*args, "--format", fmt)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [value])
+        project.write_text(project.read_text().replace("shared/input", "shared/later"))
+        self.assertEqual(json.loads(local(*args).stdout)["owners"], [])
+        for flags in (("--all",), ("--workspace", "--all", "--head", revision),
+                      ("--workspace", "--base", revision, "--head", revision)):
+            result = local(*flags)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+        self.assertIn("--workspace", local("--all").stderr)
+        self.assertFalse(list(self.repo.rglob("forbidden")))
+
+    def test_workspace_rejects_indirect_and_ambiguous_declarations(self):
+        project = self.repo / "services/runtime/mise.toml"
+        other = project.with_name(".mise.toml")
+        other.write_bytes(project.read_bytes())
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            MODULE.workspace_projects(self.repo)
+        other.unlink()
+        other.symlink_to("mise.toml")
+        with self.assertRaisesRegex(ValueError, "nonregular"):
+            MODULE.workspace_projects(self.repo)
+        other.unlink()
+        self.config.write_text(self.config.read_text().replace("services/*", "../escape/*"))
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            MODULE.workspace_projects(self.repo)
+
     def test_partition_cli_uses_git_presence_and_never_runs_a_project(self):
         import shutil
 

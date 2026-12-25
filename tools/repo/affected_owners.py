@@ -191,6 +191,8 @@ def _deployed_relocation_origins(
         )
 
     path = root / _MOVES
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError(f"indirect relocation declaration: {_MOVES}")
     return _relocations(owners, json.loads(path.read_bytes()), moved) if path.is_file() else ()
 
 
@@ -502,9 +504,9 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
     if policy in tracked and policy not in files:
         raise ValueError(f"{policy} must be a regular Git file")
     if __package__:
-        from .ci_mise_source_witness import PROJECT_MANIFESTS, PROJECT_ROLES, load_git_blobs
+        from .ci_mise_source_witness import PROJECT_MANIFESTS, load_git_blobs
     else:
-        from ci_mise_source_witness import PROJECT_MANIFESTS, PROJECT_ROLES, load_git_blobs
+        from ci_mise_source_witness import PROJECT_MANIFESTS, load_git_blobs
 
     blobs: dict[bytes, bytes] = {}
     load_git_blobs(git, [files[key] for key in ("mise.toml", policy, _MOVES) if key in files], blobs)
@@ -521,12 +523,36 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
     if (config.get("monorepo_root") is not True or not isinstance(monorepo, dict)
             or not isinstance(monorepo.get("config_roots"), list)):
         return _GitProjects(tracked=frozenset(tracked), regions=partition)
-    configured = monorepo["config_roots"]
+
+    def read_sources(eligible: set[str]) -> tuple[dict[str, bytes], set[str]]:
+        paths = [d + "/" + filename for d in sorted(eligible) for filename in PROJECT_MANIFESTS
+                 if d + "/" + filename in files]
+        load_git_blobs(git, [files[path] for path in paths], blobs)
+        return {path: blobs[files[path]] for path in paths}, scripts
+
+    result = _declared_projects(config, version, regions, roots, directories, read_sources)
+    return _GitProjects(
+        projects=_unique_projects(tuple(result)), tracked=frozenset(tracked), regions=partition,
+        moves=blobs[files[_MOVES]] if _MOVES in files else None,
+        directories=frozenset(directories), regular=frozenset(regular),
+    )
+
+
+def _declared_projects(
+    config: dict, version: int | None, regions: list[dict], roots: tuple[str, ...],
+    directories: set[str], read_sources: Callable[[set[str]], tuple[dict[str, bytes], set[str]]],
+) -> list[Owner]:
+    if __package__:
+        from .ci_mise_source_witness import PROJECT_ROLES
+    else:
+        from ci_mise_source_witness import PROJECT_ROLES
+
+    legacy = version == 1
+    configured = config["monorepo"]["config_roots"]
     excluded = {FORMAL_ROOT, *roots, *(path for region in regions for path in region["paths"])}
 
     def eligible_directory(directory: str) -> bool:
-        # Exact roots and one trailing wildcard. Git supplied the directory
-        # segments; Mise treats a final .config as its parent's configuration.
+        # Exact roots and one trailing wildcard. A final .config belongs to its parent.
         parent, _, leaf = directory.rpartition("/")
         if directory not in configured and (parent + "/*" if parent else "*") not in configured:
             return False
@@ -539,12 +565,10 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
         )
 
     eligible = {directory for directory in directories if eligible_directory(directory)}
-    manifests = [d + "/" + filename for d in sorted(eligible) for filename in PROJECT_MANIFESTS
-                 if d + "/" + filename in files]
-    load_git_blobs(git, [files[path] for path in manifests], blobs)
+    manifests, scripts = read_sources(eligible)
 
     # Native Mise versions disagree on precedence between same-name TOML
-    # and file tasks. Resolve one Git source per role, never by load order.
+    # and file tasks. Resolve one source per role, never by load order.
     projects: dict[str, dict[str, str]] = {}
     ci_roles: dict[str, str] = {}
     declarations: dict[tuple[str, str], object] = {}
@@ -557,7 +581,7 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
 
     for path in manifests:
         root = path.rpartition("/")[0] + "/"
-        tasks = tomllib.loads(blobs[files[path]].decode()).get("tasks", {})
+        tasks = tomllib.loads(manifests[path].decode()).get("tasks", {})
         if isinstance(tasks, dict):
             if not legacy and (marker := _ci_role(tasks, path)):
                 if root in ci_roles:
@@ -612,11 +636,71 @@ def _committed_verifiers(repo: Path, commit: str, roots: tuple[str, ...]) -> _Gi
         # current trees, even when every sources declaration is removed.
         result = [replace(p, sources=(*p.sources, *_HISTORICAL_INPUTS.get(p.root, ()))) for p in result]
 
-    return _GitProjects(
-        projects=_unique_projects(tuple(result)), tracked=frozenset(tracked), regions=partition,
-        moves=blobs[files[_MOVES]] if _MOVES in files else None,
-        directories=frozenset(directories), regular=frozenset(regular),
-    )
+    return result
+
+
+def workspace_projects(repo: Path) -> tuple[Owner, ...]:
+    """Read visible local task declarations only. No Git, Mise execution or revision claim."""
+    if __package__:
+        from .ci_mise_source_witness import PROJECT_MANIFESTS, project_script
+    else:
+        from ci_mise_source_witness import PROJECT_MANIFESTS, project_script
+
+    repo = repo.resolve()
+
+    def regular(path: Path) -> bool:
+        if path.is_symlink() or path.resolve() != path or (path.exists() and not path.is_file()):
+            raise ValueError(f"nonregular workspace declaration: {path.relative_to(repo)}")
+        return path.is_file()
+
+    def directory(path: Path) -> bool:
+        if path.is_symlink() or path.resolve() != path:
+            raise ValueError(f"indirect workspace directory: {path.relative_to(repo)}")
+        return path.is_dir()
+
+    root = repo / "mise.toml"
+    if not regular(root):
+        raise ValueError("workspace requires mise.toml")
+    config = tomllib.loads(root.read_text(encoding="utf-8"))
+    monorepo = config.get("monorepo")
+    if (config.get("monorepo_root") is not True or not isinstance(monorepo, dict)
+            or not isinstance(monorepo.get("config_roots"), list)):
+        raise ValueError("workspace requires explicit monorepo config_roots")
+    policy = repo / "tools/repo/owners.toml"
+    manifest = tomllib.loads(policy.read_text(encoding="utf-8")) if regular(policy) else None
+    version = _manifest_version(manifest) if manifest is not None else None
+    regions = _source_regions(manifest) if manifest is not None else []
+    directories: set[str] = set()
+    for pattern in monorepo["config_roots"]:
+        if (not isinstance(pattern, str) or not re.fullmatch(r"(?:[a-zA-Z0-9_.-]+/)*(?:[a-zA-Z0-9_.-]+|[*])", pattern)
+                or any(part in (".", "..", ".git") for part in pattern.split("/"))):
+            raise ValueError("unsupported workspace config root")
+        candidate = repo / pattern
+        if candidate.name == "*":
+            if not directory(candidate.parent):
+                continue
+            for child in candidate.parent.iterdir():
+                if child.name != ".git" and directory(child):
+                    directories.add(child.relative_to(repo).as_posix())
+        elif directory(candidate):
+            directories.add(pattern)
+
+    def read_sources(eligible: set[str]) -> tuple[dict[str, bytes], set[str]]:
+        manifests: dict[str, bytes] = {}
+        scripts: set[str] = set()
+        for d in sorted(eligible):
+            for filename in PROJECT_MANIFESTS:
+                path = repo / d / filename
+                if regular(path):
+                    manifests[d + "/" + filename] = path.read_bytes()
+            tasks = repo / d / "mise-tasks"
+            if directory(tasks):
+                for path in tasks.iterdir():
+                    if project_script(path) and regular(path) and path.stat().st_mode & 0o111:
+                        scripts.add(path.relative_to(repo).as_posix())
+        return manifests, scripts
+
+    return _unique_projects(tuple(_declared_projects(config, version, regions, (), directories, read_sources)))
 
 
 def verification_manifest(repo: Path, revision: str, manifest: dict) -> dict:
@@ -902,6 +986,8 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--all", action="store_true", help="list every project verifier")
     mode.add_argument("--changed-file", action="append", default=[],
                       help="query a caller-supplied repository path (repeatable)")
+    parser.add_argument("--workspace", action="store_true",
+                        help="inspect visible workspace declarations without Git, revision or coverage claims")
     parser.add_argument("--head", help="Git revision for project declarations (default HEAD, required with --base)")
     parser.add_argument(
         "--format",
@@ -914,6 +1000,8 @@ def _parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = _parser()
     args = parser.parse_args()
+    if args.workspace and (args.base is not None or args.head is not None):
+        parser.error("--workspace cannot attest --base or --head")
     if args.base is not None and (not args.base or not args.head):
         parser.error("a Git range requires both --base and --head")
     if args.head == "" or "" in args.changed_file:
@@ -922,14 +1010,27 @@ def main() -> int:
     # Freeze declarations and relocation evidence together, even for a path
     # hypothesis. A standalone archive has no Git revision to attest.
     revision = None
-    if (SOURCE_REPO_ROOT / ".git").exists():
-        revision = _resolve_source_commit(args.head or "HEAD")
+    if not args.workspace and (SOURCE_REPO_ROOT / ".git").exists():
+        try:
+            revision = _resolve_source_commit(args.head or "HEAD")
+        except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+            raise SystemExit(
+                "Cannot resolve the Git revision. For local declarations only, use "
+                "--workspace with --all or --changed-file, without --head or --base."
+            ) from exc
     elif args.head is not None:
-        parser.error("--head requires a Git checkout at the project root")
+        parser.error("--head requires a Git checkout at the project root. Use --workspace for local declarations only.")
     source_cut: dict[str, str] | None = None
     paths = tuple(args.changed_file)
     try:
-        if args.all:
+        if args.workspace:
+            selection_basis = "WORKSPACE_DECLARATIONS"
+            selected = workspace_projects(SOURCE_REPO_ROOT)
+            if paths:
+                relocated = _deployed_relocation_origins(selected, SOURCE_REPO_ROOT)
+                _require_execution_paths(paths, selected, relocated)
+                selected = _owners_for_paths(paths, selected, relocated)
+        elif args.all:
             selection_basis = "ALL_OWNERS"
             selected = verification_projects(SOURCE_REPO_ROOT, revision or "HEAD")
         else:
@@ -942,7 +1043,7 @@ def main() -> int:
                 paths = changed_paths(diff_base, revision)
                 source_cut = {"base": base, "head": revision, "diffBase": diff_base}
             _, selected = select_changes(paths, repo=SOURCE_REPO_ROOT, revision=revision)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         raise SystemExit(str(exc)) from exc
 
     if args.format == "names":
