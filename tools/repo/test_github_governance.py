@@ -1563,7 +1563,7 @@ exit 0
             finally:
                 report.write_bytes(before)
 
-    def test_gateway_selection_and_execution_follow_the_same_project_after_rename(self):
+    def test_moon_gateway_owner_route_drift_stops_before_either_executor(self):
         import os
         import yaml
 
@@ -1607,26 +1607,13 @@ exit 0
                 trace.write_text("")
                 result = subprocess.run(["bash", "-c", stub + script], cwd=repo,
                                         env=dict(env, **extra), capture_output=True, text=True, timeout=45)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                return trace.read_text().splitlines()
+                return result
 
-            self.assertEqual(run("Select affected owners"), [])
-            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
-            tasks = [task for lane in json.loads(fields["shards"])["include"] for task in lane["tasks"]]
-            self.assertEqual(fields["gateway_observation_formal"], "true")
-            owners = fields["owners"].split(",")
-            self.assertEqual(owners.count("//services/gateway"), 1)
-            self.assertNotIn("//services/unrelated", owners)
-            self.assertEqual(tasks.count("edge:verify"), 1)
-            self.assertNotIn("gateway:verify", tasks)
-            for task, installs, extra in (("edge:verify", ["platform/security"], ["ensure", "gateway:formal:verify"]),
-                                          ("gateway:verify", [], [])):
-                with self.subTest(task=task):
-                    settings = {"OWNER_TASKS_JSON": json.dumps([task])}
-                    self.assertEqual(run("Preinstall selected Owner tools with native mise", **settings), installs)
-                    for value in ("true", "false"):
-                        calls = run("Verify affected owners", **settings, GATEWAY_OBSERVATION_FORMAL=value)
-                        self.assertEqual(calls, [task] + (extra if value == "true" else []))
+            result = run("Select affected owners")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Moon Owner execution identity drift", result.stderr)
+            self.assertEqual(trace.read_text(), "")
+            self.assertFalse(output.exists())
 
     def test_unregistered_mise_projects_reach_the_native_queue_once(self) -> None:
         import os
@@ -1707,7 +1694,12 @@ exit 0
                 self.assertEqual(outputs["runtime"], "false" if event == "merge_group" else "true")
                 matrix = json.loads(outputs["shards"])
                 tasks = [task for lane in matrix["include"] for task in lane["tasks"]]
-                self.assertCountEqual(tasks, native if event == "merge_group" else previous + native, event)
+                migrated = {"gateway:verify", "//platform/network:ci"}
+                self.assertTrue(migrated.isdisjoint(tasks), event)
+                expected = native if event == "merge_group" else previous + native
+                self.assertCountEqual(tasks, [task for task in expected if task not in migrated], event)
+                self.assertEqual(outputs["gateway_leaf_required"], "false" if event == "merge_group" else "true")
+                self.assertEqual(outputs["network_leaf_required"], "false" if event == "merge_group" else "true")
             self.assertFalse(trace.exists())
             for lane in matrix["include"]:
                 self.assertTrue(set(lane["tasks"]).issubset(native))
@@ -1760,6 +1752,11 @@ exit 0
         selected_readset = (
             ".github/workflows/ci.yml",
             "tools/repo/ci_owner_shards.py",
+            ".github/actions/setup-moon-owner-verification/action.yml",
+            ".github/actions/setup-root-verification/action.yml",
+            ".moon/workspace.yml",
+            "services/gateway/moon.yml",
+            "platform/network/moon.yml",
             "tools/repo/ci_mise_source_witness.py",
             "tools/repo/selector_source_contract.py",
             "tools/repo/ci_pr_execution_range.py",
@@ -3579,13 +3576,15 @@ class ParallelRootVerificationTests(unittest.TestCase):
             (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         )["jobs"]
         self.assertEqual(set(jobs),
-                         {"root-preflight", "repo-mechanics", "owner-verification", "root-verification"})
+                         {"root-preflight", "repo-mechanics", "owner-verification", "moon-gateway-owner",
+                          "moon-network-owner", "root-verification"})
         preflight, owners, required = (
             jobs["root-preflight"], jobs["owner-verification"],
             jobs["root-verification"],
         )
         self.assertEqual(required["name"], "root-verification")
-        self.assertEqual(required["needs"], ["root-preflight", "repo-mechanics", "owner-verification"])
+        self.assertEqual(required["needs"], ["root-preflight", "repo-mechanics", "owner-verification",
+                                              "moon-gateway-owner", "moon-network-owner"])
         self.assertEqual(required["if"], "always()")
         self.assertEqual(owners["strategy"]["fail-fast"], False)
         self.assertEqual(owners["strategy"]["max-parallel"], 4)
@@ -3748,7 +3747,8 @@ class ParallelRootVerificationTests(unittest.TestCase):
                     result, calls = run(task, "45432", fail=failed)
                     self.assertEqual(result.returncode, 37, result.stderr)
                     self.assertEqual(calls, expected[:i + 1])
-            for rejected in ("finance:verify", "runtime:verify", "harness:queue", "//services/harness:verify"):
+            for rejected in ("finance:verify", "runtime:verify", "harness:queue", "//services/harness:verify",
+                             "gateway:verify", "//platform/network:ci"):
                 result, calls = run(rejected, "45432")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(calls, [])
@@ -3767,6 +3767,52 @@ class ParallelRootVerificationTests(unittest.TestCase):
             result, calls = run("//domains/game:verify", "")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(calls, ["run //domains/game:verify"])
+
+    def test_native_moon_leaf_receipts_are_required_and_never_fall_back_to_legacy(self) -> None:
+        import os
+        import yaml
+
+        jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+        shell = next(step["run"] for step in jobs["root-verification"]["steps"]
+                     if step["name"] == "Enforce both native Moon Owner obligations")
+        skipped = ("false", "false", "skipped", "")
+        passed = ("true", "true", "success", "passed")
+        for gateway, network, expected in (
+            (skipped, skipped, True),
+            (passed, skipped, True),
+            (skipped, passed, True),
+            (passed, passed, True),
+            (("true", "false", "skipped", ""), passed, False),
+            (("false", "true", "success", "passed"), skipped, False),
+            (("true", "true", "success", ""), skipped, False),
+            (("true", "true", "failure", "passed"), passed, False),
+            (("true", "true", "cancelled", "passed"), skipped, False),
+            (("true", "true", "skipped", ""), skipped, False),
+            (("false", "false", "success", ""), skipped, False),
+            (("false", "false", "skipped", "passed"), skipped, False),
+            (("", "", "skipped", ""), skipped, False),
+            (skipped, ("true", "true", "success", "completed"), False),
+        ):
+            with self.subTest(gateway=gateway, network=network):
+                env = os.environ.copy()
+                for owner, values in (("GATEWAY", gateway), ("NETWORK", network)):
+                    for name, value in zip(("REQUIRED", "SELECTED", "RESULT", "EFFECT"), values, strict=True):
+                        env[f"{owner}_{name}"] = value
+                result = subprocess.run(
+                    ["/usr/bin/bash", "-c", shell], env=env, cwd=ROOT,
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(result.returncode == 0, expected, result.stderr)
+
+        self.assertNotIn("strategy", jobs["moon-gateway-owner"])
+        self.assertNotIn("strategy", jobs["moon-network-owner"])
+        self.assertEqual(jobs["moon-gateway-owner"]["env"]["MOON_TARGET"], "gateway:verify")
+        self.assertEqual(jobs["moon-network-owner"]["env"]["MOON_TARGET"], "network:verify")
+        formal = [(j["name"], j["if"]) for j in jobs["moon-gateway-owner"]["steps"]
+                  if j.get("name") == "Verify admitted Gateway observation formal"]
+        self.assertEqual(formal, [("Verify admitted Gateway observation formal",
+                                   "env.MOON_TARGET == 'gateway:verify' && "
+                                   "needs.root-preflight.outputs.gateway_observation_formal == 'true'")])
 
     def test_required_check_fails_on_any_failed_or_skipped_required_lane(self) -> None:
         import os
